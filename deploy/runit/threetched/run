@@ -57,8 +57,7 @@ if [ "${THREETCHED_SANITIZED:-}" != 1 ]; then
         THREETCHED_HOST="${THREETCHED_HOST:-127.0.0.1}" \
         THREETCHED_PORT="${THREETCHED_PORT:-8084}" \
         THREETCHED_CONTROL_PLANE_MODEL_PROVIDER="${THREETCHED_CONTROL_PLANE_MODEL_PROVIDER:-opencode.go_control_plane}" \
-        OPDBUS_SLED_AUTH_URL="${OPDBUS_SLED_AUTH_URL:-https://10.0.0.2:8090/mcp}" \
-        OPDBUS_SLED_CA_FILE="${OPDBUS_SLED_CA_FILE:-/etc/op-dbus/tls/tonic-svc0-ca.crt}" \
+        OPDBUS_LUNGS_SOCKET="${OPDBUS_LUNGS_SOCKET:-/run/opdbus/lungs/lungs.sock}" \
         "$@" /bin/sh "$0" --sanitized
 fi
 
@@ -347,9 +346,6 @@ fi
 
 /usr/local/libexec/op-dbus/helpers/prepare-salad-control-plane
 export HOME="$CONFIG_DIR/home" USER=root PATH=/usr/local/libexec/op-dbus/bin:/usr/local/bin:/usr/bin:/bin
-# The Sled-authenticated MCP door remains the identity authority. These are
-# public endpoint/CA settings, never reconstructed credentials.
-export OPDBUS_SLED_AUTH_URL OPDBUS_SLED_CA_FILE
 unset THREETCHED_SANITIZED
 exec chpst -u root:root \
-    "$THREETCHED_BIN" daemon --config-dir "$CONFIG_DIR" --host "$HOST" --port "$PORT" --log-level warn
+    "$THREETCHED_BIN" gateway start --config-dir "$CONFIG_DIR" --host "$HOST" --port "$PORT" --log-level warn

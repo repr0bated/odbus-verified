@@ -270,8 +270,9 @@ printf '%s\n' "$BINARIES" | grep -Fxq "$RELEASE_DIR/3tched-fs" ||
 THREETCHED_SHA256=$(sha256sum "$THREETCHED_BIN" | cut -d' ' -f1)
 THREETCHED_MANIFEST_SHA256=$(sha256sum "$THREETCHED_MANIFEST" | cut -d' ' -f1)
 jq -e --arg sha "$THREETCHED_SHA256" --arg tag "${UPSTREAM_TAG:-}" \
-    '.format == "opdbus.threetched.v2" and .source.mode == "unmodified-upstream" and
-     (has("patches") | not) and .artifact.name == "threetched" and
+    --arg patch "${NATIVE_GENERATION_PATCH_SHA256:-}" \
+    '.format == "opdbus.threetched.v2" and .source.mode == "reviewed-patches" and
+     .patches.native_generation_sha256 == $patch and .artifact.name == "threetched" and
      .artifact.sha256 == $sha and .upstream.tag == $tag' \
     "$THREETCHED_MANIFEST" >/dev/null ||
     die "threetched provenance does not match its pinned source and binary"

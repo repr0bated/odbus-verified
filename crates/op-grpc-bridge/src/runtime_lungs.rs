@@ -53,6 +53,55 @@ impl LungsBootstrap {
         Ok(true)
     }
 
+    /// Prepare one bridge-registered provider-only turn. The connection must
+    /// already be host-root-bound to the exact forwarded SID1 session.
+    async fn prepare_native_generation(
+        &self,
+        token: &str,
+        credential: &str,
+        native_session_id: &str,
+        agent_alias: &str,
+        provider: &str,
+        model: &str,
+    ) -> zbus::fdo::Result<bool> {
+        let caller = self.identity.caller().await.map_err(binding_denial)?;
+        crate::native_generation_admission::prepare(
+            token,
+            credential,
+            native_session_id,
+            agent_alias,
+            provider,
+            model,
+            &caller,
+        )
+        .await
+        .map_err(native_generation_denial)?;
+        Ok(true)
+    }
+
+    /// Consume the prepared turn exactly once immediately before provider
+    /// egress, while revalidating the same pidfd-backed Lungs identity.
+    async fn commit_native_generation(
+        &self,
+        token: &str,
+        native_session_id: &str,
+        agent_alias: &str,
+        provider: &str,
+        model: &str,
+    ) -> zbus::fdo::Result<bool> {
+        let caller = self.identity.caller().await.map_err(binding_denial)?;
+        crate::native_generation_admission::commit(
+            token,
+            native_session_id,
+            agent_alias,
+            provider,
+            model,
+            &caller,
+        )
+        .map_err(native_generation_denial)?;
+        Ok(true)
+    }
+
     /// The container's lungs client exports `org.opdbus.v1.BrowserV1` on this
     /// connection. Returns at once; the host pushes sockets to it from now
     /// until the connection closes.
@@ -85,6 +134,11 @@ impl LungsBootstrap {
 fn binding_denial(error: anyhow::Error) -> zbus::fdo::Error {
     tracing::warn!(%error, "native lungs identity binding refused");
     zbus::fdo::Error::AccessDenied("lungs identity binding refused".into())
+}
+
+fn native_generation_denial(error: anyhow::Error) -> zbus::fdo::Error {
+    tracing::warn!(%error, "native generation admission refused");
+    zbus::fdo::Error::AccessDenied("native generation admission refused".into())
 }
 
 struct LungsPlugin {
