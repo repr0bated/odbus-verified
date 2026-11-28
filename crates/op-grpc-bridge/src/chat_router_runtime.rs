@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:8084";
+const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:844";
 const DEFAULT_AGENT_ALIAS: &str = "dashboard";
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(15);
 const CHAT_TIMEOUT: Duration = Duration::from_secs(600);
@@ -229,7 +229,15 @@ impl ChatRouterRuntimeClient {
         let token = std::env::var("THREETCHED_RUNTIME_TOKEN")
             .ok()
             .filter(|value| !value.trim().is_empty());
-        Self::new(endpoint, agent_alias, token)
+        let client = Self::new(endpoint, agent_alias, token);
+        #[cfg(not(test))]
+        let mut client = client;
+        #[cfg(not(test))]
+        if client.endpoint_error.is_none() {
+            client.endpoint_error =
+                validate_root_exclusive_loopback_endpoint(&client.endpoint).err();
+        }
+        client
     }
 
     /// Build a client for a dedicated native agent alias while retaining the
@@ -2597,6 +2605,34 @@ fn validate_loopback_endpoint(endpoint: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn validate_root_exclusive_loopback_endpoint(endpoint: &str) -> Result<(), String> {
+    let start = std::fs::read_to_string("/proc/sys/net/ipv4/ip_unprivileged_port_start")
+        .map_err(|_| "chat_router cannot verify the privileged-port boundary".to_string())?
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| "chat_router privileged-port boundary is invalid".to_string())?;
+    validate_root_exclusive_loopback_endpoint_with_start(endpoint, start)
+}
+
+fn validate_root_exclusive_loopback_endpoint_with_start(
+    endpoint: &str,
+    unprivileged_port_start: u32,
+) -> Result<(), String> {
+    validate_loopback_endpoint(endpoint)?;
+    let url = reqwest::Url::parse(endpoint)
+        .map_err(|_| "chat_router runtime endpoint is invalid".to_string())?;
+    let port = url
+        .port()
+        .ok_or_else(|| "chat_router runtime endpoint must name an explicit port".to_string())?;
+    if unprivileged_port_start == 0 || u32::from(port) >= unprivileged_port_start {
+        return Err(
+            "chat_router runtime endpoint is not protected from unprivileged listeners"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 fn provider_model_path(reference: &str) -> anyhow::Result<String> {
     let (family, alias) = reference
         .split_once('.')
@@ -3350,13 +3386,49 @@ mod tests {
 
     #[test]
     fn runtime_endpoint_accepts_only_literal_loopback_http_origins() {
-        assert!(validate_loopback_endpoint("http://127.0.0.1:8084").is_ok());
-        assert!(validate_loopback_endpoint("http://[::1]:8084").is_ok());
-        assert!(validate_loopback_endpoint("http://localhost:8084").is_err());
-        assert!(validate_loopback_endpoint("http://10.0.0.1:8084").is_err());
-        assert!(validate_loopback_endpoint("https://127.0.0.1:8084").is_err());
-        assert!(validate_loopback_endpoint("http://user@127.0.0.1:8084").is_err());
-        assert!(validate_loopback_endpoint("http://127.0.0.1:8084/config").is_err());
+        assert!(validate_loopback_endpoint("http://127.0.0.1:844").is_ok());
+        assert!(validate_loopback_endpoint("http://[::1]:844").is_ok());
+        assert!(validate_loopback_endpoint("http://localhost:844").is_err());
+        assert!(validate_loopback_endpoint("http://10.0.0.1:844").is_err());
+        assert!(validate_loopback_endpoint("https://127.0.0.1:844").is_err());
+        assert!(validate_loopback_endpoint("http://user@127.0.0.1:844").is_err());
+        assert!(validate_loopback_endpoint("http://127.0.0.1:844/config").is_err());
+    }
+
+    #[test]
+    fn runtime_endpoint_must_be_below_the_kernel_unprivileged_threshold() {
+        assert!(
+            validate_root_exclusive_loopback_endpoint_with_start(
+                "http://127.0.0.1:844",
+                1024,
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_root_exclusive_loopback_endpoint_with_start(
+                "http://127.0.0.1:1024",
+                1024,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_root_exclusive_loopback_endpoint_with_start(
+                "http://127.0.0.1:8084",
+                1024,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_root_exclusive_loopback_endpoint_with_start("http://127.0.0.1", 1024)
+                .is_err()
+        );
+        assert!(
+            validate_root_exclusive_loopback_endpoint_with_start(
+                "http://127.0.0.1:844",
+                0,
+            )
+            .is_err()
+        );
     }
 
     #[test]

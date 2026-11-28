@@ -10,8 +10,8 @@ for d in "$POOL_DIR"/custom/default_identity-*; do
       | jq -r --arg s "$s" '[.metadata[] | select(.config["user.opdbus.session_id"]==$s) | .name] | "\(length) \(join(","))"')
   echo "  $s: $n"
 done
-echo "== threetched gateway (127.0.0.1:8084)"
-curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:8084/health && echo "  health: up" || echo "  health: down"
+echo "== threetched gateway (127.0.0.1:844)"
+curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:844/health && echo "  health: up" || echo "  health: down"
 TK=/etc/op-dbus/secrets/threetched-runtime-token
 [ -f "$TK" ] && echo "  runtime token: present $(stat -Lc '%U:%G %a' "$TK")" || echo "  runtime token: absent (run pair-threetched-gateway.sh)"
 N=${1:-}; [ -n "$N" ] || exit 0

@@ -102,7 +102,7 @@ fi
 # The native router's provider-only generation protocol requires a real paired
 # subject. Consume the operator-provisioned token from a root-only file; never
 # accept the secret itself from the broad environment file.
-export THREETCHED_RUNTIME_ENDPOINT="${THREETCHED_RUNTIME_ENDPOINT:-http://127.0.0.1:8084}"
+export THREETCHED_RUNTIME_ENDPOINT=http://127.0.0.1:844
 export THREETCHED_RUNTIME_AGENT="${THREETCHED_RUNTIME_AGENT:-dashboard}"
 # Door selection is not limited to OpenCode profiles.
 export THREETCHED_REQUIRE_OPENCODE=0

@@ -9,11 +9,18 @@ set -eu
 BIN=${THREETCHED_BIN:-/usr/local/libexec/op-dbus/threetched/threetched}
 CONFIG_DIR=${ZEROCLAW_CONFIG_DIR:-/var/lib/zeroclaw}   # /var/lib/threetched -> /var/lib/zeroclaw
 HOST=127.0.0.1
-PORT=8084
+PORT=844
 [ -x "$BIN" ] || { echo "threetched binary missing"; exit 78; }
 [ -f "$CONFIG_DIR/config.toml" ] || { echo "$CONFIG_DIR/config.toml missing"; exit 78; }
 [ -f "$CONFIG_DIR/.secret_key" ] || { echo "$CONFIG_DIR/.secret_key missing (paired tokens cannot be decrypted)"; exit 78; }
-# Refuse a second listener (another threetched daemon/gateway already on 8084).
+# The bridge forwards SID1 and prompts only to a port that an unprivileged
+# process cannot bind. Refuse startup if the host weakens that kernel boundary.
+unprivileged_port_start=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start) || exit 78
+case "$unprivileged_port_start" in ''|*[!0-9]*) exit 78 ;; esac
+[ "$unprivileged_port_start" -gt "$PORT" ] || {
+    echo "gateway port is not protected from unprivileged listeners"; exit 78;
+}
+# Refuse a second listener (another threetched gateway already on port 844).
 if ss -ltnH "sport = :$PORT" 2>/dev/null | grep -q .; then
     echo "port $PORT already in use by another process; not starting"; sleep 30; exit 1
 fi

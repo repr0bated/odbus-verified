@@ -207,7 +207,13 @@ impl Drop for NativeGenerationTask {
 struct TransportAdmission {
     token: String,
     identity_session: String,
-    _ticket: Option<crate::native_generation_admission::NativeGenerationTicket>,
+    guard: TransportAdmissionGuard,
+}
+
+enum TransportAdmissionGuard {
+    Registered(crate::native_generation_admission::NativeGenerationTicket),
+    #[cfg(test)]
+    Fixture,
 }
 
 impl TransportAdmission {
@@ -228,8 +234,30 @@ impl TransportAdmission {
         Ok(Self {
             token: ticket.token().to_owned(),
             identity_session: ticket.identity_session().to_owned(),
-            _ticket: Some(ticket),
+            guard: TransportAdmissionGuard::Registered(ticket),
         })
+    }
+
+    fn acknowledge(
+        &self,
+        request: &NativeGenerationRequest,
+        provider: &str,
+        model: &str,
+    ) -> Result<(), NativeGenerationError> {
+        match &self.guard {
+            TransportAdmissionGuard::Registered(_ticket) => {
+                crate::native_generation_admission::acknowledge(
+                    &self.token,
+                    &request.native_session_id,
+                    &request.agent_alias,
+                    provider,
+                    model,
+                )
+                .map_err(|_| NativeGenerationError::IdentityAcknowledgmentMissing)
+            }
+            #[cfg(test)]
+            TransportAdmissionGuard::Fixture => Ok(()),
+        }
     }
 
     #[cfg(test)]
@@ -237,7 +265,7 @@ impl TransportAdmission {
         Self {
             token: "11111111-1111-4111-8111-111111111111".to_owned(),
             identity_session: "22222222-2222-4222-8222-222222222222".to_owned(),
-            _ticket: None,
+            guard: TransportAdmissionGuard::Fixture,
         }
     }
 }
@@ -385,8 +413,13 @@ async fn run_native_admitted(
         let _ = close_socket(&mut socket).await;
         return Err(error);
     }
+    if let Err(error) = admission.acknowledge(&request, &bound_provider, &bound_model) {
+        let _ = close_socket(&mut socket).await;
+        return Err(error);
+    }
     // The gateway prepared this exact one-use route through its pidfd-bound
-    // Lungs connection. Recheck the turn owner before releasing the prompt.
+    // Lungs connection, and the bridge registry just acknowledged that exact
+    // prepared route. Recheck the turn owner before releasing the prompt.
     tokio::select! {
         _ = &mut cancel_rx => {
             let _ = close_socket(&mut socket).await;
@@ -785,6 +818,13 @@ fn validate_request(request: &NativeGenerationRequest) -> Result<(), NativeGener
             "bearer token exceeds bound",
         ));
     }
+    #[cfg(not(test))]
+    crate::chat_router_runtime::validate_root_exclusive_loopback_endpoint(&request.endpoint)
+        .map_err(|_| {
+            NativeGenerationError::InvalidRequest(
+                "endpoint is not a root-exclusive loopback origin",
+            )
+        })?;
     Ok(())
 }
 

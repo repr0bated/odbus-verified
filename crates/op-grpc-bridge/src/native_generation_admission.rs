@@ -29,6 +29,7 @@ const PREPARED_TTL: Duration = Duration::from_secs(30);
 enum AdmissionState {
     Registered,
     Prepared,
+    Acknowledged,
 }
 
 struct Admission {
@@ -263,7 +264,43 @@ pub(crate) async fn prepare(
     Ok(())
 }
 
-/// Consume the prepared route exactly once immediately before provider egress.
+/// Confirm that the bridge accepted the gateway's exact prepared-route ACK.
+/// A JSON frame alone never advances this state.
+pub(crate) fn acknowledge(
+    token: &str,
+    native_session_id: &str,
+    agent_alias: &str,
+    provider: &str,
+    model: &str,
+) -> Result<()> {
+    ensure!(
+        canonical_token(token)
+            && valid_native_session(native_session_id)
+            && valid_agent_alias(agent_alias),
+        "native generation acknowledgment is invalid"
+    );
+    validate_selection(provider, model)?;
+    let now = Instant::now();
+    let mut admissions = lock_registry()?;
+    prune_expired(&mut admissions, now);
+    let admission = admissions
+        .get_mut(token)
+        .context("native generation admission is absent or expired")?;
+    ensure!(
+        admission.state == AdmissionState::Prepared
+            && admission.native_session_id == native_session_id
+            && admission.agent_alias == agent_alias
+            && admission.selected_provider.as_deref() == Some(provider)
+            && admission.selected_model.as_deref() == Some(model),
+        "native generation acknowledgment does not match the prepared route"
+    );
+    admission.state = AdmissionState::Acknowledged;
+    admission.expires_at = now + PREPARED_TTL;
+    Ok(())
+}
+
+/// Consume the bridge-acknowledged route exactly once immediately before
+/// provider egress.
 pub(crate) fn commit(
     token: &str,
     native_session_id: &str,
@@ -286,13 +323,13 @@ pub(crate) fn commit(
         .get(token)
         .context("native generation admission is absent or expired")?;
     ensure!(
-        admission.state == AdmissionState::Prepared
+        admission.state == AdmissionState::Acknowledged
             && admission.identity.claims() == caller.claims()
             && admission.native_session_id == native_session_id
             && admission.agent_alias == agent_alias
             && admission.selected_provider.as_deref() == Some(provider)
             && admission.selected_model.as_deref() == Some(model),
-        "native generation commit does not match the prepared route"
+        "native generation commit does not match the acknowledged route"
     );
     admissions.remove(token);
     Ok(())

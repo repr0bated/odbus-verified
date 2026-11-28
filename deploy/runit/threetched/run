@@ -54,8 +54,8 @@ if [ "${THREETCHED_SANITIZED:-}" != 1 ]; then
         THREETCHED_CHEAPER_INFERENCE_KEY_FILE="${THREETCHED_CHEAPER_INFERENCE_KEY_FILE:-/etc/op-dbus/secrets/cheaper-inference-api-key}" \
         THREETCHED_BIN=/usr/local/libexec/op-dbus/threetched/threetched \
         THREETCHED_MANIFEST=/usr/share/op-dbus/threetched-manifests/threetched.json \
-        THREETCHED_HOST="${THREETCHED_HOST:-127.0.0.1}" \
-        THREETCHED_PORT="${THREETCHED_PORT:-8084}" \
+        THREETCHED_HOST=127.0.0.1 \
+        THREETCHED_PORT=844 \
         THREETCHED_CONTROL_PLANE_MODEL_PROVIDER="${THREETCHED_CONTROL_PLANE_MODEL_PROVIDER:-opencode.go_control_plane}" \
         OPDBUS_LUNGS_SOCKET="${OPDBUS_LUNGS_SOCKET:-/run/opdbus/lungs/lungs.sock}" \
         "$@" /bin/sh "$0" --sanitized
@@ -68,9 +68,17 @@ OPENCODE_GO_KEY_FILE=${THREETCHED_OPENCODE_KEY_FILE:-/etc/op-dbus/secrets/openco
 CHEAPER_INFERENCE_KEY_FILE=${THREETCHED_CHEAPER_INFERENCE_KEY_FILE:-/etc/op-dbus/secrets/cheaper-inference-api-key}
 THREETCHED_BIN=/usr/local/libexec/op-dbus/threetched/threetched
 THREETCHED_MANIFEST=/usr/share/op-dbus/threetched-manifests/threetched.json
-HOST=${THREETCHED_HOST:-127.0.0.1}
-PORT=${THREETCHED_PORT:-8084}
+HOST=127.0.0.1
+PORT=844
 CONTROL_PLANE_MODEL_PROVIDER=${THREETCHED_CONTROL_PLANE_MODEL_PROVIDER:-opencode.go_control_plane}
+unprivileged_port_start=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start) || exit 78
+case "$unprivileged_port_start" in
+    ''|*[!0-9]*) echo "threetched: invalid unprivileged-port boundary" >&2; exit 78 ;;
+esac
+[ "$unprivileged_port_start" -gt "$PORT" ] || {
+    echo "threetched: gateway port is not protected from unprivileged listeners" >&2
+    exit 78
+}
 printf '%s' "$CONTROL_PLANE_MODEL_PROVIDER" |
     jq -Re 'test("^[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+$")' >/dev/null || {
     echo "threetched: invalid Control Plane model provider reference" >&2
@@ -120,6 +128,13 @@ threetched_config() {
         PATH=/usr/local/libexec/op-dbus/bin:/usr/local/bin:/usr/bin:/bin \
         "$THREETCHED_BIN" config "$@" --config-dir "$CONFIG_DIR"
 }
+# The bridge sends SID1 and prompts only to this root-exclusive loopback
+# endpoint. Keep persisted config aligned with the fixed CLI bind.
+jq -n '[
+  {op:"add",path:"/gateway/host",value:"127.0.0.1"},
+  {op:"add",path:"/gateway/port",value:844},
+  {op:"add",path:"/gateway/allow_public_bind",value:false}
+]' | threetched_config patch - >/dev/null
 # An external selection must already exist. Check before any startup migration
 # so a misspelled variable cannot replace the role's current provider.
 if [ "$CONTROL_PLANE_MODEL_PROVIDER" != opencode.go_control_plane ]; then
