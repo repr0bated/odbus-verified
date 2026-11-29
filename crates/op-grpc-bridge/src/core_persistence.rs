@@ -1,10 +1,12 @@
-//! One bridge-owned Cozo append ledger; SHM is its committed read projection.
-//! No filesystem snapshots, result buffer authority, or identity-store writes.
+//! One bridge-owned append ledger: the Snowball ledger on the bridge's identity
+//! sled (`snowball_ledger`). SHM is its committed read projection. Cozo is only
+//! an in-memory, non-authoritative locator index rebuilt from the ledger (or
+//! restored from a hash-bound checkpoint). No identity-store writes.
 use anyhow::{Context, Result, bail, ensure};
 use op_core::projection_shm::{
     self, PrivateProjectionDirectory, ProjectionBatchPublication, ProjectionDocuments,
 };
-use op_cozo_store::CozoGraphShuttle;
+use op_cozo_store::{CozoGraphShuttle, NamedRows};
 use op_state_store::method_receipt::MethodRecoveryStatus;
 use op_state_store::{ChainConfig, ChainEvent as AuditEvent, EventChain, OperationType};
 use serde::{Deserialize, Serialize};
@@ -16,10 +18,10 @@ use super::operations::OperationState;
 use super::projection::{
     fold, path_segments, public_state, scope_key, select_object, state_hash, validate_scope,
 };
+use super::snowball_edges::{self as edges, Cause, EdgeInput, IdentityRows, PublicIdentity, SnowballEdge};
+use super::snowball_ledger::{Checkpoint, SnowballLedger};
 use super::*;
 
-const LEDGER: &str = "op-grpc-bridge-ledger-v1";
-const RECORD_KIND: &str = "bridge_record_v1";
 const MAX_RECORD_BYTES: usize = 64 * 1024 * 1024;
 
 #[path = "core_state_commit.rs"]
@@ -27,7 +29,7 @@ mod state_commit;
 #[path = "core_checkpoint.rs"]
 mod checkpoint;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Publication {
     pub scope: StateScope,
@@ -127,6 +129,23 @@ pub(super) struct LedgerRecord {
     pub action: LedgerAction,
 }
 
+/// One Snowball ledger line: the keccak-chained record and its edge (the
+/// compliance-shaped causal link, itself sha256-chained). Both are verified
+/// on replay; the edge is bound to the record's event id, hash and actor.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SnowballLine {
+    pub record: LedgerRecord,
+    pub edge: SnowballEdge,
+}
+
+/// Public identity metadata for an actor in a scope (no secrets). Installed
+/// by the runtime; absent in fixtures, where edges carry principal/session.
+pub(crate) type IdentitySource =
+    std::sync::Arc<dyn Fn(&StateScope, &str) -> Option<PublicIdentity> + Send + Sync>;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProjectionHead {
     event_id: u64,
     event_hash: String,
@@ -134,13 +153,26 @@ struct ProjectionHead {
     state_hash: String,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct IdentityProjectionHead {
     head: ProjectionHead,
     generation: u64,
 }
 
 pub(super) struct PersistentCore {
-    db: CozoGraphShuttle,
+    /// Authoritative: the Snowball ledger on the bridge's identity sled.
+    ledger: SnowballLedger,
+    /// Disposable locator index (in memory); never a record body or authority.
+    index: CozoGraphShuttle,
+    /// Each scope/plugin's latest durable tree (SHM reconstruction and
+    /// explicit projection recovery), folded by append/replay/checkpoint.
+    latest: BTreeMap<(StateScope, String), (u64, Publication)>,
+    /// Edge chain head (sha256), last event per episode, identity rows.
+    edge_tip: String,
+    episode_heads: BTreeMap<StateScope, String>,
+    identity_rows: IdentityRows,
+    identity_source: Option<IdentitySource>,
     catalog_dir: PathBuf,
     state_dir: String,
     private_root: PrivateProjectionDirectory,
@@ -202,7 +234,7 @@ pub(super) fn journal_event(event: &AuditEvent) -> JournalEvent {
 }
 
 impl PersistentCore {
-    fn open(catalog: &Catalog, database_path: PathBuf) -> Result<Self> {
+    fn open(catalog: &Catalog, ledger_dir: PathBuf) -> Result<Self> {
         let catalog_dir = std::env::var_os("OP_BLOB_CATALOG_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(op_blob::catalog::DEFAULT_SHM_DIR));
@@ -216,8 +248,15 @@ impl PersistentCore {
             &std::path::Path::new(&state_dir).join(".bridge-private"),
         )?;
         private_root.ensure_distinct_from(std::path::Path::new(&state_dir))?;
+        let (ledger, checkpoint) = SnowballLedger::open(&ledger_dir)?;
         let mut owner = Self {
-            db: CozoGraphShuttle::new_persistent_private(database_path)?,
+            ledger,
+            index: CozoGraphShuttle::new_in_memory()?,
+            latest: BTreeMap::new(),
+            edge_tip: edges::edge_genesis_hash(),
+            episode_heads: BTreeMap::new(),
+            identity_rows: IdentityRows::new(),
+            identity_source: None,
             catalog_dir,
             state_dir,
             private_root,
@@ -232,34 +271,53 @@ impl PersistentCore {
         for plugin in catalog.plugins() {
             owner.pin(catalog, &plugin.id, &plugin.schema_hash)?;
         }
-        // Derived locators are rebuilt only from the original verified ledger.
-        // A failed rebuild prevents this owner from admitting any request.
+        // Derived locators are rebuilt only from the verified ledger (or its
+        // hash-bound checkpoint). A failed rebuild prevents this owner from
+        // admitting any request.
         owner.reset_control_index()?;
         owner.reset_owner_definition_index()?;
-        // Replay verifies every persisted event and scope binding. Only each
-        // scope/plugin's final complete tree is retained for SHM reconstruction.
-        let mut latest = BTreeMap::new();
-        let replay_db = owner.db.clone();
-        Self::walk_records(&replay_db, |record| {
-            owner.accept_metadata(&record)?;
-            let event_id = record.event.event_id;
-            match record.action {
-                LedgerAction::State { publications, .. }
-                | LedgerAction::Terminal { publications, .. } => {
-                    for publication in publications {
-                        latest.insert(
-                            (publication.scope.clone(), publication.plugin_id.clone()),
-                            (event_id, publication),
-                        );
-                    }
+        // Start after the newest checkpoint whose digest and chain binding
+        // verify. Otherwise replay from genesis when the whole chain is still
+        // on the sled, loudly; never guess past a missing history.
+        let restored = match checkpoint {
+            Ok(None) => None,
+            Ok(Some(checkpoint)) => match owner.restore_checkpoint(checkpoint) {
+                Ok(after) => Some(after),
+                Err(error) => {
+                    tracing::error!(%error, "bridge ledger checkpoint rejected");
+                    None
                 }
-                _ => {}
+            },
+            Err(error) => {
+                tracing::error!(%error, "bridge ledger checkpoint unreadable");
+                None
             }
-            Ok(())
+        };
+        let (after, previous) = match restored {
+            Some(after) => after,
+            None => {
+                ensure!(
+                    owner.ledger.has_full_history()?,
+                    "bridge ledger checkpoint is missing or invalid and pruned history cannot be replayed; explicit recovery required"
+                );
+                if owner.ledger.checkpoint_header()?.is_some() {
+                    tracing::error!("bridge ledger falling back to a full replay from genesis");
+                }
+                owner.clear_derived()?;
+                (0, genesis_hash())
+            }
+        };
+        // Replay verifies every record after the checkpoint and its scope
+        // binding; the first must link to the checkpoint's head hash.
+        let replay_ledger = owner.ledger.clone();
+        let replayed = Self::walk_records(&replay_ledger, after, previous, |line| {
+            owner.accept_line(&line)
         })?;
+        tracing::info!(after, replayed, "bridge Snowball ledger replayed");
         // Do not clear another owner's pending marker, particularly identity's
         // credential publication. An interrupted bridge marker must name an
         // exact durable record (or an earlier retained durable tree).
+        let latest = std::mem::take(&mut owner.latest);
         if let Some(pending) = projection_shm::pending_projection_publication_in(&owner.state_dir)?
         {
             owner.recover_pending(catalog, &StateScope::Public, &pending, &latest)?;
@@ -280,13 +338,13 @@ impl PersistentCore {
             }
         }
         let mut recovered = BTreeMap::<StateScope, ProjectionDocuments>::new();
-        for (_, (_, publication)) in latest {
+        for (_, publication) in latest.values() {
             if catalog.plugin(&publication.plugin_id).is_none() {
                 continue;
             }
             owner.pin_projection(catalog, &publication.plugin_id, &publication.schema_hash)?;
-            recovered.entry(publication.scope).or_default().insert(
-                publication.plugin_id,
+            recovered.entry(publication.scope.clone()).or_default().insert(
+                publication.plugin_id.clone(),
                 publication
                     .state
                     .as_ref()
@@ -294,10 +352,133 @@ impl PersistentCore {
                     .transpose()?,
             );
         }
+        owner.latest = latest;
         for (scope, documents) in recovered {
             owner.publish_recovered(&scope, documents)?;
         }
+        // A long tail (including a first start) becomes the next start point.
+        let every = super::snowball_ledger::checkpoint_every();
+        if every > 0 && replayed >= every {
+            owner.write_checkpoint()?;
+        }
         Ok(owner)
+    }
+
+    /// Reset every derived structure to the empty ledger.
+    fn clear_derived(&mut self) -> Result<()> {
+        self.tip = None;
+        self.heads.clear();
+        self.identity_head = None;
+        self.operations.clear();
+        self.control_stats.clear();
+        self.active_controls.clear();
+        self.latest.clear();
+        self.edge_tip = edges::edge_genesis_hash();
+        self.episode_heads.clear();
+        self.identity_rows.clear();
+        self.reset_control_index()?;
+        self.reset_owner_definition_index()
+    }
+
+    /// The derived state at the tip, as checkpoint bytes.
+    fn checkpoint_state(&self) -> Result<Vec<u8>> {
+        let index = self
+            .index
+            .db()
+            .export_relations(INDEX_RELATIONS.iter())
+            .map_err(|error| anyhow::anyhow!("export bridge locator index: {error}"))?;
+        let state = CheckpointState {
+            tip: self.tip.clone(),
+            heads: self.heads.iter().map(|((scope, plugin), head)| (scope.clone(), plugin.clone(), head)).collect(),
+            identity_head: self.identity_head.as_ref(),
+            operations: self.operations.iter().map(|((scope, id), state)| (scope.clone(), id.clone(), state)).collect(),
+            control_stats: self.control_stats.iter().map(|(scope, stats)| (scope.clone(), stats)).collect(),
+            active_controls: self.active_controls.iter().map(|((scope, id), record)| (scope.clone(), id.clone(), record)).collect(),
+            latest: self.latest.values().map(|(event_id, publication)| (*event_id, publication)).collect(),
+            edge_tip: &self.edge_tip,
+            episode_heads: self.episode_heads.iter().map(|(scope, hash)| (scope.clone(), hash)).collect(),
+            identity_rows: self.identity_rows.values().collect(),
+            index,
+        };
+        Ok(serde_json::to_vec(&state)?)
+    }
+
+    /// Seal the ledger tail behind a checkpoint of the derived state. Safe at
+    /// any durable tip: the checkpoint names the tip's id and hash.
+    pub(super) fn write_checkpoint(&mut self) -> Result<super::snowball_ledger::CheckpointHeader> {
+        self.require_available()?;
+        let (last, head) = self
+            .tip
+            .as_ref()
+            .map_or_else(|| (0, genesis_hash()), |tip| (tip.event_id, tip.event_hash.clone()));
+        let state = self.checkpoint_state()?;
+        let header = self.ledger.checkpoint(last, &head, state)?;
+        tracing::info!(last_event_id = last, "bridge ledger checkpoint written");
+        Ok(header)
+    }
+
+    /// Restore derived state from a verified checkpoint; returns where replay
+    /// starts. The state must be bound to the ledger by hash: its tip names
+    /// the checkpoint's id and head hash, and the record at that id (when
+    /// still retained) carries that hash.
+    fn restore_checkpoint(&mut self, checkpoint: Checkpoint) -> Result<(u64, String)> {
+        let Checkpoint { header, state } = checkpoint;
+        let state: CheckpointStateOwned =
+            serde_json::from_slice(&state).context("decode bridge ledger checkpoint state")?;
+        match &state.tip {
+            None => ensure!(
+                header.last_event_id == 0 && header.head_hash == genesis_hash(),
+                "bridge ledger checkpoint genesis binding invalid"
+            ),
+            Some(tip) => ensure!(
+                tip.event_id == header.last_event_id && tip.event_hash == header.head_hash && tip.verify(),
+                "bridge ledger checkpoint tip binding invalid"
+            ),
+        }
+        if header.last_event_id > 0 {
+            match self.ledger.read_record(header.last_event_id) {
+                Ok(line) => {
+                    let record = serde_json::from_str::<SnowballLine>(&line)
+                        .context("decode checkpoint boundary record")?.record;
+                    ensure!(
+                        record.event.event_id == header.last_event_id
+                            && record.event.event_hash == header.head_hash
+                            && record.event.verify(),
+                        "bridge ledger checkpoint does not match the ledger record it names"
+                    );
+                }
+                Err(error) => tracing::warn!(%error, "checkpoint boundary record not retained; binding by tail linkage only"),
+            }
+        }
+        self.clear_derived()?;
+        self.index
+            .db()
+            .import_relations(state.index)
+            .map_err(|error| anyhow::anyhow!("restore bridge locator index: {error}"))?;
+        self.tip = state.tip;
+        self.heads = state.heads.into_iter().map(|(scope, plugin, head)| ((scope, plugin), head)).collect();
+        self.identity_head = state.identity_head;
+        self.operations = state.operations.into_iter().map(|(scope, id, op)| ((scope, id), op)).collect();
+        self.control_stats = state.control_stats.into_iter().collect();
+        self.active_controls = state.active_controls.into_iter().map(|(scope, id, record)| ((scope, id), record)).collect();
+        self.edge_tip = state.edge_tip;
+        self.episode_heads = state.episode_heads.into_iter().collect();
+        for row in state.identity_rows {
+            edges::verify_identity_row(&row)?;
+            ensure!(row.extra.edges.last().is_none_or(|edge| edge.event_id <= header.last_event_id),
+                "identity row refers past the checkpoint");
+            let key = (row.properties.scope_class.clone(), row.extra.edges.last()
+                .map(|edge| edge.actor_id.clone()).unwrap_or_default());
+            self.identity_rows.insert(key, row);
+        }
+        self.latest = state
+            .latest
+            .into_iter()
+            .map(|(event_id, publication)| {
+                ((publication.scope.clone(), publication.plugin_id.clone()), (event_id, publication))
+            })
+            .collect();
+        Ok((header.last_event_id, header.head_hash))
     }
 
     pub(super) fn require_available(&self) -> Result<()> {
@@ -402,54 +583,152 @@ impl PersistentCore {
         }
     }
 
+    /// Verify and visit every record after `after`, whose predecessor hash is
+    /// `previous` (genesis for 0). Linear in the records visited.
     fn walk_records(
-        db: &CozoGraphShuttle,
-        mut visit: impl FnMut(LedgerRecord) -> Result<()>,
-    ) -> Result<()> {
-        let mut sequence = 0_i64;
-        let mut previous = genesis_hash();
-        db.visit_session_events_durable(LEDGER, |row| {
-            (|| -> Result<()> {
-                ensure!(row.seq == sequence && row.kind == RECORD_KIND && row.content.len() <= MAX_RECORD_BYTES,
-                    "bridge ledger sequence or record encoding invalid");
-                let record: LedgerRecord = serde_json::from_str(&row.content).context("decode bridge ledger record")?;
-                // The first record of a ledger persisted before the Keccak
-                // change links to the legacy (MD5) genesis hash, and legacy
-                // records verify under MD5 by their stored hash length (see
-                // ChainEvent::verify). Every later link must match exactly.
-                ensure!(record.version == 1 && record.event.event_id == sequence as u64 + 1
-                    && (record.event.prev_hash == previous
-                        || (sequence == 0
-                            && record.event.prev_hash == op_state_store::legacy_genesis_hash()))
-                    && record.event.verify(),
-                    "bridge ledger event hash or linkage invalid");
-                validate_scope(&record.owner)?;
-                let payload = record.event.input_payload.as_ref().context("bridge event binding absent")?;
-                ensure!(serde_json::to_value(payload)? == serde_json::json!({"record_digest": binding(&record.owner, &record.action)?}),
-                    "bridge ledger state/scope binding invalid");
-                if let StateScope::Private { principal_id, session_id } = &record.owner {
-                    ensure!(&record.event.actor_id == principal_id && record.event.session_id.as_ref() == Some(session_id),
-                        "bridge ledger actor/session binding invalid");
-                }
-                let expected_hash = record.action.effective_hash(&record.event.plugin_id)?;
-                ensure!(record.event.result_effective_hash == expected_hash, "bridge ledger state digest invalid");
-                if let Some(publication) = record.action.identity_publication() {
-                    ensure!(publication.generation > 0 && !publication.schema_hash.is_empty()
-                        && blake3::Hash::from_hex(&publication.state_hash).is_ok(),
-                        "identity publication attribution is invalid");
-                }
-                for publication in record.action.publications() {
-                    ensure!(publication.state.as_ref().is_none_or(Value::is_object), "durable state root is not an object");
-                    validate_scope(&publication.scope)?;
-                    path_segments(&publication.plugin_id, &publication.object_path)?;
-                }
-                previous = record.event.event_hash.clone();
-                sequence = sequence.checked_add(1).context("bridge ledger sequence exhausted")?;
-                visit(record)?;
-                Ok(())
-            })().map_err(|error| op_cozo_store::CozoError::Other(error.to_string()))
-        })?;
-        Ok(())
+        ledger: &SnowballLedger,
+        after: u64,
+        previous: String,
+        mut visit: impl FnMut(SnowballLine) -> Result<()>,
+    ) -> Result<u64> {
+        let mut sequence = after;
+        let mut previous = previous;
+        ledger.visit_after(after, |content| {
+            ensure!(content.len() <= MAX_RECORD_BYTES, "bridge ledger record encoding invalid");
+            let line: SnowballLine = serde_json::from_str(content).context("decode bridge ledger line")?;
+            let record = &line.record;
+            // The edge is bound to its event; its chain link and cause are
+            // checked by the owner when it folds the line.
+            ensure!(line.edge.extra.event_id == record.event.event_id
+                && line.edge.extra.event_hash == record.event.event_hash,
+                "bridge ledger edge is not bound to its event");
+            // The first record of a ledger persisted before the Keccak
+            // change links to the legacy (MD5) genesis hash, and legacy
+            // records verify under MD5 by their stored hash length (see
+            // ChainEvent::verify). Every later link must match exactly.
+            ensure!(record.version == 1 && record.event.event_id == sequence + 1
+                && (record.event.prev_hash == previous
+                    || (sequence == 0
+                        && record.event.prev_hash == op_state_store::legacy_genesis_hash()))
+                && record.event.verify(),
+                "bridge ledger event hash or linkage invalid");
+            validate_scope(&record.owner)?;
+            let payload = record.event.input_payload.as_ref().context("bridge event binding absent")?;
+            ensure!(serde_json::to_value(payload)? == serde_json::json!({"record_digest": binding(&record.owner, &record.action)?}),
+                "bridge ledger state/scope binding invalid");
+            if let StateScope::Private { principal_id, session_id } = &record.owner {
+                ensure!(&record.event.actor_id == principal_id && record.event.session_id.as_ref() == Some(session_id),
+                    "bridge ledger actor/session binding invalid");
+            }
+            let expected_hash = record.action.effective_hash(&record.event.plugin_id)?;
+            ensure!(record.event.result_effective_hash == expected_hash, "bridge ledger state digest invalid");
+            if let Some(publication) = record.action.identity_publication() {
+                ensure!(publication.generation > 0 && !publication.schema_hash.is_empty()
+                    && blake3::Hash::from_hex(&publication.state_hash).is_ok(),
+                    "identity publication attribution is invalid");
+            }
+            for publication in record.action.publications() {
+                ensure!(publication.state.as_ref().is_none_or(Value::is_object), "durable state root is not an object");
+                validate_scope(&publication.scope)?;
+                path_segments(&publication.plugin_id, &publication.object_path)?;
+            }
+            previous = record.event.event_hash.clone();
+            sequence = sequence.checked_add(1).filter(|id| *id <= i64::MAX as u64)
+                .context("bridge ledger sequence exhausted")?;
+            let event_id = record.event.event_id;
+            visit(line)?;
+            Ok(event_id)
+        })
+    }
+
+    /// Walk the retained history: from genesis when the whole chain is on the
+    /// sled, otherwise from the newest checkpoint (tail only).
+    fn walk_available(&self, visit: impl FnMut(SnowballLine) -> Result<()>) -> Result<u64> {
+        if self.ledger.has_full_history()? {
+            return Self::walk_records(&self.ledger, 0, genesis_hash(), visit);
+        }
+        let header = self.ledger.checkpoint_header()?.context("bridge ledger history pruned without a checkpoint")?;
+        Self::walk_records(&self.ledger, header.last_event_id, header.head_hash, visit)
+    }
+
+    fn scope_class(owner: &StateScope) -> &'static str {
+        match owner {
+            StateScope::Public => "host",
+            StateScope::Private { .. } => "container",
+        }
+    }
+
+    /// What caused `action` in `owner`'s episode, from current derived state.
+    fn cause_for(&self, owner: &StateScope, action: &LedgerAction) -> Cause {
+        let operation = match action {
+            LedgerAction::Terminal { operation_id, .. } => Some(operation_id.as_str()),
+            LedgerAction::Control { record, .. } => Some(record.context.operation_id.as_str()),
+            _ => None,
+        };
+        if let Some(state) = operation.and_then(|id| self.operations.get(&(owner.clone(), id.to_owned()))) {
+            return Cause::CausedBy { attempt_hash: state.attempt_hash().to_owned() };
+        }
+        Cause::Follows { previous_hash: self.episode_heads.get(owner).cloned() }
+    }
+
+    fn operation_of(action: &LedgerAction) -> Option<&str> {
+        match action {
+            LedgerAction::Attempt { operation_id, .. } | LedgerAction::Terminal { operation_id, .. } => Some(operation_id),
+            LedgerAction::Control { record, .. } => Some(&record.context.operation_id),
+            LedgerAction::State { .. } => None,
+        }
+    }
+
+    fn edge_input<'a>(&'a self, record: &'a LedgerRecord, episode: &'a str, identity: PublicIdentity) -> EdgeInput<'a> {
+        EdgeInput {
+            episode,
+            event_id: record.event.event_id,
+            event_hash: &record.event.event_hash,
+            actor_id: if record.event.actor_id.is_empty() { edges::SYSTEM_ACTOR } else { &record.event.actor_id },
+            plugin_id: &record.event.plugin_id,
+            method: record.event.method_name.as_deref(),
+            operation_id: Self::operation_of(&record.action),
+            cause: self.cause_for(&record.owner, &record.action),
+            identity,
+            prev_edge_hash: &self.edge_tip,
+        }
+    }
+
+    /// Public identity for the edge: the runtime's schema-filtered view when
+    /// installed, otherwise what the scope itself names.
+    fn public_identity(&self, owner: &StateScope, actor: &str, capability: Option<&str>) -> PublicIdentity {
+        let mut identity = self
+            .identity_source
+            .as_ref()
+            .and_then(|source| source(owner, actor))
+            .unwrap_or_default();
+        if let StateScope::Private { session_id, .. } = owner {
+            identity.session_id.get_or_insert_with(|| session_id.clone());
+        }
+        identity.authority_scope = capability.filter(|c| !c.is_empty()).map(str::to_owned);
+        identity.scope_class = Self::scope_class(owner).into();
+        identity
+    }
+
+    /// Verify a line's edge against derived state, then fold the record and
+    /// the edge. The single path for append and replay.
+    pub(super) fn accept_line(&mut self, line: &SnowballLine) -> Result<()> {
+        let episode = scope_key(&line.record.owner)?;
+        edges::verify_edge(&line.edge, self.edge_input(&line.record, &episode, PublicIdentity::default()))?;
+        ensure!(line.edge.extra.identity.scope_class == Self::scope_class(&line.record.owner),
+            "snowball edge scope class differs from its record");
+        self.accept_metadata(&line.record)?;
+        self.episode_heads.insert(line.record.owner.clone(), line.record.event.event_hash.clone());
+        self.edge_tip = line.edge.extra.edge_hash.clone();
+        edges::fold_identity_row(&mut self.identity_rows, &line.edge)
+    }
+
+    pub(super) fn set_identity_source(&mut self, source: IdentitySource) {
+        self.identity_source = Some(source);
+    }
+
+    pub(super) fn identity_rows(&self) -> Vec<edges::IdentityRow> {
+        self.identity_rows.values().cloned().collect()
     }
 
     pub(super) fn accept_metadata(&mut self, record: &LedgerRecord) -> Result<()> {
@@ -457,6 +736,10 @@ impl PersistentCore {
         self.index_execution_control(record)?;
         self.index_owner_definitions(record)?;
         for publication in record.action.publications() {
+            self.latest.insert(
+                (publication.scope.clone(), publication.plugin_id.clone()),
+                (record.event.event_id, publication.clone()),
+            );
             self.heads.insert(
                 (publication.scope.clone(), publication.plugin_id.clone()),
                 ProjectionHead {
@@ -551,32 +834,38 @@ impl PersistentCore {
             event,
             action,
         };
-        let encoded = serde_json::to_string(&record)?;
+        // The edge (cause, point id, actor, public identity) is built from the
+        // same derived state replay uses, before anything becomes durable.
+        let episode = scope_key(&record.owner)?;
+        let actor = if record.event.actor_id.is_empty() { edges::SYSTEM_ACTOR } else { record.event.actor_id.as_str() };
+        let identity = self.public_identity(&record.owner, actor, record.event.capability_id.as_deref());
+        let edge = edges::build_edge(self.edge_input(&record, &episode, identity))?;
+        let line = SnowballLine { record, edge };
+        let encoded = serde_json::to_string(&line)?;
         ensure!(
             encoded.len() <= MAX_RECORD_BYTES,
             "bridge ledger record exceeds byte bound"
         );
-        let appended = self.db.append_session_event(
-            LEDGER,
-            RECORD_KIND,
-            &op.capability_id,
-            &encoded,
-            record.event.timestamp.timestamp(),
-        );
-        match appended {
-            Ok(sequence) if sequence as u64 + 1 == event_id => {
-                if let Err(error) = self.accept_metadata(&record) {
+        // Durable on the sled (record + newline fsynced) before anything is
+        // acknowledged or folded into derived state.
+        match self.ledger.append(event_id, &encoded) {
+            Ok(()) => {
+                if let Err(error) = self.accept_line(&line) {
                     self.failure = Some("durable ledger metadata reconciliation failed".into());
                     return Err(error);
                 }
-                Ok(record.event)
-            }
-            Ok(_) => {
-                self.failure = Some("durable ledger event identity mismatch".into());
-                bail!("bridge ledger identity mismatch; outcome unknown; do not retry");
+                let every = super::snowball_ledger::checkpoint_every();
+                if every > 0 && self.ledger.since_checkpoint().unwrap_or(0) >= every {
+                    // The append is already durable; a failed checkpoint only
+                    // lengthens the next replay.
+                    if let Err(error) = self.write_checkpoint() {
+                        tracing::warn!(%error, "bridge ledger checkpoint deferred");
+                    }
+                }
+                Ok(line.record.event)
             }
             Err(_) => {
-                self.failure = Some("Cozo append or persistence barrier uncertain".into());
+                self.failure = Some("Snowball ledger append or fsync barrier uncertain".into());
                 bail!("bridge ledger append outcome unknown; reopen for recovery; do not retry");
             }
         }
@@ -838,10 +1127,12 @@ impl PersistentCore {
 }
 
 impl BridgeCore {
-    /// Open the bridge-owned RocksDB/Cozo ledger, verify it, and reconstruct its
-    /// committed SHM projections before returning. Never falls back to memory.
-    pub fn open(catalog: Catalog, database_path: PathBuf) -> Result<Self> {
-        let persistent = PersistentCore::open(&catalog, database_path)?;
+    /// Open the bridge's Snowball ledger (on its identity sled), restore the
+    /// newest verified checkpoint, replay only the tail after it, and
+    /// reconstruct committed SHM projections before returning. Never falls
+    /// back to memory or to the retired Cozo `bridge-core` store.
+    pub fn open(catalog: Catalog, ledger_dir: PathBuf) -> Result<Self> {
+        let persistent = PersistentCore::open(&catalog, ledger_dir)?;
         let (notice_tx, _) = broadcast::channel(1024);
         Ok(Self {
             inner: Arc::new(BridgeCoreInner {
@@ -852,6 +1143,118 @@ impl BridgeCore {
                 notice_tx: Some(notice_tx),
             }),
         })
+    }
+
+    /// Install the runtime's public-identity view for edges (no secrets).
+    pub(crate) fn set_identity_source(&self, source: IdentitySource) -> Result<()> {
+        let mut owner = self
+            .inner
+            .persistent
+            .as_ref()
+            .context("durable bridge required")?
+            .lock()
+            .map_err(|_| anyhow::anyhow!("durable bridge owner poisoned"))?;
+        owner.set_identity_source(source);
+        Ok(())
+    }
+
+    /// Every identity's aggregate row (compliance `cc_entities` shape).
+    pub fn identity_rows(&self) -> Result<Vec<edges::IdentityRow>> {
+        let owner = self
+            .inner
+            .persistent
+            .as_ref()
+            .context("durable bridge required")?
+            .lock()
+            .map_err(|_| anyhow::anyhow!("durable bridge owner poisoned"))?;
+        owner.require_available()?;
+        Ok(owner.identity_rows())
+    }
+
+    /// Vectorization input for one episode (scope) after `after`, in the
+    /// compliance `cc_chunks` shape. Text is only what each sealed plugin
+    /// schema describes (shared schema filter); the caller applies the
+    /// personal/soul exclusion before embedding, as for the sled ledger.
+    pub fn export_compliance_chunks(&self, scope: &StateScope, after: u64)
+        -> Result<Vec<edges::ComplianceChunk>> {
+        validate_scope(scope)?;
+        let _boundary = self
+            .inner
+            .commit
+            .lock()
+            .map_err(|_| anyhow::anyhow!("bridge commit owner poisoned"))?;
+        let owner = self
+            .inner
+            .persistent
+            .as_ref()
+            .context("durable bridge required")?
+            .lock()
+            .map_err(|_| anyhow::anyhow!("durable bridge owner poisoned"))?;
+        owner.require_available()?;
+        let catalog = &self.inner.catalog;
+        let mut chunks = Vec::new();
+        owner.walk_available(|line| {
+            let SnowballLine { record, edge } = line;
+            if &record.owner != scope || record.event.event_id <= after {
+                return Ok(());
+            }
+            let heading = match &edge.extra.method {
+                Some(method) => format!("{}.{method}", edge.extra.plugin_id),
+                None => edge.extra.plugin_id.clone(),
+            };
+            let mut lines = vec![format!("plugin: {}", edge.extra.plugin_id)];
+            if let Some(method) = &edge.extra.method {
+                lines.push(format!("method: {method}"));
+            }
+            lines.push(format!("edge: {} {}", edge.kind, edge.to_id));
+            for publication in record.action.publications() {
+                let (Some(state), Some(sealed)) = (
+                    publication.state.as_ref(),
+                    catalog.plugin(&publication.plugin_id).and_then(|plugin| plugin.sealed_schema_json.as_deref()),
+                ) else { continue };
+                let Ok(schema) = serde_json::from_str::<Value>(sealed) else { continue };
+                for field in op_state_store::schema_projection::described_fields(&schema, state) {
+                    let label = if field.description.is_empty() { field.path } else { format!("{} ({})", field.path, field.description) };
+                    lines.push(format!("{label}: {}", field.value));
+                }
+            }
+            let text = lines.join("\n");
+            chunks.push(edges::filtered(&edges::ComplianceChunk {
+                id: edge.extra.point_id.clone(),
+                document_id: edge.source_document_id.clone(),
+                version_id: edge.id.clone(),
+                parent_chunk_id: edge.to_id.clone(),
+                classification: edge.kind.clone(),
+                status: "current".into(),
+                heading,
+                token_estimate: (text.len() as u64).div_ceil(4),
+                text,
+                citation: edge.from_id.clone(),
+                content_hash: record.event.event_hash.clone(),
+                source_url: format!("snowball://bridge-ledger/{}", record.event.event_id),
+                seq: record.event.event_id,
+            })?);
+            Ok(())
+        })?;
+        Ok(chunks)
+    }
+
+    /// Vectorization point: seal the ledger tail behind a hash-bound
+    /// checkpoint so the next start replays only what follows it.
+    pub fn checkpoint_ledger(&self) -> Result<u64> {
+        let _boundary = self
+            .inner
+            .commit
+            .lock()
+            .map_err(|_| anyhow::anyhow!("bridge commit owner poisoned"))?;
+        let mut owner = self
+            .inner
+            .persistent
+            .as_ref()
+            .context("durable bridge required")?
+            .lock()
+            .map_err(|_| anyhow::anyhow!("durable bridge owner poisoned"))?;
+        Ok(owner.write_checkpoint()?.last_event_id)
     }
 
     /// Metadata-only durable wakes. Consumers must filter scope and use the
@@ -886,22 +1289,11 @@ impl BridgeCore {
             .lock()
             .map_err(|_| anyhow::anyhow!("durable bridge owner poisoned"))?;
         owner.require_available()?;
-        let mut latest = None;
-        PersistentCore::walk_records(&owner.db, |record| {
-            let publications = match record.action {
-                LedgerAction::State { publications, .. }
-                | LedgerAction::Terminal { publications, .. } => publications,
-                LedgerAction::Attempt { .. } | LedgerAction::Control { .. } => Vec::new(),
-            };
-            for publication in publications {
-                if &publication.scope == scope && publication.plugin_id == plugin_id {
-                    latest = Some((record.event.event_id, publication));
-                }
-            }
-            Ok(())
-        })?;
-        let (event_id, publication) =
-            latest.context("no durable bridge tree exists for explicit recovery")?;
+        let (event_id, publication) = owner
+            .latest
+            .get(&(scope.clone(), plugin_id.to_owned()))
+            .cloned()
+            .context("no durable bridge tree exists for explicit recovery")?;
         owner.pin_projection(&self.inner.catalog, plugin_id, &publication.schema_hash)?;
         let pending = match scope {
             StateScope::Public => {
@@ -1068,7 +1460,8 @@ impl BridgeCore {
             .map_err(|_| anyhow::anyhow!("durable bridge owner poisoned"))?;
         owner.require_available()?;
         let mut events = Vec::new();
-        PersistentCore::walk_records(&owner.db, |record| {
+        owner.walk_available(|line| {
+            let record = line.record;
             if &record.owner == scope
                 && (from == 0 || record.event.event_id >= from)
                 && (to == 0 || record.event.event_id <= to)
@@ -1098,7 +1491,8 @@ impl BridgeCore {
             .map_err(|_| anyhow::anyhow!("durable bridge owner poisoned"))?;
         owner.require_available()?;
         let mut count = 0;
-        PersistentCore::walk_records(&owner.db, |record| {
+        owner.walk_available(|line| {
+            let record = line.record;
             if (from == 0 || record.event.event_id >= from)
                 && (to == 0 || record.event.event_id <= to)
             {
@@ -1204,6 +1598,49 @@ impl BridgeCore {
         }
     }
 }
+/// Locator relations restored with a checkpoint (all disposable indexes).
+const INDEX_RELATIONS: [&str; 5] = [
+    "bridge_control_latest",
+    "bridge_control_events",
+    "bridge_owner_definition_sources",
+    "bridge_owner_definition_catalog",
+    "bridge_owner_definition_management_catalog",
+];
+
+/// Derived state at a checkpoint. Built from the existing ledger types; no
+/// separate schema. Written by reference, read owned.
+#[derive(Serialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointState<'a> {
+    tip: Option<AuditEvent>,
+    heads: Vec<(StateScope, String, &'a ProjectionHead)>,
+    identity_head: Option<&'a IdentityProjectionHead>,
+    operations: Vec<(StateScope, String, &'a OperationState)>,
+    control_stats: Vec<(StateScope, &'a op_execution_tracker::ExecutionStats)>,
+    active_controls: Vec<(StateScope, String, &'a op_execution_tracker::ExecutionRecord)>,
+    latest: Vec<(u64, &'a Publication)>,
+    edge_tip: &'a str,
+    episode_heads: Vec<(StateScope, &'a String)>,
+    identity_rows: Vec<&'a edges::IdentityRow>,
+    index: BTreeMap<String, NamedRows>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointStateOwned {
+    tip: Option<AuditEvent>,
+    heads: Vec<(StateScope, String, ProjectionHead)>,
+    identity_head: Option<IdentityProjectionHead>,
+    operations: Vec<(StateScope, String, OperationState)>,
+    control_stats: Vec<(StateScope, op_execution_tracker::ExecutionStats)>,
+    active_controls: Vec<(StateScope, String, op_execution_tracker::ExecutionRecord)>,
+    latest: Vec<(u64, Publication)>,
+    edge_tip: String,
+    episode_heads: Vec<(StateScope, String)>,
+    identity_rows: Vec<edges::IdentityRow>,
+    index: BTreeMap<String, NamedRows>,
+}
+
 #[cfg(test)]
 mod checkpoint_ledger_encoding_contracts {
     use super::LedgerAction;
@@ -1229,4 +1666,116 @@ fn legacy_state_binding_does_not_gain_orchestration_metadata() {
     let original = br#"{"kind":"state","publications":[]}"#;
     let action: LedgerAction = serde_json::from_slice(original).unwrap();
     assert_eq!(serde_json::to_vec(&action).unwrap(), original);
+}
+
+#[cfg(test)]
+mod snowball_checkpoint_contracts {
+    use super::*;
+    use op_cozo_store::{DataValue, Num};
+
+    fn bare(dir: &std::path::Path) -> PersistentCore {
+        let (ledger, _) = SnowballLedger::open(&dir.join("ledger")).unwrap();
+        let private = dir.join("shm/.bridge-private");
+        std::fs::create_dir_all(dir.join("shm")).unwrap();
+        let owner = PersistentCore {
+            ledger,
+            index: CozoGraphShuttle::new_in_memory().unwrap(),
+            latest: BTreeMap::new(),
+            edge_tip: edges::edge_genesis_hash(),
+            episode_heads: BTreeMap::new(),
+            identity_rows: IdentityRows::new(),
+            identity_source: None,
+            catalog_dir: dir.join("catalog"),
+            state_dir: dir.join("shm").display().to_string(),
+            private_root: PrivateProjectionDirectory::prepare(&private).unwrap(),
+            tip: None,
+            heads: BTreeMap::new(),
+            identity_head: None,
+            operations: BTreeMap::new(),
+            failure: None,
+            control_stats: BTreeMap::new(),
+            active_controls: BTreeMap::new(),
+        };
+        owner.reset_control_index().unwrap();
+        owner.reset_owner_definition_index().unwrap();
+        owner
+    }
+
+    fn tip(id: u64, prev: String) -> AuditEvent {
+        let mut event = AuditEvent::new(id, prev, "actor".into(), "plugin".into(), "1".into(),
+            OperationType::PropertySet, "/p:m".into(), Vec::new(), op_state_store::Decision::Allow,
+            &simd_json::json!({"record_digest": "x"}));
+        event.event_hash = event.compute_hash();
+        event
+    }
+
+    #[test]
+    fn checkpoint_is_rejected_when_the_boundary_record_differs_from_the_tip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = bare(dir.path());
+        let event = tip(1, genesis_hash());
+        writer.ledger.append(1, r#"{"placeholder":1}"#).unwrap();
+        writer.tip = Some(event.clone());
+        writer.heads.insert((StateScope::Public, "plugin".into()), ProjectionHead {
+            event_id: 1, event_hash: event.event_hash.clone(), schema_hash: "s".into(), state_hash: "h".into() });
+        writer.latest.insert((StateScope::Public, "plugin".into()), (1, Publication {
+            scope: StateScope::Public, plugin_id: "plugin".into(), schema_hash: "s".into(),
+            object_path: "/p".into(), operation_id: "op".into(), state: Some(serde_json::json!({"a": 1})) }));
+        let header = writer.write_checkpoint().unwrap();
+        assert_eq!((header.last_event_id, header.head_hash.as_str()), (1, event.event_hash.as_str()));
+        drop(writer);
+
+        let mut reader = bare(dir.path());
+        let (_, checkpoint) = SnowballLedger::open(&dir.path().join("ledger")).unwrap();
+        assert!(reader.restore_checkpoint(checkpoint.unwrap().unwrap()).is_err());
+    }
+
+    #[test]
+    fn checkpoint_restores_derived_state_and_index_bound_to_the_tip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = bare(dir.path());
+        let event = tip(1, genesis_hash());
+        let record = LedgerRecord { version: 1, owner: StateScope::Public, event: event.clone(),
+            action: LedgerAction::State { publications: Vec::new(), orchestration: None } };
+        let identity = writer.public_identity(&StateScope::Public, "actor", None);
+        let episode = scope_key(&record.owner).unwrap();
+        let edge = edges::build_edge(writer.edge_input(&record, &episode, identity)).unwrap();
+        let line = SnowballLine { record, edge };
+        writer.ledger.append(1, &serde_json::to_string(&line).unwrap()).unwrap();
+        writer.accept_line(&line).unwrap();
+        assert_eq!(writer.identity_rows().len(), 1);
+        writer.tip = Some(event.clone());
+        writer.control_stats.insert(StateScope::Public, Default::default());
+        writer.latest.insert((StateScope::Public, "plugin".into()), (1, Publication {
+            scope: StateScope::Public, plugin_id: "plugin".into(), schema_hash: "s".into(),
+            object_path: "/p".into(), operation_id: "op".into(), state: Some(serde_json::json!({"a": 1})) }));
+        writer.control_query(
+            "?[scope,operation_id,event_id,event_hash] <- [['public','op',1,$hash]] \
+             :put bridge_control_latest {scope,operation_id => event_id,event_hash}",
+            BTreeMap::from([("hash".into(), DataValue::Str(event.event_hash.as_str().into()))]), true).unwrap();
+        let line_edge_hash = writer.edge_tip.clone();
+        writer.write_checkpoint().unwrap();
+        drop(writer);
+
+        let mut reader = bare(dir.path());
+        let (_, checkpoint) = SnowballLedger::open(&dir.path().join("ledger")).unwrap();
+        let (after, previous) = reader.restore_checkpoint(checkpoint.unwrap().unwrap()).unwrap();
+        assert_eq!((after, previous.as_str()), (1, event.event_hash.as_str()));
+        assert_eq!(reader.at_event_id(), 1);
+        assert!(reader.control_stats.contains_key(&StateScope::Public));
+        assert!(reader.latest.contains_key(&(StateScope::Public, "plugin".to_owned())));
+        // Edge chain head and the identity row come back bound to the tip.
+        assert_eq!(reader.edge_tip, line_edge_hash);
+        let rows = reader.identity_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].extra.edges[0].point_id,
+            edges::ledger_event_point_id(
+                if event.actor_id.is_empty() { edges::SYSTEM_ACTOR } else { &event.actor_id },
+                None, &event.event_hash).to_string());
+        let rows = reader.control_query("?[event_id] := *bridge_control_latest[_, 'op', event_id, _]",
+            BTreeMap::new(), false).unwrap();
+        assert_eq!(rows.rows, vec![vec![DataValue::Num(Num::Int(1))]]);
+        // Nothing after the checkpoint: the tail replay visits zero records.
+        assert_eq!(PersistentCore::walk_records(&reader.ledger, after, previous, |_| Ok(())).unwrap(), 0);
+    }
 }

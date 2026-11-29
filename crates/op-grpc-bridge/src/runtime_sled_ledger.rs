@@ -8,9 +8,14 @@
 //! links each vector in Cozo (actor, session, event hash, Qdrant point id),
 //! then clears the ledger. Fixed identity data on the sled is never touched.
 //!
-//! The journal stays the authority; the ledger is the session's copy for
-//! end-of-session vectorization. Both appends and finalization run inside
-//! Runtime's admitted method path, never beside it.
+//! Authority is the bridge's Snowball ledger on its own identity sled
+//! (`core::snowball_ledger`): every event and mutation, unfiltered, fsynced
+//! before acknowledgement. This per-session ledger is the schema-filtered,
+//! personal/soul-excluded vectorization input derived from the same calls.
+//! `finalize_session` is the vectorization point: after the vectors are linked
+//! and this ledger is cleared, the bridge seals its authoritative tail behind
+//! a hash-bound checkpoint so the next start replays only what follows. Both
+//! appends and finalization run inside Runtime's admitted method path.
 //!
 //! Ordering (owner, 2026-11-22): call -> execution tracker -> sled, as ONE
 //! action. `Runtime::call_owned` builds the schema-filtered entry
@@ -85,6 +90,33 @@ fn ledger_dir(store: &op_cozo_store::CozoGraphShuttle, session: &str) -> anyhow:
     let ledger = sled.join("ledger");
     std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&ledger)?;
     Ok(Some(LedgerLocation { directory: ledger, chain_id }))
+}
+
+/// Where the bridge's authoritative Snowball ledger (`core::snowball_ledger`)
+/// lives. `OP_BRIDGE_SNOWBALL_LEDGER_DIR` names it
+/// directly; otherwise it is `snowball/bridge-ledger` on the identity sled of
+/// `OP_BRIDGE_LEDGER_SESSION_ID` (else `OP_IDENTITY_SESSION_ID`, else
+/// `IDENTITY_SLED_HOST_SESSION_ID`) in pool `OP_CONTAINER_POOL`. The sled's
+/// own `session_id` file must name that session. Never falls back to Cozo.
+pub(crate) fn bridge_ledger_dir() -> anyhow::Result<PathBuf> {
+    if std::env::var_os("OP_BRIDGE_CORE_DB_PATH").is_some() {
+        tracing::warn!("OP_BRIDGE_CORE_DB_PATH is retired and ignored; the bridge ledger is the Snowball ledger on its identity sled");
+    }
+    if let Some(dir) = std::env::var_os("OP_BRIDGE_SNOWBALL_LEDGER_DIR").filter(|dir| !dir.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    let session = ["OP_BRIDGE_LEDGER_SESSION_ID", "OP_IDENTITY_SESSION_ID", "IDENTITY_SLED_HOST_SESSION_ID"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().map(|value| value.trim().to_owned()).filter(|value| !value.is_empty()))
+        .context("the bridge Snowball ledger needs its identity sled: set OP_BRIDGE_LEDGER_SESSION_ID (or OP_BRIDGE_SNOWBALL_LEDGER_DIR)")?;
+    let parsed = uuid::Uuid::parse_str(&session).context("bridge ledger session id is not a UUID")?;
+    ensure!(parsed.to_string() == session, "bridge ledger session id is not canonical");
+    let pool = std::env::var("OP_CONTAINER_POOL").unwrap_or_else(|_| "3tched-pool".into());
+    let sled = PathBuf::from(format!("/var/lib/incus/storage-pools/{pool}/custom/default_identity-{session}"));
+    let stored = std::fs::read_to_string(sled.join("session_id"))
+        .with_context(|| format!("bridge identity sled {} is not mounted on the host", sled.display()))?;
+    ensure!(stored.trim() == session, "bridge identity sled session_id differs from its volume name");
+    Ok(sled.join("snowball").join("bridge-ledger"))
 }
 
 /// The ledger line for one committed call (nothing is written here). `None`
@@ -270,6 +302,15 @@ pub(crate) async fn dispatch(ctx: &BackendContext<'_>, args: &Value) -> Result<B
         Ok(())
     }).await.map_err(|error| RuntimeError::unknown(error.into()))?
         .map_err(RuntimeError::unknown)?;
+    // Vectorization point: checkpoint the authoritative ledger (bound by hash
+    // to its tip) and seal its tail. Vectors are already linked; a deferred
+    // checkpoint only lengthens the next replay, never loses authority.
+    let core = ctx.runtime.core().clone();
+    match tokio::task::spawn_blocking(move || core.checkpoint_ledger()).await {
+        Ok(Ok(last_event_id)) => tracing::info!(last_event_id, "bridge ledger checkpoint at vectorization"),
+        Ok(Err(error)) => tracing::warn!(%error, "bridge ledger checkpoint at vectorization deferred"),
+        Err(error) => tracing::warn!(%error, "bridge ledger checkpoint task failed"),
+    }
     crate::runtime_misc::revalidate(ctx).await?;
     let result = json!({"session_id": input.session_id, "vectorized": ids.len() as u64,
         "collection": collection, "embedding_model": model});

@@ -1,6 +1,6 @@
 //! Catalog-driven bridge state and its append-only audit ledger.
 //!
-//! [`BridgeCore::open`] uses durable Cozo records and committed canonical SHM.
+//! [`BridgeCore::open`] uses the Snowball ledger on the bridge identity sled and committed canonical SHM.
 //! [`BridgeCore::new`] and [`Journal`] are isolated in-memory contract fixtures;
 //! their BLAKE3 verification is not a substitute for the production ledger's
 //! canonical `op_state_store::ChainEvent` proofs.
@@ -18,6 +18,10 @@ use tokio::sync::broadcast;
 mod operations;
 #[path = "core_persistence.rs"]
 mod persistence;
+#[path = "core_snowball_ledger.rs"]
+pub(crate) mod snowball_ledger;
+#[path = "core_snowball_edges.rs"]
+pub(crate) mod snowball_edges;
 #[path = "core_projection.rs"]
 mod projection;
 #[path = "core_orchestration.rs"]

@@ -129,9 +129,9 @@ pub async fn run_from_env() -> anyhow::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| op_blob::catalog::DEFAULT_SHM_DIR.into());
     let catalog = Catalog::from_sealed(&catalog_dir)?;
-    let database = std::env::var_os("OP_BRIDGE_CORE_DB_PATH")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| "/var/lib/op-dbus/bridge-core".into());
+    // The authoritative ledger is the Snowball ledger on the bridge's identity
+    // sled; the retired Cozo `bridge-core` store is never opened.
+    let database = crate::runtime_sled_ledger::bridge_ledger_dir()?;
     let oracle = Arc::new(
         crate::oracle_assertion::AssertionValidator::from_env(
             crate::oracle_assertion::DecoyTrustStore::load(),
