@@ -24,7 +24,17 @@ pub(crate) fn supports(plugin: &str, method: &str) -> bool {
             method,
             "GetManagedObjects" | "Get" | "GetAll" | "Set" | "Introspect" | "Ping" | "GetMachineId"
         ),
-        "_3tched_fs" => matches!(method, "get_protocol" | "get_contract" | "get_receipt"),
+        "_3tched_fs" => matches!(
+            method,
+            "get_protocol"
+                | "get_contract"
+                | "get_receipt"
+                | "mount"
+                | "unmount"
+                | "start"
+                | "stop"
+                | "status"
+        ),
         "fuse" => method == "get_catalog",
         "ghostbridge" => matches!(
             method,
@@ -104,11 +114,16 @@ async fn filesystem(
         .map_err(RuntimeError::backend)?;
         serde_json::to_value(receipt)?
     } else {
-        // These are the actual immutable descriptor methods. The sealed
-        // _3tched_fs contract has no mount, unmount, read-file or proxy method.
-        // The existing host/guest mount owners and Runtime lungs keep those
-        // namespaces; this adapter neither selects nor creates a host mount.
-        _3tched_fs::dispatch(method, args).map_err(RuntimeError::before_effect)?
+        // Descriptor reads plus the declared host-view mount owner
+        // (mount/unmount/start/stop/status). Mount methods only act on the
+        // plugin's own sealed MountDeclaration and block on the 3tched-fs
+        // child, so keep them off the async executor.
+        let method = method.to_owned();
+        let args = args.clone();
+        tokio::task::spawn_blocking(move || _3tched_fs::dispatch(&method, &args))
+            .await
+            .map_err(|error| RuntimeError::backend(error.into()))?
+            .map_err(RuntimeError::before_effect)?
     };
     revalidate(ctx).await?;
     // Only the public protocol is global. The recovery result stays in the

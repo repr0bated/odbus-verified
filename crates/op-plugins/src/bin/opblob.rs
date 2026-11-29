@@ -11,6 +11,10 @@
 //! opblob catalog <dir>                list active services in a catalog dir
 //! opblob btrfs-seal <image> <dir>     seal a catalog dir into a btrfs image
 //! opblob keygen <keyfile>             generate the account WG identity keypair
+//! opblob 3tched-fs <method> [json]    call a _3tched_fs plugin method locally
+//!                                     (mount|unmount|start|stop|status|get_protocol)
+//! opblob 3tched-fs run                exec the declared 3tchedFS view mount in the
+//!                                     foreground (runit `run`)
 //! ```
 //!
 //! `persist` and `stage-shm` accept `OPDBUS_RELEASE_CATALOG_STAGE` for a
@@ -58,9 +62,16 @@ fn main() -> ExitCode {
         [cmd, dir] if cmd == "catalog" => catalog(Path::new(dir)),
         [cmd, image, dir] if cmd == "btrfs-seal" => btrfs_seal(Path::new(image), Path::new(dir)),
         [cmd, keyfile] if cmd == "keygen" => keygen(Path::new(keyfile)),
+        [cmd, method] if cmd == "3tched-fs" && method == "run" => {
+            op_plugins::state_plugins::_3tched_fs::mount::run_foreground()
+                .map(|never| match never {})
+                .map_err(|e| format!("{e:#}"))
+        }
+        [cmd, method] if cmd == "3tched-fs" => three_tched_fs(method, "{}"),
+        [cmd, method, input] if cmd == "3tched-fs" => three_tched_fs(method, input),
         _ => {
             eprintln!(
-                "usage: opblob demo-seal <dir> | seal-shm | stage-shm | persist [<source> <destination>] | seal-plugins <dir> | inspect <file.blob> | catalog <dir> | btrfs-seal <image> <dir> | keygen <keyfile>"
+                "usage: opblob demo-seal <dir> | seal-shm | stage-shm | persist [<source> <destination>] | seal-plugins <dir> | inspect <file.blob> | catalog <dir> | btrfs-seal <image> <dir> | keygen <keyfile> | 3tched-fs <method> [json] | 3tched-fs run"
             );
             return ExitCode::from(2);
         }
@@ -72,6 +83,17 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Local (bridge-independent) call into the _3tched_fs plugin's typed dispatch,
+/// so supervisors can mount the view before op-grpc-bridge is up.
+fn three_tched_fs(method: &str, input: &str) -> Result<(), String> {
+    let arguments: serde_json::Value =
+        serde_json::from_str(input).map_err(|e| format!("invalid JSON input: {e}"))?;
+    let output = op_plugins::state_plugins::_3tched_fs::dispatch(method, &arguments)
+        .map_err(|e| format!("{e:#}"))?;
+    println!("{output}");
+    Ok(())
 }
 
 fn account_identity(dir: &Path) -> Result<WgKeypair, String> {
