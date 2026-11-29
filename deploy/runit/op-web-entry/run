@@ -2,10 +2,13 @@
 # op-dbus-release: application
 # Plain-HTTP browser entry on 10.0.0.2:8080.
 #
-# Correct handoff order (not 8080→8090 byte-relay):
+# Handoff order (owner 2026-11-29): the container's Axum UI door is the only
+# Axum service browsers use.
 #   browser --HTTP--> 10.0.0.2:8080 (this service)
-#              |-- /compliance* --> HTTPS 10.0.0.2:8090 (door tunnel + exported CA)
-#              `-- * --> HTTP 127.0.0.1:8081 (op-web SPA + same-origin door_proxy)
+#              `--> HTTPS 10.0.0.2:8090 (door tunnel + exported CA)
+#                     |-- /compliance* --> door compliance handler (+ Cozo)
+#                     `-- * --> container UI door app (127.0.0.1:8443's Axum)
+# op-web (127.0.0.1:8081) is retired as a browser path and is not a backend.
 #
 # The container UI push path is separate: TLS SNI on OP_BROWSER_INGRESS_LISTEN
 # → ReceiveBrowser → container 127.0.0.1:8443. That must NOT bind 10.0.0.2:8080
@@ -23,7 +26,6 @@ wait_dep() {
     done
 }
 
-wait_dep op-web
 wait_dep op-grpc-bridge
 
 # Fail closed if the SNI push ingress still claims this exact address.
@@ -39,8 +41,6 @@ fi
 
 export LISTEN_HOST="${LISTEN_HOST:-10.0.0.2}"
 export LISTEN_PORT="${LISTEN_PORT:-8080}"
-export WEB_HOST="${WEB_HOST:-127.0.0.1}"
-export WEB_PORT="${WEB_PORT:-8081}"
 export DOOR_HOST="${DOOR_HOST:-10.0.0.2}"
 export DOOR_PORT="${DOOR_PORT:-8090}"
 export DOOR_CA_FILE="${DOOR_CA_FILE:-/run/opdbus/ct/3tchedChatbot/door.crt}"
