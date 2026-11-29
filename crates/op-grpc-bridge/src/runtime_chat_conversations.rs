@@ -628,8 +628,10 @@ impl ConversationBackend {
         // delivery outcome, never permission to replay submit_turn.
         crate::responder_wake::publish_responder_wake(
             crate::responder_wake::chat_turn_wake(&pending, None),
-            responder.claims(),
-        ).await.map_err(RuntimeError::unknown)?;
+            &responder.principal_id,
+        )
+        .await
+        .map_err(RuntimeError::unknown)?;
         Ok(unchanged(ctx, serde_json::to_value(SubmitTurnOutput {
             conversation_id: human.conversation_id,
             turn_id: human.turn_id,

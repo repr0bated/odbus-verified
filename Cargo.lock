@@ -6010,6 +6010,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "op-chat-interface"
+version = "0.1.0"
+dependencies = [
+ "_3tched-fs",
+ "anyhow",
+ "base64 0.21.7",
+ "chrono",
+ "jsonschema",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "op-chat-responder"
 version = "1.0.0"
 dependencies = [

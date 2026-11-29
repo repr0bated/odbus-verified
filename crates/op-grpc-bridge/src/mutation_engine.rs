@@ -1627,13 +1627,21 @@ impl MutationEngine {
             responder_principal_id,
         )?;
 
-        // Notify the responder that a turn awaits their response (best-effort,
-        // off the commit path). The responder can also poll list_pending_for_responder.
+        // Notify the Rust chat-route responder (best-effort, off the commit path).
+        // The responder can also poll list_pending_turns. No Node ChatLink path.
         {
             let wake = crate::responder_wake::chat_turn_wake(&pending, Some(&message));
             let responder = responder_principal_id.to_string();
             tokio::spawn(async move {
-                crate::responder_wake::publish_responder_wake(wake, &responder).await;
+                if let Err(error) =
+                    crate::responder_wake::publish_responder_wake(wake, &responder).await
+                {
+                    tracing::warn!(
+                        target: "op_grpc_bridge::mutation_engine",
+                        %error,
+                        "Rust chat-route responder wake failed after human turn commit"
+                    );
+                }
             });
         }
 

@@ -10,17 +10,18 @@ Rust and only the browser UI stays TypeScript/Svelte.
 
 Where the code lives:
 
-- **Rust Chat_Route**: `3tched.com:crates/op-chat-interface` (moved out of
-  odbus-verified by `f0d72e0` "refactor!: move op-chat-interface to the
-  container repo"; landed in 3tched.com as `639c9ef`). Standalone crate, not a
-  workspace member (`Cargo.toml` `[workspace]`).
+- **Rust Chat_Route**: `odbus-verified:crates/op-chat-interface` (returned
+  2026-11-29 with 605376b mounted-receipt / `--diagnose-receipt`; previously
+  moved to 3tched.com by `f0d72e0`). Workspace member; binary `chat-route`.
 - **Browser UI**: `3tched.com:src/svelte`, `src/chat` (TypeScript, Svelte 5,
   `@ai-sdk/svelte` ^5.0.159, `ai` ^7.0.159, `chat` ^4.43.0,
-  `@json-render/svelte` ^0.20.0 in `package.json`).
-- **Host side (bridge)**: `odbus-verified:crates/op-grpc-bridge` (ChatLink,
-  execution tracker wiring, model-selection receivers). Owned by Muse/Wonder.
-- **Sealed contracts**: `odbus-verified:crates/op-plugins/src/state_plugins/chat_router*.rs`,
-  `model_registry.rs`; tracker types in `crates/op-execution-tracker`.
+  `@json-render/svelte` ^0.20.0 in `package.json`). GUI-only; no sealed surfaces.
+- **Host side (bridge)**: `odbus-verified:crates/op-grpc-bridge` (ChatLink
+  retired; execution tracker; model-selection; responder wake).
+- **Sealed contracts**: `odbus-verified:crates/op-plugins/src/state_plugins/chat_router*.rs`
+  (UiSurfaces Shell/chat/models/gRPC + `threetched.*` caps),
+  `model_registry.rs`, `chat_response*.rs`; tracker types in
+  `crates/op-execution-tracker`. See `records/sealed-surfaces-ownership.md`.
 
 Status key: **done** (code present, matches spec intent), **partial**,
 **missing**, **n/a** (retired or stays TS by design). Test counts are
@@ -34,7 +35,7 @@ reconciled with code.
 | Piece (SDK concept) | Rust implementation | Status | Evidence | Tests | Spec task |
 |---|---|---|---|---|---|
 | UI message stream protocol (UIMessageChunk) | `op-chat-interface/src/bin/chat-route.rs` `enum AiPart` {Text, Reasoning, ToolCall, ToolResult} | **partial** | `chat-route.rs:89-160`. Emits whole `text`/`reasoning`/`tool-call`(`args`)/`tool-result` parts. AI SDK 5+ chunks the UI (`ai` ^7) consumes are `start`, `text-start`/`text-delta`/`text-end`, `tool-input-available`(`input`), `tool-output-available`(`output`), `finish`; no deltas, no start/finish, no `data-*` parts (`data-tool-status`, `data-chain`, design `design.md:983-1013`) | 7 in chat-route.rs (in-process) | 14.3, 32.5 |
-| Same protocol, host side | `op-grpc-bridge/src/chat_link.rs` ChatLink `Exchange` stream of `ChatLinkChunk { json }` = one UIMessageChunk | **done (passthrough)** | `chat_link.rs:1-20`, `proto/operation.proto:85-99`; served on the existing TLS door `server.rs:76-83`; spawns one Node worker per principal from `IDENTITY_CHAT_WORKERS_FILE` (TS worker, not the Rust chat-route) | 15 in chat_link.rs | 19.10 |
+| Same protocol, host side | `op-grpc-bridge/src/chat_link.rs` ChatLink `Exchange` | **retired (2026-11-29)** | Node workers removed. `IDENTITY_CHAT_WORKERS_FILE` fails door bind; `Exchange` is `FailedPrecondition`. Turns: `submit_turn` → `chat-responder.sock` → `chat-route --process-pending-turn`. Proto unchanged (`operation.proto` ChatLink). See `records/rust-only-chat-cutover.md` | chat_link + responder_wake path tests | 19.10 |
 | UIMessage / parts intake | `chat-route.rs:176-200` `ui_message_text`; `proto/chat.proto:43` `ui_messages` bytes | **partial** | concatenates `parts[].text` only; tool parts stripped by `guard/intake.rs` `check_request` | covered by chat-route tests | 3.7, 14.4 |
 | Chat_Link wire (gRPC/gRPC-Web) | `op-chat-interface/proto/chat.proto` `ChatService { Send, Approve, Cancel }`, tonic 0.12 + tonic-web | **partial / diverged** | chat.proto `service ChatService`; bridge has a different ChatLink contract (`operation.proto` `ChatLink.Exchange`) and the legacy `ChatService` is intercepted (`design.md:3214-3216`). Two Chat_Link contracts exist; only one should remain | none for wire | 19.10 (D-03, D-45) |
 | `useChat` / `Chat` state + `ChatTransport` | stays TS: `3tched.com:src/svelte/Chat.svelte:3,27` (`@ai-sdk/svelte` `Chat`), `src/svelte/session-chat-transport.ts:1-4` | **partial (TS)** | transport is the session transport, not the spec's gRPC-Web `ChatTransport` (D-03) | `Chat.test.ts`, `chat-session.test.ts` | 15.2, 19.10 |
@@ -89,13 +90,11 @@ in bridge or 3tchedFS code:
 3. **The chat turn itself** is only tracked if its generation is a sealed
    method call. The Rust chat-route has no such call yet (synthetic provider).
 
-## Duplicate stacks to resolve (owner decision)
+## Duplicate stacks — resolved (2026-11-29)
 
-- Rust `chat-route` (`3tched.com`) serves its own tonic/tonic-web
-  `ChatService`; the bridge ChatLink (`chat_link.rs`) spawns a **Node** worker
-  per principal. Only one can be the Chat_Route. The spec says server-side is
-  Rust, which means ChatLink's worker should exec the Rust `chat-route` binary
-  (or ChatLink is replaced), a bridge change.
+- Rust `chat-route` via `op-chat-responder` is the only Chat_Route. Host
+  ChatLink Node worker spawn is retired (`records/rust-only-chat-cutover.md`).
+  Unset `IDENTITY_CHAT_WORKERS_FILE` on the host; do not point ChatLink at Node.
 
 ## Test run (2026-11-19)
 

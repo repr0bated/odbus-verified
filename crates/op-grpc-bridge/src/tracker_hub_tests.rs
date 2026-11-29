@@ -179,7 +179,8 @@ fn sled_ledger_is_written_only_from_the_tracker_commit() {
 /// * mqtt_doorbell_relay, tls_door: byte transport on the door ingress.
 /// * Accepted untracked, recorded in the spec: compliance_http (the
 ///   /compliance/api proxy, behind the verified door identity since the owner
-///   decision of 2026-11-22) and chat_link (ChatLink worker handoff, 25.3).
+///   decision of 2026-11-22). ChatLink Node workers were retired 2026-11-29;
+///   turns wake the Rust chat-route responder only.
 #[test]
 fn real_egress_sites_are_the_audited_set() {
     let live = live(&sources());
@@ -195,7 +196,11 @@ fn real_egress_sites_are_the_audited_set() {
         ),
         (
             "publish_responder_wake(",
-            &["responder_wake.rs", "runtime_chat_conversations.rs"],
+            &[
+                "mutation_engine.rs",
+                "responder_wake.rs",
+                "runtime_chat_conversations.rs",
+            ],
         ),
         (
             "publish_backend_state(",
@@ -208,7 +213,7 @@ fn real_egress_sites_are_the_audited_set() {
                 "runtime_network.rs",
             ],
         ),
-        ("Command::new(", &["chat_link.rs", "nlm_cli.rs"]),
+        ("Command::new(", &["nlm_cli.rs"]),
         (
             "reqwest::",
             &[

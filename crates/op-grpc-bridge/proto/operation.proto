@@ -81,9 +81,9 @@ service EventChainService {
 // =============================================================================
 
 service ChatLink {
-  // Credentials remain transport metadata. The verified caller must hold the
-  // exact identity_sled.get_own_identity grant, rechecked before every chunk.
-  // Disconnect cancels this exchange; worker failure is never replayed.
+  // Credentials remain transport metadata. Node identity-chat workers are
+  // retired (2026-11-29): Exchange fails closed. Turns use
+  // chat_response.submit_turn → chat-responder.sock → chat-route.
   rpc Exchange(ChatLinkRequest) returns (stream ChatLinkChunk);
 }
 

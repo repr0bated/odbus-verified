@@ -119,11 +119,10 @@ These need changes in `crates/op-grpc-bridge` (not edited here):
   callers today) as one sealed Read method, private scope only (caller's own
   principal/session). This closes D-12 and spec task 19.3. Adding a method
   changes a sealed schema, so it needs a reseal, which needs Jeremy.
-- **R4. One Chat_Route.** Bridge ChatLink (`chat_link.rs:1-20`) spawns a Node
-  worker per principal. The spec (`3tched.com` `op-chat-interface/src/lib.rs:3-5`)
-  puts the server side in Rust. Decide whether `IDENTITY_CHAT_WORKERS_FILE`
-  entries exec the Rust `chat-route` binary over the same NDJSON stdin/stdout
-  protocol, or whether ChatLink is retired.
+- **R4. One Chat_Route — done (2026-11-29).** ChatLink Node workers retired.
+  Turns use `chat_response.submit_turn` → responder wake →
+  `chat-route --process-pending-turn`. `IDENTITY_CHAT_WORKERS_FILE` fails
+  closed at bind. See `records/rust-only-chat-cutover.md`.
 
 ## 4. Gaps in 3tched.com (container repo; not touched here)
 
