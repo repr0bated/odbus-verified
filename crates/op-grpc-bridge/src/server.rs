@@ -112,14 +112,11 @@ pub async fn bind_production(
             request,
         )
     });
-    // Door-owned surface: MQTT doorbell, identity-bound exchange point and
-    // every gRPC service. Browser requests never reach it when this process
-    // also runs the container UI door (see `route_from_door`).
-    let door = axum::Router::new()
-        .route(
-            "/mqtt",
-            axum::routing::get(crate::mqtt_doorbell_relay::upgrade),
-        )
+    // The door's identity-verified stack: every gRPC service (native gRPC and
+    // gRPC-Web, CORS) and the identity-bound exchange point. The container's
+    // one app (8443) reuses this stack for identity-bearing requests. `/mqtt`
+    // is retired with EMQX (owner 2026-11-29) and no longer routed.
+    let stack = axum::Router::new()
         .route(
             crate::exchange_point::PATH,
             axum::routing::get(move |headers: axum::http::HeaderMap| {
@@ -132,15 +129,16 @@ pub async fn bind_production(
             ),
         )
         .fallback_service(app);
+    crate::container_ui_door::register_identity_stack(stack.clone());
     // `/compliance*` stays on the door's compliance handler (static + Cozo
-    // API). Everything else goes to the container's UI door Axum app (the one
-    // `127.0.0.1:8443` serves), except door-owned requests; with no UI door in
-    // this process the door keeps serving as before.
+    // API). Everything else goes to the container's one Axum app (the one
+    // `127.0.0.1:8443` serves); with no UI door in this process the identity
+    // stack serves it directly.
     let app = axum::Router::new()
         .nest_service("/compliance/api", compliance_api)
         .nest_service("/compliance", compliance_static)
         .fallback(move |request: axum::extract::Request| {
-            crate::container_ui_door::route_from_door(door.clone(), request)
+            crate::container_ui_door::route_from_door(stack.clone(), request)
         });
     let app = crate::container_ui::mount(app)?;
     let listener = TcpListener::bind(addr).await?;

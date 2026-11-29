@@ -192,8 +192,9 @@ fn discloses_state(schema: &PluginSchema) -> bool {
         .is_some_and(|paths| !paths.is_empty())
 }
 
-/// Header names that carry a caller identity. The UI door refuses them; the
-/// identity door keeps every request that carries one (`door_owned`).
+/// Header names that carry a caller identity. `one_app` sends every request
+/// carrying one to the door's identity stack; the mount service below still
+/// refuses them as a second line.
 fn identity_header(name: &str) -> bool {
     name == op_identity::sealed_id::HTTP_HEADER_NAME
         || name == "authorization"
@@ -856,16 +857,26 @@ async fn http_plugin_schema(
     )
 }
 
-/// The UI door's app (the one Axum served on `127.0.0.1:8443` and to lungs
-/// pushes), registered by `UiDoor::bind` so the identity door in the same
-/// process hands browser traffic to it. Unset where no UI door runs (host).
-static BROWSER_APP: std::sync::OnceLock<axum::Router> = std::sync::OnceLock::new();
+/// The one Axum app (owner 2026-11-29): served on `127.0.0.1:8443`, to lungs
+/// `ReceiveBrowser` pushes, and to every non-`/compliance*` request the 8090
+/// door hands over. Registered by `UiDoor::bind`; unset where no UI door runs.
+static ONE_APP: std::sync::OnceLock<axum::Router> = std::sync::OnceLock::new();
 
-/// Requests the identity door keeps for itself: native gRPC (lungs, CLI and
-/// other HTTP/2 machine clients), the MQTT doorbell upgrade, CORS preflight
-/// for cross-origin gRPC-Web, and anything that carries a caller identity.
-/// Everything else is a browser request for the container UI door.
-fn door_owned(request: &axum::extract::Request) -> bool {
+/// The door's identity-verified service stack, built once by
+/// `server::bind_production` (gRPC services for native gRPC and gRPC-Web, the
+/// identity interceptor that reads the identity sled, CORS, exchange point)
+/// and reused here as-is: the one app authenticates identity-bearing requests
+/// with exactly the door's code, never a copy.
+static IDENTITY_STACK: std::sync::OnceLock<axum::Router> = std::sync::OnceLock::new();
+
+pub(crate) fn register_identity_stack(stack: axum::Router) {
+    let _ = IDENTITY_STACK.set(stack);
+}
+
+/// Requests for the identity stack: native gRPC (lungs, CLI and other HTTP/2
+/// machine clients), CORS preflight, and anything carrying a caller identity.
+/// Everything else is an anonymous browser request for the container mount.
+fn identity_routed(request: &axum::extract::Request) -> bool {
     let headers = request.headers();
     let native_grpc = headers
         .get(axum::http::header::CONTENT_TYPE)
@@ -874,27 +885,40 @@ fn door_owned(request: &axum::extract::Request) -> bool {
             value.starts_with("application/grpc") && !value.starts_with("application/grpc-web")
         });
     native_grpc
-        || request.uri().path() == "/mqtt"
         || (*request.method() == axum::http::Method::OPTIONS
             && headers.contains_key(axum::http::header::ACCESS_CONTROL_REQUEST_METHOD))
         || headers.keys().any(|name| identity_header(name.as_str()))
 }
 
-/// Identity-door fallback (everything but `/compliance*`): browser requests go
-/// to the container UI door's Axum app; door-owned requests stay on `door`.
-pub(crate) async fn route_from_door(
-    door: axum::Router,
-    request: axum::extract::Request,
-) -> axum::response::Response {
+async fn dispatch(target: axum::Router, request: axum::extract::Request) -> axum::response::Response {
     use tower::ServiceExt;
-    let target = match BROWSER_APP.get() {
-        Some(ui) if !door_owned(&request) => ui.clone(),
-        _ => door,
-    };
     match target.oneshot(request).await {
         Ok(response) => response,
         Err(never) => match never {},
     }
+}
+
+/// Wrap the container UI app as the one app: identity-routed requests go to
+/// the door's identity stack (verified there, as on 8090 before); the rest
+/// run under the container's own mount identity (`router` + assets).
+fn one_app(ui: axum::Router) -> axum::Router {
+    axum::Router::new().fallback(move |request: axum::extract::Request| {
+        let target = match IDENTITY_STACK.get() {
+            Some(stack) if identity_routed(&request) => stack.clone(),
+            _ => ui.clone(),
+        };
+        dispatch(target, request)
+    })
+}
+
+/// 8090 door fallback (everything but `/compliance*`): hand the request to the
+/// one app. With no UI door in this process (host bridge) the identity stack
+/// serves it directly, as before.
+pub(crate) async fn route_from_door(
+    stack: axum::Router,
+    request: axum::extract::Request,
+) -> axum::response::Response {
+    dispatch(ONE_APP.get().cloned().unwrap_or(stack), request).await
 }
 
 /// When set to `1`/`true`/`yes`, skip the `127.0.0.1:8443` loopback listener.
@@ -937,9 +961,9 @@ impl UiDoor {
             "OP_UI_LISTEN requires CHAT_UI_DIR"
         );
         let service = UiService::new(core, crate::container_ui::mount_path()?);
-        let app = crate::container_ui::assets(router(service))?;
-        // The identity door (8090) hands browser traffic to this same app.
-        let _ = BROWSER_APP.set(app.clone());
+        let app = one_app(crate::container_ui::assets(router(service))?);
+        // The 8090 door hands everything but /compliance* to this same app.
+        let _ = ONE_APP.set(app.clone());
         let tls = identity.server_config()?;
         let listener = if retire_loopback() {
             tracing::info!(
