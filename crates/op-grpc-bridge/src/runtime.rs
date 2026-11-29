@@ -497,6 +497,7 @@ impl Runtime {
         if adopted > 0 { tracing::info!(adopted, "indexed identity sled volumes"); }
         crate::runtime_identity::recover_startup(identity_store.clone(), catalog_dir.clone()).await?;
         let core = BridgeCore::open(catalog, database_path)?;
+        crate::runtime_snowball_identity::install(&core, identity_store.clone())?;
         // Only an explicit initialization reads the durable head (the newest
         // public journal event); normal starts skip the scan entirely.
         let head = if std::env::var("OP_LOCAL_HUMAN_INITIALIZE_SESSION").is_ok_and(|v| !v.trim().is_empty()) {
