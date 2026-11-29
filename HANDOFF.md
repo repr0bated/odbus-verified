@@ -2,6 +2,10 @@
 
 Older entries, the Active work rows with no open status (ACTIVE, BLOCKED, PAUSED, WAITING, HANDED) last updated before 2026-11-24 (with the notes that were mixed into that table) and the whole former *Handoffs* log are in [`.archive/handoff/HANDOFF-archive-20261126.md`](.archive/handoff/HANDOFF-archive-20261126.md), moved verbatim on 2026-11-26 from dev `a97576d`. Search it before repeating an old investigation.
 
+## 2026-11-29 — Cursor Grok — plain HTTP 10.0.0.2:8080 entry (DONE source)
+
+Task `kiroween-8080-browser-ui-20261129` on `hackathon/kiroween`. **Handoff order:** wrong model was `8080→8090` byte-relay; correct plain-HTTP order is `browser→10.0.0.2:8080 (op-web-entry)→127.0.0.1:8081 (op-web SPA/door_proxy)` with `/compliance*` TLS to `10.0.0.2:8090` (door tunnel). Separate push path: SNI `OP_BROWSER_INGRESS`→`ReceiveBrowser`→container `127.0.0.1:8443` (must not own `10.0.0.2:8080` while entry does). Live: empty `:8080` = SNI ingress closing plain HTTP; invalid HTTPS `:8090` = raw gRPC leak — browsers use `:8080` entry instead. Fix: `http-entry-relay.py` + `op-web-entry`; Golden `web-entry-stage.sh` stages into OS on build and `act_ensure_web_entry` installs/enables on activate (moves ingress off `10.0.0.2:8080` if needed). No cargo/tests/deploy/PR.
+
 ## 2026-11-29 — Cursor Grok — UI generator SvelteKit-only (DONE source)
 
 Task `ui-gen-sveltekit-only-20261129` on `hackathon/kiroween`. Live chatbot path (`op-chat-interface` responder + chat canvas) already emitted JSON specs for SvelteKit/`@json-render/svelte`. Removed real React targeting from `json_render`: `RendererTarget` is SvelteKit-only; `build_prompt_surface` defaults/prompts SvelteKit; canvas profile `svelte_version`; sealed ui-authoring SKILL says SvelteKit-only. Did not rewrite `vendor/kiroween-ui`. No cargo/tests (owner amendment). No PR/deploy.
@@ -179,6 +183,7 @@ application-mode prompt; chatbot tooling constraint (no React). Stub demo
 `/opt/cursor/artifacts/`. No cargo/tests (owner amendment). No deploy/PR/seal.
 
 ## Active work
+| Cursor Grok — DONE (source): 10.0.0.2:8080 plain-browser UI path | `kiroween-8080-browser-ui-20261129` | Owns runit `op-web-entry` + `http-entry-relay.py` + Golden `web-entry-stage.sh` (build stage + activate install/enable + ingress move). Leave ui-networking push / chat-native-handshake alone. No cargo/tests/deploy/PR. | 2026-11-29 | Empty :8080 + raw :8090 covered via plain-HTTP entry; Golden activate enables it. |
 | Cursor Grok — ACTIVE: generator mode working UI (pop-art) | `generator-ui-e2e-20261129` | Owns catalog reconciliation (prompt/validator/browser ONE generated source), generator retrieval/pending composites, kiroween-ui canvas gallery + stub demo. No cargo/tests (owner amendment). No deploy/PR. Coordinate with parallel SvelteKit-only pushes on same branch. | 2026-11-29 | Catalog + stub /demo+/gallery rendering; screenshots in /opt/cursor/artifacts. Awaiting later cargo/tests + Golden seal of application_profile. |
 | Cursor Grok — DONE (source): UI generator → SvelteKit-only | `ui-gen-sveltekit-only-20261129` | Owns json_render RendererTarget/prompt/canvas-profile React→SvelteKit switch only. Do not rewrite vendor/kiroween-ui or unrelated React. No PR/deploy. | 2026-11-29 | Switched RendererTarget to SvelteKit-only; prompt + sealed ui-authoring + canvas profile. No cargo/tests per owner. |
 | Cursor Grok — DONE (source): upstream source references | `upstream-refs-20261129` | Owns new top-level `references/upstream/` git submodules + neutral README/.gitmodules only. Leave unrelated Active work alone. No PR. | 2026-11-29 | Submodules svelte@5.59.2, kit@3.4.1, ai@7.0.184, chat@4.45.0; shallow=true; full trees. |

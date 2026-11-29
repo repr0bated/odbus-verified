@@ -7,5 +7,7 @@ rm -f /run/ghostbridge/fwd-web.sock
 if [ -S /run/opdbus/session-bus.sock ]; then
   zcall shared_unix_socket create_unix_socket -a '{"name":"xsock-web","ports":[8080]}' >/dev/null 2>&1 || true
 fi
-# op-web binds the door segment address (10.0.0.2), not loopback.
+# UDS consumers reach the shared browser HTTP entry. op-web itself listens on
+# 127.0.0.1:8081; op-web-entry publishes plain HTTP on 10.0.0.2:8080. Prefer
+# the fabric entry so /compliance* still hits the door via that relay.
 exec /usr/local/libexec/3tched/socket-relay unix-listen /run/ghostbridge/fwd-web.sock tcp-connect 10.0.0.2 8080

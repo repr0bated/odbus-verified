@@ -23,12 +23,37 @@ reproducibility gate (not an external checkout HEAD).
 
 | Surface | Path | Consumer |
 | --- | --- | --- |
-| Host SPA | `/usr/local/share/op-dbus/dashboard` → flipped to `dashboard-release` | op-web static root |
-| Guest SPA | `/usr/local/share/op-browser-ui` | Container UI door (`CHAT_UI_DIR`) |
+| Host SPA | `/usr/local/share/op-dbus/dashboard` → flipped to `dashboard-release` | op-web static root (`127.0.0.1:8081`) |
+| Plain HTTP entry | `http://10.0.0.2:8080` | `op-web-entry` → op-web; `/compliance*` → door `:8090` |
+| Guest SPA | `/usr/local/share/op-browser-ui` | Container UI door (`CHAT_UI_DIR`, `127.0.0.1:8443` / push) |
 | Compliance | `/usr/local/share/op-dbus/dashboard/compliance` | Door `/compliance` — **preserved** across UI sync |
 
 Golden stages the **same SPA** to host and guest. Host `compliance/` is never
 wiped by `ui_sync_tree`.
+
+## Browser handoff order (host)
+
+Wrong (do not wire this): `browser → 10.0.0.2:8080 → byte-relay → 8090`.
+
+Correct plain-HTTP path for the kiroween SPA + compliance:
+
+```
+browser --HTTP--> 10.0.0.2:8080   (runit op-web-entry / http-entry-relay.py)
+           |-- /compliance* --> HTTPS 10.0.0.2:8090
+           |                     (OP_TUNNEL_DOOR → tunnel.sock → chatbot door)
+           `-- * --> HTTP 127.0.0.1:8081  (op-web SPA + door_proxy → door TLS)
+```
+
+Separate identity-UI push path (TLS, not plain HTTP):
+
+```
+browser --TLS+SNI--> OP_BROWSER_INGRESS_LISTEN  (must not be 10.0.0.2:8080 while entry owns it)
+           → ReceiveBrowser(fd) over lungs
+           → container UI door (127.0.0.1:8443 loopback until OP_UI_RETIRE_LOOPBACK)
+```
+
+Host fabric `127.0.0.1:8090` is the host bridge's own TLS listener — not the
+public door and not the SPA handoff.
 
 ## Fallback (off by default)
 
@@ -47,13 +72,18 @@ primary path.
 jq -r .source.lockfile_sha256 /srv/git/odbus-verified/vendor/kiroween-ui/golden.pin.json
 sha256sum /srv/git/odbus-verified/vendor/kiroween-ui/ui/package-lock.json
 
-# What op-web actually serves
+# What op-web actually serves (loopback)
 sv status op-web
 readlink -f /usr/local/share/op-dbus/dashboard-release
 ls /usr/local/share/op-dbus/dashboard-release/index.html
 # Compliance must still be present beside the SPA:
 ls /usr/local/share/op-dbus/dashboard/compliance 2>/dev/null || \
   ls /usr/local/share/op-dbus/dashboard-release/compliance 2>/dev/null
+
+# Plain HTTP entry
+sv status op-web-entry
+curl -sS -o /dev/null -w '%{http_code}\n' http://10.0.0.2:8080/api/health
+curl -sS -o /dev/null -w '%{http_code}\n' http://10.0.0.2:8080/compliance/
 
 # Guest UI
 incus exec 3tchedChatbot -- ls /usr/local/share/op-browser-ui/index.html

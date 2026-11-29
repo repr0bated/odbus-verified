@@ -7,6 +7,8 @@ opdbus-grants
 op-session-bus
 op-grpc-bridge
 op-web
+# Plain HTTP on 10.0.0.2:8080 → 127.0.0.1:8081 (op-web) + /compliance* → door :8090.
+op-web-entry
 compliance-cozo
 op-runit-systemctl
 emqx
