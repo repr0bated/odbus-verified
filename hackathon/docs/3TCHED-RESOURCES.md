@@ -78,7 +78,7 @@ corpora). Voyage-4 embeddings, 1024 dimensions, one fused space.
 
 ## The 3tched.com UI repository
 
-`/srv/git/3tched.com` — 3tched's existing web UI (SvelteKit + json-render,
+`/srv/git/3tched.com` — the existing web UI (SvelteKit + json-render,
 served by op-web). Pre-existing platform, not hackathon code: see
 `ui/README.md` for what was taken from it (references only).
 
