@@ -64,7 +64,7 @@ pub async fn process_pending_turn(backend: &MountedBackend, turn_id: &str) -> Re
             .unwrap_or("compose a view");
         // Offline-safe retrieval: static corpus when Voyage/Qdrant absent.
         let retrieved = generator_reference_fallback(user_text);
-        let mut gen = String::from(
+        let mut generator_prompt = String::from(
             "Generator mode is active because the user explicitly requested a rendered composition. \
              Return a message action with non-null canvas {root, elements} using only the sealed \
              pop-art catalog (primitives and composite expansions). No script, markup, or host controls. \
@@ -75,21 +75,21 @@ pub async fn process_pending_turn(backend: &MountedBackend, turn_id: &str) -> Re
         if let Some(auth) = authoring {
             if let Some(instructions) = auth.get("instructions").and_then(Value::as_str) {
                 let trimmed: String = instructions.chars().take(8_000).collect();
-                gen.push_str("\n\nPinned authoring instructions:\n");
-                gen.push_str(&trimmed);
+                generator_prompt.push_str("\n\nPinned authoring instructions:\n");
+                generator_prompt.push_str(&trimmed);
             }
         }
         if !retrieved.is_empty() {
-            gen.push_str("\n\n");
-            gen.push_str(&retrieved);
+            generator_prompt.push_str("\n\n");
+            generator_prompt.push_str(&retrieved);
         }
-        gen.push_str(&format!(
+        generator_prompt.push_str(&format!(
             "\n\nSealed pop-art chat Canvas profile (single catalog shared with validator and browser): {profile}"
         ));
-        if gen.len() > 96 * 1024 {
-            gen.truncate(96 * 1024);
+        if generator_prompt.len() > 96 * 1024 {
+            generator_prompt.truncate(96 * 1024);
         }
-        messages.insert(1, json!({"role":"system", "content": gen}));
+        messages.insert(1, json!({"role":"system", "content": generator_prompt}));
     }
     let mut described = BTreeSet::new();
     let mut actions = Vec::new();
