@@ -43,17 +43,24 @@ browser --HTTP--> 10.0.0.2:8080   (runit op-web-entry / http-entry-relay.py)
            `--> HTTPS 10.0.0.2:8090  (OP_TUNNEL_DOOR → tunnel.sock → chatbot door)
                   |-- /compliance, /compliance/*  --> door compliance static
                   |-- /compliance/api/*           --> Cozo (CC_COZO_UPSTREAM)
-                  |-- door-owned (native gRPC, /mqtt, CORS preflight,
-                  |   identity-bearing requests)   --> door gRPC / doorbell / exchange
-                  `-- everything else              --> container UI door app
-                        (same axum::Router 127.0.0.1:8443 serves, in-process):
-                        /, /chat, /demo, /gallery, /preview → index.html
-                        /assets/*                         → SPA assets
-                        /api/schema, /api/plugins,
-                        /api/plugin-schema/:id            → mounted sealed catalog
-                        /exchange/v1 (POST)               → mode/model selection
-                        gRPC-Web PluginService/StateSync  → container mount
+                  `-- everything else              --> the one Axum app
+                        (same axum::Router 127.0.0.1:8443 and lungs pushes
+                        serve, in-process; `container_ui_door::one_app`):
+                        identity-routed: native gRPC (lungs, CLI), CORS
+                        preflight, any identity header
+                            → door identity stack (reused, not copied):
+                              all gRPC services + identity interceptor
+                              reading the identity sled, CORS, exchange point
+                        anonymous browser:
+                          /, /chat, /demo, /gallery, /preview → index.html
+                          /assets/*                         → SPA assets
+                          /api/schema, /api/plugins,
+                          /api/plugin-schema/:id            → mounted sealed catalog
+                          /exchange/v1 (POST)               → mode/model selection
+                          gRPC-Web PluginService/StateSync  → container mount
 ```
+
+`/mqtt` is retired with EMQX (owner 2026-11-29): no door route.
 
 op-web (`127.0.0.1:8081`) is retired as a browser serving path. It stays
 installed and running for its other host functions (chat REST, tools, agents,
