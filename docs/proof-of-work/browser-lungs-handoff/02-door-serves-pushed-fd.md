@@ -20,8 +20,9 @@ Date: 2026-11-29. Branch: `hackathon/kiroween`. Author: Jeremy Hobson.
 - Source path review against the live SNI push (task 1).
 - `cargo check -p op-grpc-bridge --lib` on this Cloud Agent VM reached the
   bridge build-script and then failed: no installed
-  `/usr/local/libexec/op-dbus/threetched/threetched` (capture required). Artix
-  Golden hosts already have that binary; this change does not alter capture.
+  `/usr/local/libexec/op-dbus/threetched/threetched` (capture required). The
+  antiX/Debian (runit) Golden host already has that binary; this change does
+  not alter capture.
 - No deploy / Golden / live-host mutation.
 
 ## Rollback

@@ -53,7 +53,8 @@ with UI door + browser receiver registered; WARP client can reach the entry IP.
 
 Focused unit tests live in `runtime_lungs_browser.rs` /
 `runtime_browser_ingress.rs`. This Cloud Agent VM lacks the pinned threetched
-binary for `op-grpc-bridge` build.rs; run on the Artix host after deploy:
+binary for `op-grpc-bridge` build.rs; run on the antiX/Debian (runit) host
+after deploy (`sv` for services; `/etc/sv`, `/etc/service`):
 
 ```sh
 CXXFLAGS="-include cstdint" cargo test -p op-grpc-bridge --lib \
