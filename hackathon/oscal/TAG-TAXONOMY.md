@@ -2,7 +2,7 @@
 
 Tags route requests: profile → controls → plugin operations. One tag per
 control in `catalogs/etched-catalog/catalog.json`, stored as OSCAL props
-(`ns: https://3tched.com/ns/oscal`, `name: tag`). Mirrors live in 3tched's
+(`ns: https://3tched.com/ns/oscal`, `name: tag`). Mirrors live in the identity layer's
 `schema_tag_registry` (tag semantics + owner-scoped policies); this file is
 the draft, the registry is authoritative at runtime.
 
