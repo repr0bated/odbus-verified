@@ -13,6 +13,10 @@ ACT_SV=${GOLDEN_SV:-sv}
 ACT_PREFIX=${GOLDEN_INSTALL_PREFIX:-}
 ACT_TABLE=${GOLDEN_ACTIVATE_TABLE:-}
 ACT_RESTART_WAIT=${GOLDEN_RESTART_WAIT:-90}
+# op-grpc-bridge readiness (./check) observed at 5-12 min on antix1; give it its own wait.
+ACT_BRIDGE_RESTART_WAIT=${GOLDEN_BRIDGE_RESTART_WAIT:-1200}
+# How long to wait for the host FUSE views to be running and mounted before the bridge restarts.
+ACT_FUSE_READY_WAIT=${GOLDEN_FUSE_READY_WAIT:-180}
 ACT_GRANTS_SOURCE=${GOLDEN_GRANTS_SOURCE:-/etc/opdbus/capability-grants.json}
 ACT_GRANTS_PATH=${GOLDEN_GRANTS_PATH:-/dev/shm/opdbus/capability-grants.json}
 ACT_GRANTS_FRESH_WAIT=${GOLDEN_GRANTS_FRESH_WAIT:-30}
@@ -254,6 +258,42 @@ act_project_opblob() {
     log "projected boot opblob: $path -> $new (previous ${prev:-absent}) sha256=$sha"
 }
 
+# act_restart_wait <service>: per-service `sv -w` bound.
+act_restart_wait() {
+    case "$1" in
+        op-grpc-bridge) printf '%s' "$ACT_BRIDGE_RESTART_WAIT" ;;
+        *) printf '%s' "$ACT_RESTART_WAIT" ;;
+    esac
+}
+
+# act_fuse_views_ready: the bridge does not become ready while the host FUSE
+# views are down, so every enabled, not administratively down view
+# (3tched-fs / threetched-fs) must be running (sv status) and mounted with a
+# readable 3tchedfs declaration before op-grpc-bridge is restarted.
+act_fuse_views_ready() {
+    local view svc dir deadline
+    deadline=$(( $(date +%s) + ACT_FUSE_READY_WAIT ))
+    for view in 3tchedFS threetched; do
+        case "$view" in
+            3tchedFS) svc=3tched-fs ;;
+            threetched) svc=threetched-fs ;;
+        esac
+        dir=$ACT_ENABLED_DIR/$svc
+        [ -f "$dir/conf" ] || continue
+        [ ! -e "$dir/down" ] || continue
+        until "$ACT_SV" status "$dir" 2>/dev/null | grep -q '^run:' &&
+            mountpoint -q "/run/mounts/$view" &&
+            timeout 10 jq -e '.format == "3tchedfs/1"' "/run/mounts/$view/.3tchedfs.json" >/dev/null 2>&1; do
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+                warn "$svc ($view) is not running and mounted after ${ACT_FUSE_READY_WAIT}s"
+                return 1
+            fi
+            sleep 3
+        done
+        log "FUSE view ready before bridge restart: $("$ACT_SV" status "$dir" | cut -d';' -f1)"
+    done
+}
+
 act_flip() {
     # act_flip <path> <target>: atomic replace of <path> with a symlink.
     # Does not replace a real directory — callers that may hit a directory
@@ -375,9 +415,14 @@ do_activate() {
             prev=
         fi
         new=$stage/$bin
+        if [ "$svc" = op-grpc-bridge ] && ! act_fuse_views_ready; then
+            failed=$svc
+            warn "host FUSE views are not up; op-grpc-bridge not flipped"
+            break
+        fi
         log "flip $svc: $cur -> $new (previous ${prev:-none})"
         act_flip "$cur" "$new"
-        if "$ACT_SV" -w "$ACT_RESTART_WAIT" restart "$ACT_ENABLED_DIR/$svc" </dev/null && act_healthy "$svc" "$health"; then
+        if "$ACT_SV" -w "$(act_restart_wait "$svc")" restart "$ACT_ENABLED_DIR/$svc" </dev/null && act_healthy "$svc" "$health"; then
             sha=$(act_sha "$new")
             services=$(jq -c --arg s "$svc" --arg p "$cur" --arg t "$new" --arg prev "$prev" --arg sha "$sha" \
                 '. + [{service:$s,path:$p,target:$t,previous:$prev,sha256:$sha}]' <<<"$services")

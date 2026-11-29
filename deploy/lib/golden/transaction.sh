@@ -147,6 +147,21 @@ tx_quiesce_owners() {
 }
 tx_restore_owners() {
     local dir svc path health view binary failed=0
+    # FUSE views first: op-grpc-bridge readiness waits on the host views, so
+    # they are restored (catalog already restored by the caller) and verified
+    # before any service restart.
+    for dir in "$TXN"/fuse-*; do
+        [[ -f $TXN/fuse-attempted ]] || break
+        [[ -f $dir/conf ]] || continue
+        svc=$(cat "$dir/service")
+        if [[ -f $dir/admin-down ]]; then
+            # Byte-for-byte conf restore only; the service stays down.
+            cp -p "$dir/conf" "$svc/.conf.golden-restore" && mv -T "$svc/.conf.golden-restore" "$svc/conf" || failed=1
+            continue
+        fi
+        view=${dir##*/fuse-}; binary=$(cat "$dir/binary")
+        "$SCRIPT_DIR/fuse-swap.sh" "$svc" "$view" "$binary" --restore "$dir/conf" "$dir/identity.json" || failed=1
+    done
     for dir in "$TXN"/service-*; do
         [[ -f $TXN/services-attempted ]] || break
         [[ -f $dir/service ]] || continue
@@ -154,7 +169,11 @@ tx_restore_owners() {
         if [[ -f $dir/link ]]; then act_flip "$path" "$(cat "$dir/link")" || { failed=1; continue; }
         elif [[ -f $dir/binary ]]; then cp -p "$dir/binary" "$path.golden-restore" && mv -T "$path.golden-restore" "$path" || { failed=1; continue; }
         else rm -f -- "$path" || { failed=1; continue; }; fi
-        if ! "$ACT_SV" -w "$ACT_RESTART_WAIT" restart "$ACT_ENABLED_DIR/$svc" </dev/null || ! act_healthy "$svc" "$health"; then failed=1; fi
+        if [[ $svc == op-grpc-bridge ]] && ! act_fuse_views_ready; then
+            warn 'host FUSE views are not up; restarting op-grpc-bridge anyway, restore stays incomplete'
+            failed=1
+        fi
+        if ! "$ACT_SV" -w "$(act_restart_wait "$svc")" restart "$ACT_ENABLED_DIR/$svc" </dev/null || ! act_healthy "$svc" "$health"; then failed=1; fi
     done
     if [[ -f $TXN/services-attempted && -f $TXN/opblob/path ]]; then
         path=$(cat "$TXN/opblob/path")
@@ -174,18 +193,6 @@ tx_restore_owners() {
             rm -rf -- "$path" || failed=1
         fi
     fi
-    for dir in "$TXN"/fuse-*; do
-        [[ -f $TXN/fuse-attempted ]] || break
-        [[ -f $dir/conf ]] || continue
-        svc=$(cat "$dir/service")
-        if [[ -f $dir/admin-down ]]; then
-            # Byte-for-byte conf restore only; the service stays down.
-            cp -p "$dir/conf" "$svc/.conf.golden-restore" && mv -T "$svc/.conf.golden-restore" "$svc/conf" || failed=1
-            continue
-        fi
-        view=${dir##*/fuse-}; binary=$(cat "$dir/binary")
-        "$SCRIPT_DIR/fuse-swap.sh" "$svc" "$view" "$binary" --restore "$dir/conf" "$dir/identity.json" || failed=1
-    done
     return "$failed"
 }
 tx_restore_file() {
