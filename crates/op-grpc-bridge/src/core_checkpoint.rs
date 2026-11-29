@@ -51,7 +51,7 @@ fn latest_control(owner: &PersistentCore, scope: &StateScope, operation_id: &str
 
 impl PersistentCore {
     pub(in crate::core) fn control_query(&self, script: &str, parameters: BTreeMap<String, DataValue>, write: bool) -> Result<NamedRows> {
-        self.db.db().run_script(script, parameters,
+        self.index.db().run_script(script, parameters,
             if write { ScriptMutability::Mutable } else { ScriptMutability::Immutable })
             .map_err(|_| anyhow::anyhow!("checkpoint locator query unavailable"))
     }
@@ -97,19 +97,11 @@ impl PersistentCore {
     pub(in crate::core) fn canonical_indexed_record(&self, scope: &StateScope, event_id: u64,
         event_hash: &str) -> Result<LedgerRecord> {
         ensure!(event_id > 0 && event_id <= self.at_event_id(), "checkpoint locator exceeds canonical tip");
-        let sequence = i64::try_from(event_id.checked_sub(1).context("checkpoint event identity invalid")?)?;
-        let rows = self.control_query(
-            "?[kind,content] := *session_events[session_id,seq,kind,subid,content,created_at], \
-             session_id = $session, seq = $sequence",
-            BTreeMap::from([
-                ("session".into(), DataValue::Str(LEDGER.into())),
-                ("sequence".into(), DataValue::Num(Num::Int(sequence))),
-            ]), false)?;
-        let [row] = rows.rows.as_slice() else { anyhow::bail!("checkpoint canonical row missing or duplicated"); };
-        ensure!(row.len() == 2 && locator_text(row, 0)? == RECORD_KIND, "checkpoint canonical row kind differs");
-        let content = locator_text(row, 1)?;
+        // The record body is read from the authoritative Snowball ledger.
+        let content = self.ledger.read_record(event_id).context("checkpoint canonical record unavailable")?;
         ensure!(content.len() <= MAX_RECORD_BYTES, "checkpoint canonical row exceeds byte bound");
-        let entry: LedgerRecord = serde_json::from_str(content).context("decode canonical checkpoint")?;
+        let entry: LedgerRecord = serde_json::from_str::<super::persistence::SnowballLine>(&content)
+            .context("decode canonical checkpoint")?.record;
         ensure!(entry.version == 1 && entry.owner == *scope && entry.event.event_id == event_id
             && entry.event.event_hash == event_hash && entry.event.verify(), "checkpoint canonical locator binding differs");
         let payload = entry.event.input_payload.as_ref().context("checkpoint canonical binding missing")?;
