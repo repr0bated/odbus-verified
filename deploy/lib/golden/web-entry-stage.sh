@@ -1,8 +1,10 @@
 # Sourced by golden.sh. Stage and activate the plain-HTTP browser entry
-# (op-web-entry) so http://10.0.0.2:8080 reaches op-web on 127.0.0.1:8081 and
-# /compliance* reaches the TLS door on :8090. Covers the live empty-:8080
-# symptom (browser-ingress closing plain HTTP) and avoids browsers needing to
-# open https://10.0.0.2:8090 directly (raw gRPC / invalid HTTP response).
+# (op-web-entry) so http://10.0.0.2:8080 reaches the TLS door on :8090 for
+# every path: the door keeps /compliance* and hands everything else to the
+# container UI door Axum app (127.0.0.1:8443's). op-web (127.0.0.1:8081) is
+# retired as a browser backend but stays installed. Covers the live
+# empty-:8080 symptom (browser-ingress closing plain HTTP) and avoids browsers
+# opening https://10.0.0.2:8090 directly.
 #
 # Build: copy helper + runit unit into the build OS.
 # Activate: install onto the host, free 10.0.0.2:8080 from SNI ingress, enable.
@@ -106,7 +108,7 @@ act_ensure_web_entry() {
         log "enabled op-web-entry -> $WEB_ENTRY_ENABLED_HOST"
     fi
 
-    # op-web must already be healthy (activate flips it earlier).
+    # The door (op-grpc-bridge) must already be healthy (activate flips it earlier).
     "$ACT_SV" start "$WEB_ENTRY_ENABLED_HOST" </dev/null || true
     if ! "$ACT_SV" -w "${ACT_RESTART_WAIT:-90}" restart "$WEB_ENTRY_ENABLED_HOST" </dev/null; then
         die 'op-web-entry failed to restart'
@@ -114,11 +116,11 @@ act_ensure_web_entry() {
     if [[ -x $WEB_ENTRY_SV_HOST/check ]]; then
         "$WEB_ENTRY_SV_HOST/check" || die 'op-web-entry check failed'
     fi
-    log "op-web-entry active: plain HTTP http://10.0.0.2:8080 -> 127.0.0.1:8081 (+ /compliance* -> door :8090)"
+    log "op-web-entry active: plain HTTP http://10.0.0.2:8080 -> door :8090 (/compliance* on door; rest -> container UI door)"
 }
 
 act_print_web_entry_plan() {
-    printf '\n  web entry: install/enable op-web-entry (10.0.0.2:8080 -> 127.0.0.1:8081; /compliance* -> :8090)\n'
+    printf '\n  web entry: install/enable op-web-entry (10.0.0.2:8080 -> door :8090; /compliance* on door, rest -> container UI door 127.0.0.1:8443 app; op-web :8081 not a backend)\n'
     printf '    helper:  %s\n' "$WEB_ENTRY_HELPER_HOST"
     printf '    unit:    %s (enabled at %s)\n' "$WEB_ENTRY_SV_HOST" "$WEB_ENTRY_ENABLED_HOST"
     printf '    ingress: if OP_BROWSER_INGRESS_LISTEN is 10.0.0.2:8080, move to %s and restart bridge\n' \

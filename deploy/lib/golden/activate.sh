@@ -395,7 +395,8 @@ do_activate() {
     act_write_ledger "$rid" active "$services"
     act_project_ui "$rid"
     act_project_opblob "$rid"
-    # Plain-HTTP :8080 entry: install/enable after op-web is flipped healthy.
+    # Plain-HTTP :8080 entry (→ door → container UI door): install/enable
+    # after the bridge is flipped healthy. op-web is not its backend.
     # Also frees 10.0.0.2:8080 from SNI browser-ingress when it still owns it
     # (empty response on plain HTTP) so browsers need not open :8090 directly.
     act_ensure_web_entry
