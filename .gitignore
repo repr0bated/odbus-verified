@@ -143,3 +143,6 @@ id_ed25519*
 **/secrets/
 **/etc/op-dbus/env
 mcp_token
+
+# Session transcript with partial Voyage key fragments; never commit (kiroween)
+/crates/op-plugins/src/state_plugins/plugin-struct.txt
