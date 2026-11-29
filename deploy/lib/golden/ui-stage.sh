@@ -259,7 +259,9 @@ do_ui_build_kiroween() {
     command -v npm >/dev/null 2>&1 || die 'npm is required to build the vendored UI'
     command -v node >/dev/null 2>&1 || die 'node is required to build the vendored UI'
     tmp=$(mktemp -d /tmp/golden-ui.XXXXXX)
-    trap 'rm -rf -- "$tmp"' RETURN
+    # Expand now and clear after firing: a RETURN trap set in a function stays
+    # installed and would re-fire in the caller, where local tmp is unset (set -u).
+    trap "rm -rf -- '$tmp'; trap - RETURN" RETURN
     cp -a -- "$root/." "$tmp/" || die "cannot copy vendored UI from $root"
     rm -rf -- "$tmp/node_modules" "$tmp/build" "$tmp/dist" "$tmp/.svelte-kit"
     log "building $UI_LABEL from vendored tree (jobs=$jobs, heap=${mem}m, prefer-offline npm ci)"
@@ -309,7 +311,9 @@ do_ui_build_3tched() {
     command -v node >/dev/null 2>&1 || die 'node is required to build the pinned UI'
     owner=$(stat -c %U "$repo")
     tmp=$(mktemp -d /tmp/golden-ui.XXXXXX)
-    trap 'rm -rf -- "$tmp"' RETURN
+    # Expand now and clear after firing: a RETURN trap set in a function stays
+    # installed and would re-fire in the caller, where local tmp is unset (set -u).
+    trap "rm -rf -- '$tmp'; trap - RETURN" RETURN
     git -c safe.directory="$repo" -C "$repo" archive --format=tar "$commit" | tar -x -C "$tmp" ||
         die "cannot export pinned UI commit $commit from $repo"
     ln -s "$repo/node_modules" "$tmp/node_modules"
