@@ -93,7 +93,7 @@ pub struct JsonRenderState {
     #[serde(default)]
     #[schemars(extend("x-oscal-subid" = "exp.software.plugin.json-render.components@v2"))]
     pub components: Vec<ComponentDecl>,
-    /// Built-in runtime actions exposed by the React action provider.
+    /// Built-in runtime actions exposed by the SvelteKit action provider.
     #[serde(default)]
     #[schemars(extend("x-oscal-subid" = "exp.software.plugin.json-render.actions@v2"))]
     pub actions: Vec<ActionDecl>,
@@ -187,26 +187,17 @@ impl Default for JsonSchemaMode {
     }
 }
 
+/// Sole framework target for the catalog-driven UI generator.
+/// Specs are rendered by `@json-render/svelte` inside a SvelteKit (Svelte 5) app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum RendererTarget {
-    React,
-    Next,
-    Vue,
-    Svelte,
-    Solid,
-    ReactNative,
-    ReactPdf,
-    ReactEmail,
-    Image,
-    Remotion,
-    Ink,
-    ReactThreeFiber,
+    SvelteKit,
 }
 
 impl Default for RendererTarget {
     fn default() -> Self {
-        Self::React
+        Self::SvelteKit
     }
 }
 
@@ -216,7 +207,7 @@ impl Default for JsonRenderConfig {
             expose_catalog: true,
             expose_prompt_surface: true,
             schema_mode: JsonSchemaMode::Strict,
-            default_renderer: RendererTarget::React,
+            default_renderer: RendererTarget::SvelteKit,
         }
     }
 }
@@ -905,68 +896,16 @@ fn default_packages() -> Vec<JsonRenderPackage> {
             "schema, catalog, spec, validation, stream, diff, merge, prompt core",
         ),
         (
-            "react",
-            "@json-render/react",
+            "svelte",
+            "@json-render/svelte",
             "0.19.0",
-            "React renderer, registry, providers, hooks",
-        ),
-        (
-            "next",
-            "@json-render/next",
-            "0.19.0",
-            "Next.js app renderer, routes, layouts, metadata, SSR",
-        ),
-        (
-            "shadcn",
-            "@json-render/shadcn",
-            "0.19.0",
-            "React shadcn/ui catalog",
+            "SvelteKit / Svelte 5 renderer, registry, providers",
         ),
         (
             "shadcn-svelte",
             "@json-render/shadcn-svelte",
             "0.19.0",
-            "Svelte shadcn catalog",
-        ),
-        ("vue", "@json-render/vue", "0.19.0", "Vue renderer"),
-        ("svelte", "@json-render/svelte", "0.19.0", "Svelte renderer"),
-        ("solid", "@json-render/solid", "0.19.0", "Solid renderer"),
-        (
-            "react-native",
-            "@json-render/react-native",
-            "0.19.0",
-            "React Native renderer",
-        ),
-        (
-            "react-pdf",
-            "@json-render/react-pdf",
-            "0.19.0",
-            "PDF renderer",
-        ),
-        (
-            "react-email",
-            "@json-render/react-email",
-            "0.19.0",
-            "HTML email renderer",
-        ),
-        (
-            "image",
-            "@json-render/image",
-            "0.19.0",
-            "SVG and PNG image renderer via Satori",
-        ),
-        (
-            "remotion",
-            "@json-render/remotion",
-            "0.19.0",
-            "Video composition renderer",
-        ),
-        ("ink", "@json-render/ink", "0.19.0", "Terminal UI renderer"),
-        (
-            "react-three-fiber",
-            "@json-render/react-three-fiber",
-            "0.19.0",
-            "3D scene renderer",
+            "SvelteKit shadcn catalog",
         ),
         (
             "directives",
@@ -987,59 +926,16 @@ fn default_packages() -> Vec<JsonRenderPackage> {
             "framework-agnostic devtools",
         ),
         (
-            "devtools-react",
-            "@json-render/devtools-react",
-            "0.19.0",
-            "React devtools adapter",
-        ),
-        (
-            "devtools-vue",
-            "@json-render/devtools-vue",
-            "0.19.0",
-            "Vue devtools adapter",
-        ),
-        (
             "devtools-svelte",
             "@json-render/devtools-svelte",
             "0.19.0",
-            "Svelte devtools adapter",
+            "SvelteKit / Svelte devtools adapter",
         ),
-        (
-            "devtools-solid",
-            "@json-render/devtools-solid",
-            "0.19.0",
-            "Solid devtools adapter",
-        ),
-        ("mcp", "@json-render/mcp", "0.19.0", "MCP Apps integration"),
         (
             "yaml",
             "@json-render/yaml",
             "0.19.0",
             "YAML wire format and streaming edits",
-        ),
-        (
-            "redux",
-            "@json-render/redux",
-            "0.19.0",
-            "Redux state adapter",
-        ),
-        (
-            "zustand",
-            "@json-render/zustand",
-            "0.19.0",
-            "Zustand state adapter",
-        ),
-        (
-            "jotai",
-            "@json-render/jotai",
-            "0.19.0",
-            "Jotai state adapter",
-        ),
-        (
-            "xstate",
-            "@json-render/xstate",
-            "0.19.0",
-            "XState store adapter",
         ),
     ]
     .into_iter()
@@ -1219,87 +1115,17 @@ fn default_core_exports() -> Vec<ApiExport> {
 }
 
 fn default_renderers() -> Vec<RendererSurface> {
-    [
-        (
-            "react",
-            "@json-render/react",
-            "React",
-            vec![
-                "defineRegistry",
-                "createRenderer",
-                "Renderer",
-                "JSONUIProvider",
-                "useUIStream",
-                "useChatUI",
-            ],
-        ),
-        (
-            "next",
-            "@json-render/next",
-            "Next.js",
-            vec![
-                "createApp",
-                "createRouter",
-                "PageRenderer",
-                "renderMetadata",
-            ],
-        ),
-        (
-            "vue",
-            "@json-render/vue",
-            "Vue",
-            vec!["Renderer", "defineRegistry", "useJsonRender"],
-        ),
-        (
-            "svelte",
-            "@json-render/svelte",
-            "Svelte",
-            vec!["Renderer", "createRegistry"],
-        ),
-        (
-            "solid",
-            "@json-render/solid",
-            "Solid",
-            vec!["Renderer", "defineRegistry"],
-        ),
-        (
-            "react-native",
-            "@json-render/react-native",
-            "React Native",
-            vec!["Renderer", "defineRegistry"],
-        ),
-        (
-            "react-pdf",
-            "@json-render/react-pdf",
-            "PDF",
-            vec!["Renderer", "renderToStream", "renderToBuffer"],
-        ),
-        (
-            "react-email",
-            "@json-render/react-email",
-            "Email",
-            vec!["Renderer", "render"],
-        ),
-        (
-            "image",
-            "@json-render/image",
-            "Image",
-            vec!["renderToSvg", "renderToPng"],
-        ),
-        (
-            "remotion",
-            "@json-render/remotion",
-            "Video",
-            vec!["Renderer", "renderComposition"],
-        ),
-        ("ink", "@json-render/ink", "Terminal", vec!["Renderer"]),
-        (
-            "react-three-fiber",
-            "@json-render/react-three-fiber",
-            "3D",
-            vec!["Renderer", "catalog"],
-        ),
-    ]
+    [(
+        "sveltekit",
+        "@json-render/svelte",
+        "SvelteKit",
+        vec![
+            "defineRegistry",
+            "JsonUIProvider",
+            "Renderer",
+            "buildSpecFromParts",
+        ],
+    )]
     .into_iter()
     .map(|(id, package_name, target, exports)| RendererSurface {
         id: id.to_string(),
@@ -1321,68 +1147,28 @@ fn default_actions() -> Vec<ActionDecl> {
             vec!["statePath", "value"],
             true,
             "Set a state value by JSON Pointer path.",
-            vec![
-                RendererTarget::React,
-                RendererTarget::Vue,
-                RendererTarget::Svelte,
-                RendererTarget::Solid,
-                RendererTarget::ReactNative,
-                RendererTarget::Ink,
-            ],
+            vec![RendererTarget::SvelteKit],
         ),
         (
             "pushState",
             vec!["statePath", "value", "clearStatePath"],
             true,
             "Append an item to an array in state.",
-            vec![
-                RendererTarget::React,
-                RendererTarget::Vue,
-                RendererTarget::Svelte,
-                RendererTarget::Solid,
-                RendererTarget::ReactNative,
-                RendererTarget::Ink,
-            ],
+            vec![RendererTarget::SvelteKit],
         ),
         (
             "removeState",
             vec!["statePath", "index"],
             true,
             "Remove an array item by index.",
-            vec![
-                RendererTarget::React,
-                RendererTarget::Vue,
-                RendererTarget::Svelte,
-                RendererTarget::Solid,
-                RendererTarget::ReactNative,
-                RendererTarget::Ink,
-            ],
-        ),
-        (
-            "push",
-            vec!["screen"],
-            true,
-            "Push a screen name onto navigation state.",
-            vec![RendererTarget::ReactNative],
-        ),
-        (
-            "pop",
-            vec![],
-            true,
-            "Pop the previous screen from navigation state.",
-            vec![RendererTarget::ReactNative],
+            vec![RendererTarget::SvelteKit],
         ),
         (
             "validateForm",
             vec!["statePath"],
             true,
             "Run registered validation and write the result to state.",
-            vec![
-                RendererTarget::React,
-                RendererTarget::Vue,
-                RendererTarget::Svelte,
-                RendererTarget::Solid,
-            ],
+            vec![RendererTarget::SvelteKit],
         ),
     ]
     .into_iter()

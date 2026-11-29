@@ -2,6 +2,7 @@
 
 Older entries, the Active work rows with no open status (ACTIVE, BLOCKED, PAUSED, WAITING, HANDED) last updated before 2026-11-24 (with the notes that were mixed into that table) and the whole former *Handoffs* log are in [`.archive/handoff/HANDOFF-archive-20261126.md`](.archive/handoff/HANDOFF-archive-20261126.md), moved verbatim on 2026-11-26 from dev `a97576d`. Search it before repeating an old investigation.
 
+<<<<<<< HEAD
 ## 2026-11-29 — Cursor Grok — upstream source references (DONE source)
 
 Task `upstream-refs-20261129` on `hackathon/kiroween`. Added neutral git
@@ -9,6 +10,11 @@ submodules under `references/upstream/` (svelte, kit, ai, chat) pinned to
 latest stable release tags with `shallow = true` in `.gitmodules`. Full
 trees (no sparse checkout). Not wired into skill bundles or chatbot
 context indexes. No PR/deploy.
+=======
+## 2026-11-29 — Cursor Grok — UI generator SvelteKit-only (DONE source)
+
+Task `ui-gen-sveltekit-only-20261129` on `hackathon/kiroween`. Live chatbot path (`op-chat-interface` responder + chat canvas) already emitted JSON specs for SvelteKit/`@json-render/svelte`. Removed real React targeting from `json_render`: `RendererTarget` is SvelteKit-only; `build_prompt_surface` defaults/prompts SvelteKit; canvas profile `svelte_version`; sealed ui-authoring SKILL says SvelteKit-only. Did not rewrite `vendor/kiroween-ui`. No cargo/tests (owner amendment). No PR/deploy.
+>>>>>>> b29dbd7b (fix(json_render): SvelteKit-only UI generator target [kiroween hackathon])
 
 ## 2026-11-29 — Cursor Grok — Golden-ready chat port (605376b+b01b681+e86d70b)
 
@@ -164,7 +170,11 @@ Owner clarification in the current golden-deploy conversation supersedes the ear
 The earlier application release-retirement implementation is rejected as implementation input, including the owner's identified seven-hour Codex stint. Historical records may be inspected for provenance but must not be copied, adapted or revived. Preserve unrelated data and code, keep vector work deferred, and never empty or replace referenced OverlayFS backing trees. The inaccessible RESTORATION-PLAN.md and older whole-root/initramfs discussion do not override the current two-generation overlay-rotation contract. No new deployment has been performed in this conversation; local hourly rollback is separate.
 
 ## Active work
+<<<<<<< HEAD
 | Cursor Grok — DONE (source): upstream source references | `upstream-refs-20261129` | Owns new top-level `references/upstream/` git submodules + neutral README/.gitmodules only. Leave unrelated Active work alone. No PR. | 2026-11-29 | Submodules svelte@5.59.2, kit@3.4.1, ai@7.0.184, chat@4.45.0; shallow=true; full trees. |
+=======
+| Cursor Grok — DONE (source): UI generator → SvelteKit-only | `ui-gen-sveltekit-only-20261129` | Owns json_render RendererTarget/prompt/canvas-profile React→SvelteKit switch only. Do not rewrite vendor/kiroween-ui or unrelated React. No PR/deploy. | 2026-11-29 | Switched RendererTarget to SvelteKit-only; prompt + sealed ui-authoring + canvas profile. No cargo/tests per owner. |
+>>>>>>> b29dbd7b (fix(json_render): SvelteKit-only UI generator target [kiroween hackathon])
 | Cursor Grok — DONE (source): Golden-ready chat port (605376b+b01b681+e86d70b) | `rust-only-chat-cutover-20261129` | Owns ChatLink retire, `crates/op-chat-interface`, picker cap catalog check, Golden chat-route delivery. Preserve unrelated Active work / do not edit 3tched.com. | 2026-11-29 | Caps already in `chat_router`; Golden receipt+finalize+refresh wired. Cut next Golden from this push. No deploy. |
 | Cursor Grok — DONE (source): browser-lungs-handoff PUSH/TLS | `browser-lungs-handoff-20261129` | Spec + door push TLS + 8085 alias + chatbot cutover + subsidiary lungs. No PR/deploy/VPS. | 2026-11-29 | SHAs: `9a2e75d5` `5344580c` `88a73b3a` `426c90bd` `602812f1` `ca8de255` + handoff rollup. Awaiting Golden; existing kiroween needs live lungs device add. |
 | Cursor Grok — DONE (source): Golden ships pop-art primary (BIG WAVE) | `golden-popart-primary-20261129` | Owner: pop-art canvas is the kiroween UI; Golden ships it primary; 3tched.com fallback off by default. Owns `vendor/kiroween-ui` palette + Golden UI stage/pin/docs/tests. Preserve compliance under dashboard/compliance. No deploy/PR; leave browser-lungs paths alone. | 2026-11-29 | BIG WAVE `b8b4a870`; Golden rewire + pink rgba fix + tests green. Awaiting owner VPS `--apply`. |

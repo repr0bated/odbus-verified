@@ -21,7 +21,8 @@ pub struct CanvasImplementationEvidence {
     pub registry_sha256: String,
     pub package_lock_sha256: String,
     pub core_version: String,
-    pub react_version: String,
+    /// `@json-render/svelte` package version for the SvelteKit host.
+    pub svelte_version: String,
     /// Always source_checked: sealing is not a deployment attestation.
     pub assurance: String,
 }
@@ -57,7 +58,7 @@ impl Default for CanvasProfile {
                 package_lock_sha256:
                     "851a6ec0f398cc13300e375aa31dec7d07150de5961dba60eb859d9995412201".into(),
                 core_version: "0.20.0".into(),
-                react_version: "0.20.0".into(),
+                svelte_version: "0.20.0".into(),
                 assurance: "source_checked".into(),
             },
             components: components(),
@@ -71,7 +72,7 @@ impl Default for CanvasProfile {
                     "required":["statePath","value"],
                     "additionalProperties":false
                 }),
-                renderers: vec![RendererTarget::React],
+                renderers: vec![RendererTarget::SvelteKit],
                 mutates_state: true,
                 description: "Set a value at a JSON Pointer in the spec-owned state object.".into(),
             }],
@@ -168,7 +169,7 @@ impl PinnedCanvasValidator {
         ensure!(
             profile.actions.len() == 1
                 && profile.actions[0].name == "setState"
-                && profile.actions[0].renderers == [RendererTarget::React]
+                && profile.actions[0].renderers == [RendererTarget::SvelteKit]
                 && profile.actions[0].mutates_state,
             "unsupported Canvas action profile"
         );
