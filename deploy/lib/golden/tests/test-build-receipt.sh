@@ -18,7 +18,7 @@ cp -a -- "$real_repo/vendor/kiroween-ui/golden.pin.json" "$SOURCE_REPO/vendor/ki
 cp -a -- "$real_repo/vendor/kiroween-ui/ui/package-lock.json" "$SOURCE_REPO/vendor/kiroween-ui/ui/package-lock.json"
 cp -a -- "$real_repo/deploy/config/kiroween-ui-source.schema.json" "$SOURCE_REPO/deploy/config/"
 cp -a -- "$real_repo/deploy/config/kiroween-ui-manifest.schema.json" "$SOURCE_REPO/deploy/config/"
-for binary in op-grpc-bridge 3tched-fs opblob; do printf '#!/bin/sh\nexit 0\n' >"$WORK$NATIVE_ARTIFACT_DIR/$binary"; chmod 0755 "$WORK$NATIVE_ARTIFACT_DIR/$binary"; done
+for binary in op-grpc-bridge 3tched-fs opblob chat-route; do printf '#!/bin/sh\nexit 0\n' >"$WORK$NATIVE_ARTIFACT_DIR/$binary"; chmod 0755 "$WORK$NATIVE_ARTIFACT_DIR/$binary"; done
 digest=$(source_digest "$SOURCE_REPO")
 commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 record_build_receipt "$digest" "$commit" false

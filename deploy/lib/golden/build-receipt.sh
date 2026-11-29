@@ -75,7 +75,7 @@ record_build_receipt() {
         name=${path##*/}; sha=$(sha256sum "$path" | cut -d' ' -f1)
         artifacts=$(jq -c --arg name "$name" --arg sha "$sha" '. + {($name):$sha}' <<<"$artifacts")
     done < <(find "$WORK$NATIVE_ARTIFACT_DIR" -maxdepth 1 -type f -executable -print0)
-    jq -e 'has("op-grpc-bridge") and has("3tched-fs") and has("opblob")' <<<"$artifacts" >/dev/null || die 'required build artifacts absent'
+    jq -e 'has("op-grpc-bridge") and has("3tched-fs") and has("opblob") and has("chat-route")' <<<"$artifacts" >/dev/null || die 'required build artifacts absent'
     tmp=$(mktemp "$WORK/opt/op-build/.execution-receipt.XXXXXX")
     jq -n --arg commit "$commit" --argjson dirty "$dirty" --arg repo "$SOURCE_REPO" --arg digest "$digest" \
         --arg artifact_dir "$NATIVE_ARTIFACT_DIR" --arg at "$(date -u +%FT%TZ)" --argjson artifacts "$artifacts" \
@@ -87,7 +87,7 @@ record_build_receipt() {
 verify_build_receipt() {
     local base=$1 source_root=${2:-} receipt=$1/opt/op-build/execution-receipt.json name sha
     [[ -f $receipt && ! -L $receipt ]] || die 'successful execution receipt required'
-    jq -e --arg dir "$NATIVE_ARTIFACT_DIR" '.exit==0 and (.source_commit|test("^[0-9a-f]{40}$")) and (.source_digest|test("^[0-9a-f]{64}$")) and .artifact_dir==$dir and (.artifacts|type=="object") and (.artifacts|has("op-grpc-bridge") and has("3tched-fs") and has("opblob"))' "$receipt" >/dev/null || die 'invalid execution provenance'
+    jq -e --arg dir "$NATIVE_ARTIFACT_DIR" '.exit==0 and (.source_commit|test("^[0-9a-f]{40}$")) and (.source_digest|test("^[0-9a-f]{64}$")) and .artifact_dir==$dir and (.artifacts|type=="object") and (.artifacts|has("op-grpc-bridge") and has("3tched-fs") and has("opblob") and has("chat-route"))' "$receipt" >/dev/null || die 'invalid execution provenance'
     [[ -z $source_root || $(source_digest "$source_root") == "$(jq -er .source_digest "$receipt")" ]] ||
         die "source $source_root differs from execution receipt"
     while IFS=$'\t' read -r name sha; do

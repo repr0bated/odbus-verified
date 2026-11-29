@@ -31,7 +31,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     if diagnose {
-        report(MountedBackend::diagnose_receipt(&mount).map(|_| ()))?;
+        report(MountedBackend::diagnose_receipt(&mount).await.map(|_| ()))?;
         return Ok(());
     }
     let turn = turn.ok_or("--process-pending-turn is required")?;
@@ -42,6 +42,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(error.into());
         }
     };
+    eprintln!(
+        "chat-route processing turn: turn_id={turn} principal_id={} session_id={}",
+        backend.identity().principal_id,
+        backend.identity().session_id
+    );
     report(process_pending_turn(&backend, &turn).await)?;
     Ok(())
 }

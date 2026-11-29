@@ -14,6 +14,8 @@ BIN_BRIDGE=${BIN_BRIDGE:-/usr/local/libexec/op-dbus/bin/op-grpc-bridge}
 BIN_TUNNEL_DOOR=${BIN_TUNNEL_DOOR:-$REPO/target/release/op-tunnel-door}
 BIN_ACCEPT=${BIN_ACCEPT:-/usr/local/bin/op-identity-accept}
 BIN_OP_CONTAINER=${BIN_OP_CONTAINER:-$REPO/target/release/op-container}
+# Guest-only chatbot responder binary (Incus exec / systemd oneshot path).
+BIN_CHAT_ROUTE=${BIN_CHAT_ROUTE:-$REPO/target/release/chat-route}
 # Official NextDNS client release (github.com/nextdns/nextdns).
 NEXTDNS_VERSION=${NEXTDNS_VERSION:-1.50.2}
 NEXTDNS_SHA256=${NEXTDNS_SHA256:-df65a100940decdd564a37024a8261be566a629c9747a909f70421c616a2575c}

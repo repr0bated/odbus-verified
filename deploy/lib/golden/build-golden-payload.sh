@@ -249,8 +249,10 @@ done
 BINARIES=$(find "$RELEASE_DIR" -maxdepth 1 -type f -executable ! -name '*.d' ! -name '*.so' | sort |
     while IFS= read -r bin; do
         # Container, decoy, storage and release owners have separate artifacts.
+        # chat-route is guest-only (/usr/local/bin inside Incus); seed finalize
+        # reads it from RELEASE_DIR, not the host golden bin tree.
         case "$(basename "$bin")" in
-            op-mail-admin|op-decoy-*|op-wgcf*|op-ovs*|op-rtnetlink*|op-storage*|op-release*) continue ;;
+            op-mail-admin|op-decoy-*|op-wgcf*|op-ovs*|op-rtnetlink*|op-storage*|op-release*|chat-route) continue ;;
         esac
         is_retired_binary "$(basename "$bin")" || printf '%s\n' "$bin"
     done)
@@ -258,6 +260,8 @@ BINARIES=$(find "$RELEASE_DIR" -maxdepth 1 -type f -executable ! -name '*.d' ! -
 printf '%s\n' "$BINARIES" | grep -Fxq "$RELEASE_DIR/3tched-fs" ||
     die "release is missing 3tched-fs required by identity provisioning"
 [ -x "$RELEASE_DIR/opblob" ] || die "release is missing opblob"
+[ -x "$RELEASE_DIR/chat-route" ] ||
+    die "release is missing chat-route; rebuild workspace with crates/op-chat-interface"
 [ -x "$RELEASE_DIR/system_graph_inventory" ] ||
     die "release is missing system_graph_inventory; rebuild the workspace"
 

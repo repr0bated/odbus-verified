@@ -12,17 +12,14 @@ kept.
 
 ## Other repos (not edited)
 
-| Location | What remains |
+| Location | Status after odbus `hackathon/kiroween` cutover |
 |---|---|
-| `repr0bated/odbus-verified` `crates/op-grpc-bridge/src/chat_link.rs` | ChatLink still spawns a Node worker per principal from `IDENTITY_CHAT_WORKERS_FILE` (NDJSON stdin/stdout, `identity-chat-worker/1`). |
-| `repr0bated/odbus-verified` `.kiro/specs/identity-chat-interface/` | Spec + `records/ts-rust-conversion-inventory.md` (2026-11-19) describing the unfinished dual path. |
-| `repr0bated/kiroween` (if present) / inventory notes | Origin of the Nov 8 TypeScript scaffold references; not in this repo. |
-| `repr0bated/subsidiary` `ui/src/lib/shell/ModelModePicker.svelte` + `ui/src/lib/app/session.ts` | Separate Subsidiary UI: POSTs `{provider_id, model_id}` to `/exchange/v1` → host maps to `chat_router.SetSelection`. |
+| `odbus-verified` `crates/op-grpc-bridge/src/chat_link.rs` | **Done:** Node workers retired; `IDENTITY_CHAT_WORKERS_FILE` fails closed; `Exchange` is `FailedPrecondition` naming the Rust path. |
+| `odbus-verified` `crates/op-chat-interface/` | **Done:** restored workspace member from 3tched.com `605376b` + tip diagnose `e86d70b`. |
+| `odbus-verified` sealed `chat_router` | **Already had** `cap.software.threetched.catalog.selection.set@v1` (+ SetSelection / binding.read / state.read); no catalog source add. |
+| `repr0bated/subsidiary` picker | Alternate writer of the same host selection via exchange → `SetSelection`. |
 
-**Needed in odbus-verified (not done here):** retire ChatLink Node workers so
-responder wakes exec `/usr/local/bin/chat-route --process-pending-turn <UUID>`
-(or unset `IDENTITY_CHAT_WORKERS_FILE` and keep only the wake→relay→chat-route
-path). Do not leave both stacks active.
+Source write-up: 3tched.com `b01b681` `.kiro/specs/container-chat/records/rust-only-chat-cutover.md` (GUI cap rename only; not edited here).
 
 ## (b) Active chat path now
 

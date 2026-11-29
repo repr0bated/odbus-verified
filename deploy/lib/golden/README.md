@@ -100,10 +100,13 @@ service health check rolls the GUI back with the binaries.
 
 Guest seed finalize (`17-finalize-golden-runtime.sh`) copies the same guest
 tree into a new seed's `/usr/local/share/op-browser-ui` and writes
-`CHAT_UI_DIR` when the Golden UI stage is present. If a `chat-route` binary
-exists in the release artifact dir (after the crate move from 3tched.com into
-this repo), finalize also installs `/usr/local/bin/chat-route`. Existing
-guests are never rewritten by import/stage/finalize.
+`CHAT_UI_DIR` when the Golden UI stage is present. It requires
+`chat-route` in the release artifact dir (workspace
+`crates/op-chat-interface`) and installs `/usr/local/bin/chat-route` for the
+chatbot guest. Host golden `bin/` staging deliberately excludes `chat-route`
+(guest-only; host `op-chat-responder` Incus-execs that path). Existing guests
+are never rewritten by import/stage/finalize — refresh with
+`deploy/provisioning/35-refresh-binaries.sh` (installs `BIN_CHAT_ROUTE`).
 
 The execution owner records original export SHA in
 `/opt/op-build/source-origin.json` (`source_commit`, 40 hex characters).

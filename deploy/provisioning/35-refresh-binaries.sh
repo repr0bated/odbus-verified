@@ -20,3 +20,17 @@ for pair in "$BIN_3TCHED_FS:3tched-fs" "$BIN_BRIDGE:op-grpc-bridge" "$BIN_TUNNEL
   echo "  ${pair#*:} -> $(sha256sum "$dst" | cut -c1-8) (old kept as .pre-$STAMP)"
 done
 install -m 0755 "$BIN_ACCEPT" "$R/usr/local/bin/op-identity-accept"; echo "  op-identity-accept installed"
+# chat-route is launched inside the guest at /usr/local/bin (host relay Incus
+# exec and guest op-chat-responder@.service). Not under libexec/op-dbus/bin.
+if [ -x "$BIN_CHAT_ROUTE" ]; then
+  dst=$R/usr/local/bin/chat-route
+  if [ -f "$dst" ] && cmp -s "$BIN_CHAT_ROUTE" "$dst"; then
+    echo "  chat-route current"
+  else
+    [ -f "$dst" ] && cp -a "$dst" "$dst.pre-$STAMP"
+    install -m 0755 "$BIN_CHAT_ROUTE" "$dst.new" && mv "$dst.new" "$dst"
+    echo "  chat-route -> $(sha256sum "$dst" | cut -c1-8) (old kept as .pre-$STAMP)"
+  fi
+else
+  echo "  chat-route skipped (BIN_CHAT_ROUTE missing or not executable: $BIN_CHAT_ROUTE)" >&2
+fi

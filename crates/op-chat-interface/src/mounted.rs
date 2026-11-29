@@ -92,9 +92,9 @@ impl MountedBackend {
         Ok(description)
     }
 
-    /// Open the mount and invoke `identity_sled.get_own_identity` once, printing
-    /// the bound identity or the full typed receipt failure for operators.
-    pub fn diagnose_receipt(path: &Path) -> Result<BoundIdentity, TypedError> {
+    /// Open the mount, bind identity, then probe `list_pending_turns` so operators
+    /// can tell a FUSE/receipt failure from a responder-identity / pending-registry miss.
+    pub async fn diagnose_receipt(path: &Path) -> Result<BoundIdentity, TypedError> {
         let backend = Self::open(path, Arc::new(SecretGuard::new()))?;
         eprintln!(
             "chat-route receipt diagnose ok: mount={} principal_id={} session_id={}",
@@ -102,6 +102,29 @@ impl MountedBackend {
             backend.identity.principal_id,
             backend.identity.session_id
         );
+        match backend.call("chat_response", "list_pending_turns", json!({}), false).await {
+            Ok(receipt) => {
+                let pending = &receipt["result"]["result"];
+                let count = pending["pending_count"].as_u64().unwrap_or(0);
+                let ids: Vec<&str> = pending["pending_turns"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|turn| turn["turn_id"].as_str())
+                    .collect();
+                eprintln!(
+                    "chat-route receipt diagnose pending: principal_id={} pending_count={count} turn_ids={ids:?}",
+                    backend.identity.principal_id
+                );
+            }
+            Err(error) => {
+                eprintln!(
+                    "chat-route receipt diagnose pending failed: principal_id={} error={error}",
+                    backend.identity.principal_id
+                );
+                return Err(error);
+            }
+        }
         Ok(backend.identity)
     }
 

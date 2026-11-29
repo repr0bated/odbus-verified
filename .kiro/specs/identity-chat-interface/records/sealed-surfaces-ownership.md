@@ -15,26 +15,29 @@ everything sealed lives in odbus-verified.
 | ChatLink Node workers | n/a | `chat_link.rs` retired 2026-11-29 | **retired** |
 | Offline stage of `chat-route` + UI dist | `deploy/container/stage-chat-payload.sh` | `deploy/container/stage-chat-payload.sh` | **moved** |
 | Host Golden UI | Built from 3tched.com / kiroween-ui into dashboard | `deploy/lib/golden` UI stage | **wire-delivery** (UI) |
-| Host Golden `chat-route` | Optional install when release artifact exists | `deploy/provisioning/17-finalize-golden-runtime.sh` | **wired** once `target/release/chat-route` is in Golden artifacts |
+| Guest Golden `chat-route` | Required in release artifacts; installed into new seeds | `17-finalize-golden-runtime.sh` + receipt gate | **wired** |
+| Existing guest refresh | Stopped container rootfs | `35-refresh-binaries.sh` → `/usr/local/bin/chat-route` | **wired** |
 
 ## Golden delivery for `chat-route` (investigation; no Golden run)
 
-- Host Golden swaps `op-chat-responder` (`activate-services.tsv`), which wakes
-  the guest and execs `/usr/local/bin/chat-route`.
-- `17-finalize-golden-runtime.sh` installs `/usr/local/bin/chat-route` when the
-  release artifact is present (workspace member now supplies it). Offline
-  container staging remains `deploy/container/stage-chat-payload.sh`.
-- Release build: `cargo build --release -p op-chat-interface --bin chat-route`.
-  Do not treat a Golden without that artifact as proof the guest has
-  `chat-route`.
+- Workspace `cargo build --workspace --release` emits `chat-route`.
+- Host Golden receipt **requires** the artifact; host `bin/` staging
+  **excludes** it (guest-only). Activate swaps host `op-chat-responder`, which
+  Incus-execs guest `/usr/local/bin/chat-route`.
+- New seeds: `17-finalize-golden-runtime.sh` **requires** and installs
+  `/usr/local/bin/chat-route`. Existing guests: `35-refresh-binaries.sh` with
+  `BIN_CHAT_ROUTE` (default `$REPO/target/release/chat-route`). Offline
+  snapshot path remains `deploy/container/stage-chat-payload.sh`.
+- Hard exclusions (`3tched-fs`, `threetched*`, …) unchanged.
 
 ## Recommended cut / deploy order
 
 1. Land odbus commit on `hackathon/kiroween` (Node ChatLink retire + crate move).
-2. Build/seal/activate host Golden when operator requests (includes bridge +
-   responder + `chat-route` when the artifact is in the release tree).
-3. Only then commit/push the 3tched.com GUI-only cleanup on `dev` so live
-   containers are not left without a buildable Chat_Route source.
+2. Operator Golden: `./activate-golden.sh` from this commit (builds workspace,
+   seals, finalizes seed with `chat-route`, activates host services).
+3. Existing `3tchedChatbot`: stop + `35-refresh-binaries.sh` if not recreated
+   from the new seed.
+4. Only then commit/push the 3tched.com GUI-only cleanup on `dev`.
 
 ## 3tched.com cleanup (held, uncommitted on `dev`)
 

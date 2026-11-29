@@ -88,16 +88,17 @@ if [[ -f $ui_src/index.html && -d $ui_src/assets && -n $ui_manifest ]]; then
   printf '%s\n' /usr/local/share/op-browser-ui >"$R/etc/op-dbus/env/CHAT_UI_DIR"
   chmod 0600 "$R/etc/op-dbus/env/CHAT_UI_DIR"
 fi
-# chat-route: staged when the workspace release artifact exists (crate move from
-# 3tched.com lands it in this repo). Absent is recorded; do not invent a path.
-chat_route_sha=
-if [[ -x $artifacts/chat-route && ! -L $artifacts/chat-route ]]; then
-  install -m 0755 "$artifacts/chat-route" "$R/usr/local/bin/chat-route.new"
-  chat_route_sha=$(sha256sum "$artifacts/chat-route" | cut -d' ' -f1)
-  [[ $(sha256sum "$R/usr/local/bin/chat-route.new" | cut -d' ' -f1) == "$chat_route_sha" ]] || exit 1
-  mv -T "$R/usr/local/bin/chat-route.new" "$R/usr/local/bin/chat-route"
-  manifest=$(jq -c --arg sha "$chat_route_sha" '. + {"chat-route":{path:"/usr/local/bin/chat-route",sha256:$sha}}' <<<"$manifest")
-fi
+# chat-route: required guest responder binary (workspace crates/op-chat-interface).
+# Host Golden bin staging excludes it; this seed path is the delivery into Incus.
+[[ -x $artifacts/chat-route && ! -L $artifacts/chat-route ]] || {
+  echo 'chat-route missing from ARTIFACT_DIR; rebuild workspace with op-chat-interface' >&2
+  exit 1
+}
+install -m 0755 "$artifacts/chat-route" "$R/usr/local/bin/chat-route.new"
+chat_route_sha=$(sha256sum "$artifacts/chat-route" | cut -d' ' -f1)
+[[ $(sha256sum "$R/usr/local/bin/chat-route.new" | cut -d' ' -f1) == "$chat_route_sha" ]] || exit 1
+mv -T "$R/usr/local/bin/chat-route.new" "$R/usr/local/bin/chat-route"
+manifest=$(jq -c --arg sha "$chat_route_sha" '. + {"chat-route":{path:"/usr/local/bin/chat-route",sha256:$sha}}' <<<"$manifest")
 jq --argjson binaries "$manifest" --arg catalog_sha "$catalog_sha" --arg at "$(date -u +%FT%TZ)" \
   --arg ui_tree "${ui_tree_sha:-}" --arg chat_route "${chat_route_sha:-}" \
   '.binaries=$binaries | .catalog_manifest_sha256=$catalog_sha | .runtime_staged=true | .payload_prepared=true | .finalized_at=$at | .guest_readiness_verified=false
