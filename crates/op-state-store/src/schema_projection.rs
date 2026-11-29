@@ -300,6 +300,79 @@ fn property_is_private_only(root: &Value, schema: &Value, key: &str) -> bool {
     })
 }
 
+/// Schema-filtered copy of `value`: only fields the schema describes.
+/// Undeclared keys and `x-secret` / `x-opdbus-private` subtrees are dropped,
+/// matching `described_fields`. This is the shared helper used by
+/// ctl_plane_chatbot vectorization and the Snowball ledger worker.
+pub fn filter_to_schema(schema: &Value, value: &Value) -> Value {
+    filter_walk(schema, schema, value, 0)
+}
+
+fn filter_walk(root: &Value, schema: &Value, value: &Value, depth: usize) -> Value {
+    if depth > MAX_DEPTH {
+        return Value::Null;
+    }
+    let schema = resolve(root, schema);
+    if is_redacted(schema) {
+        return Value::Null;
+    }
+    match value {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (key, child) in map {
+                let Some(child_schema) = property_schema(root, schema, key) else {
+                    continue;
+                };
+                if property_is_redacted(root, schema, key) {
+                    continue;
+                }
+                let filtered = filter_walk(root, child_schema, child, depth + 1);
+                if !filtered.is_null() || child.is_null() {
+                    out.insert(key.clone(), filtered);
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => {
+            let Some(item_schema) = schema.get("items") else {
+                return Value::Array(Vec::new());
+            };
+            Value::Array(
+                items
+                    .iter()
+                    .map(|item| filter_walk(root, item_schema, item, depth + 1))
+                    .collect(),
+            )
+        }
+        other => other.clone(),
+    }
+}
+
+/// After `filter_to_schema`, drop PII-class fields when the record is flagged.
+/// Field names match the ctl_plane_chatbot episode contract (goal_text,
+/// reasoning_summary, decision_output) and apply at every object level.
+pub fn omit_pii_fields(value: Value, pii_flagged: bool) -> Value {
+    if !pii_flagged {
+        return value;
+    }
+    strip_pii(value)
+}
+
+const PII_FIELD_NAMES: &[&str] = &["goal_text", "reasoning_summary", "decision_output"];
+
+fn strip_pii(value: Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .filter(|(key, _)| !PII_FIELD_NAMES.contains(&key.as_str()))
+                .map(|(key, child)| (key, strip_pii(child)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(strip_pii).collect()),
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,5 +529,48 @@ mod tests {
             blake3::hash(json!("do not store plaintext").to_string().as_bytes())
         );
         assert_eq!(digest, expected);
+    }
+    #[test]
+    fn filter_to_schema_drops_undeclared_secret_and_private_fields() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "message": {"type": "string"},
+                "api_key": {"type": "string", "x-secret": true},
+                "goal_text": {"type": "string", "x-opdbus-private": true},
+                "route": {"type": "object", "properties": {
+                    "provider": {"type": "string"},
+                    "token": {"type": "string", "x-secret": true}
+                }},
+                "tags": {"type": "array", "items": {"type": "string"}}
+            }
+        });
+        let value = json!({
+            "message": "hello",
+            "api_key": "sk-live",
+            "goal_text": "private prompt",
+            "route": {"provider": "anthropic", "token": "t0k"},
+            "tags": ["a", "b"],
+            "event_hash": "deadbeef",
+            "extra": {"stray": true}
+        });
+        let filtered = filter_to_schema(&schema, &value);
+        assert_eq!(
+            filtered,
+            json!({
+                "message": "hello",
+                "route": {"provider": "anthropic"},
+                "tags": ["a", "b"]
+            })
+        );
+        let flagged = omit_pii_fields(
+            json!({"message": "hello", "goal_text": "still here", "nested": {"decision_output": "x"}}),
+            true,
+        );
+        assert_eq!(flagged, json!({"message": "hello", "nested": {}}));
+        assert_eq!(
+            omit_pii_fields(json!({"goal_text": "keep"}), false),
+            json!({"goal_text": "keep"})
+        );
     }
 }

@@ -6388,6 +6388,7 @@ dependencies = [
  "reqwest 0.11.27",
  "rustls 0.23.42",
  "rustls-pemfile 2.2.0",
+ "schemars 1.2.1",
  "serde",
  "serde_json",
  "sha2 0.10.9",
