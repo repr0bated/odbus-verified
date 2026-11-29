@@ -26,6 +26,26 @@ setup() {
     for b in op-mcp-door op-chat-responder op-web-server 3tched-fs op-grpc-bridge cozo-ublk opblob; do
         printf 'new %s\n' "$b" > "$rel/$b"; chmod 0755 "$rel/$b"
     done
+    # Minimal pinned GUI tree on the live slot (same contract as Golden cut).
+    local ui=$h/root/slots/live/usr/local/share/op-dbus/dashboard
+    local guest=$h/root/slots/live/usr/local/share/op-browser-ui
+    local man=$h/root/slots/live/usr/share/op-dbus/ui-manifests
+    mkdir -p "$ui/assets" "$guest/assets" "$man" "$h/prefix/usr/local/share/op-dbus"
+    printf '<html>golden-ui</html>\n' >"$ui/index.html"
+    printf 'asset\n' >"$ui/assets/app.js"
+    cp -a -- "$ui/." "$guest/"
+    tree=$(
+      CDPATH='' cd -- "$ui" &&
+        find . -type f -print | sort | while IFS= read -r rel; do sha256sum -- "$rel"; done |
+        sha256sum | cut -d' ' -f1
+    )
+    jq -n --arg tree "$tree" \
+        '{format:"opdbus.3tched-ui-repo.v1",
+          source:{repo_url:"https://github.com/repr0bated/3tched.com",branch:"dev",
+                  commit:"605376bff42e87fd858fdd536e63af7728d5d10b",worktree:"pinned-commit"},
+          artifact:{tree_sha256:$tree,host_base:"/usr/local/share/op-dbus/dashboard",
+                    guest_base:"/usr/local/share/op-browser-ui"}}' >"$man/3tched-ui.json"
+    printf '<html>old-ui</html>\n' >"$h/prefix/usr/local/share/op-dbus/dashboard-release"
     mkdir -p "$h/catalog" "$h/grants"
     printf '{"plugins":{}}\n' > "$h/catalog/.manifest.json"
     # A dummy blob so act_catalog_dir accepts this directory if the override is unset.
@@ -152,6 +172,8 @@ check "enabled cozo-ublk-500g excluded" has "service cozo-ublk-500g: excluded" "
 check "plan shows new versioned path" has "$h/releases/879e7d7f556d-261/bin/op-mcp-door" "$out"
 check "plan says kit ledger untouched" has "is NOT modified" "$out"
 check "plan preserves grants" has "no authority expansion" "$out"
+check "plan includes UI swap" has "UI (3tched.com): swap with backend" "$out"
+check "plan names staged UI commit" has "605376bff42e87fd858fdd536e63af7728d5d10b" "$out"
 check "dry-run staged nothing" test ! -e "$h/releases"
 check "dry-run left grants unchanged" test "$(cat "$h/grants/capability-grants.json")" = '{"$ROOT":{"capabilities":["held"]},"principal":{"capabilities":[]}}'
 check "dry-run left door a file" test ! -L "$h/prefix/usr/local/bin/op-mcp-door"
@@ -164,10 +186,20 @@ check "door is a symlink" test -L "$d"
 check "door points at the versioned release" test "$(readlink "$d")" = "$h/releases/879e7d7f556d-261/bin/op-mcp-door"
 check "door content is new" test "$(cat "$d")" = "new op-mcp-door"
 check "previous door preserved" grep -rqx "old door" "$h/releases" --include=op-mcp-door
-check "only swapped binaries and boot opblob staged" test "$(ls "$h/releases/879e7d7f556d-261/bin" | tr '\n' ' ')" = "op-chat-responder op-mcp-door opblob "
+check "swapped binaries staged" test -f "$h/releases/879e7d7f556d-261/bin/op-mcp-door" -a \
+    -f "$h/releases/879e7d7f556d-261/bin/op-chat-responder" -a \
+    -f "$h/releases/879e7d7f556d-261/bin/opblob"
+check "UI tree staged beside binaries" test -f "$h/releases/879e7d7f556d-261/ui/index.html" -a \
+    -f "$h/releases/879e7d7f556d-261/ui-manifest.json"
+check "no unexpected release bin members" test "$(ls "$h/releases/879e7d7f556d-261/bin" | LC_ALL=C sort | tr '\n' ' ')" = "op-chat-responder op-mcp-door opblob "
 ob=$h/prefix/usr/local/libexec/op-dbus/bin/opblob
 check "boot opblob projected onto live release" test "$(readlink "$ob")" = "$h/releases/879e7d7f556d-261/bin/opblob"
 check "ledger records boot opblob projection" test "$(jq -r .active.projections.opblob.target "$h/golden-activation.json")" = "$h/releases/879e7d7f556d-261/bin/opblob"
+ui_live=$h/prefix/usr/local/share/op-dbus/dashboard-release
+check "UI live path is a symlink" test -L "$ui_live"
+check "UI points at versioned release tree" test "$(readlink "$ui_live")" = "$h/releases/879e7d7f556d-261/ui"
+check "UI content is new" test "$(cat "$ui_live/index.html")" = "<html>golden-ui</html>"
+check "ledger records UI projection" test "$(jq -r .active.projections.ui.target "$h/golden-activation.json")" = "$h/releases/879e7d7f556d-261/ui"
 check "3tched-fs untouched" test "$(cat "$h/prefix/usr/local/libexec/op-dbus/bin/3tched-fs")" = "old fuse"
 check "3tched-fs not restarted" test ! -e "$h/sv/3tched-fs/.restarts"
 check "op-web not started" test ! -e "$h/sv/op-web/.restarts"

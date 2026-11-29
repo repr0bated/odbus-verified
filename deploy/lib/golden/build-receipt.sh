@@ -101,6 +101,8 @@ verify_release_inputs() {
     verify_build_receipt "$base" "$source_root"
     jq -e --slurpfile build "$receipt" '.exit==0 and .source_commit==$build[0].source_commit and .source_digest==$build[0].source_digest and (.catalog_manifest_sha256|test("^[0-9a-f]{64}$"))' "$seal" >/dev/null || die 'seal receipt does not match the built source'
     [[ $(sha256sum "$base/usr/share/op-dbus/plugin-blobs/.manifest.json" | cut -d' ' -f1) == "$(jq -er .catalog_manifest_sha256 "$seal")" ]] || die 'same-source catalog is not staged in the OS snapshot'
+    # GUI is part of the same release contract as the sealed catalog.
+    verify_ui_stage "$base"
 }
 # Bind $SOURCE_REPO at $WORK/opt/op-build.src. A retained copy found there is
 # renamed once (kept, never deleted); any other mount there is refused.

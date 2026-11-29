@@ -36,6 +36,19 @@ tx_snapshot_owners() {
     if [[ -L $path ]]; then readlink "$path" >"$TXN/opblob/link"
     elif [[ -e $path ]]; then die "boot opblob is not a golden symlink: $path"
     else touch "$TXN/opblob/absent"; fi
+    # Host GUI live path (dashboard-release). Guest seeds consume the sibling
+    # tree under the release OS; host activation flips only this path.
+    if [[ $mode == all ]]; then
+        mkdir "$TXN/ui"
+        path=$ACT_PREFIX$ACT_UI_LIVE
+        printf '%s\n' "$path" >"$TXN/ui/path"
+        if [[ -L $path ]]; then readlink "$path" >"$TXN/ui/link"
+        elif [[ -d $path ]]; then
+            mkdir "$TXN/ui/tree"
+            cp -a -- "$path/." "$TXN/ui/tree/"
+        elif [[ -e $path ]]; then die "unsupported prior UI live target: $path"
+        else touch "$TXN/ui/absent"; fi
+    fi
     for view in 3tchedFS threetched; do
         case $view in 3tchedFS) svc=3tched-fs;; *) svc=threetched-fs;; esac
         dir=$ACT_ENABLED_DIR/$svc
@@ -147,6 +160,19 @@ tx_restore_owners() {
         path=$(cat "$TXN/opblob/path")
         if [[ -f $TXN/opblob/link ]]; then act_flip "$path" "$(cat "$TXN/opblob/link")" || failed=1
         elif [[ -f $TXN/opblob/absent ]]; then rm -f -- "$path" || failed=1; fi
+    fi
+    if [[ -f $TXN/services-attempted && -f $TXN/ui/path ]]; then
+        path=$(cat "$TXN/ui/path")
+        if [[ -f $TXN/ui/link ]]; then
+            act_flip "$path" "$(cat "$TXN/ui/link")" || failed=1
+        elif [[ -d $TXN/ui/tree ]]; then
+            install -d -m 0755 -- "$path"
+            rm -rf -- "$path"
+            mkdir -p -- "$path"
+            cp -a -- "$TXN/ui/tree/." "$path/" || failed=1
+        elif [[ -f $TXN/ui/absent ]]; then
+            rm -rf -- "$path" || failed=1
+        fi
     fi
     for dir in "$TXN"/fuse-*; do
         [[ -f $TXN/fuse-attempted ]] || break

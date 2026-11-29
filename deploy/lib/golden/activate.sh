@@ -173,7 +173,7 @@ act_print_plan() {
     local rid src svc bin path health decision detail cur resolved cursha new newsha
     rid=$(act_release_id || true)
     src=$(act_artifact_dir)
-    printf 'plan: activate (stage release binaries from the live slot, flip services one at a time)\n'
+    printf 'plan: activate (stage release binaries + pinned 3tched.com UI from the live slot, flip services one at a time)\n'
     printf '  live slot: %s (commit %s, id %s)\n' "$LIVE" "$(act_state_field '.live.commit')" "$(act_state_field '.live.id')"
     printf '  release binaries from: %s\n' "$src"
     printf '  versioned install dir: %s/%s/bin  (only the binaries below; no target/, source or toolchain)\n' "$ACT_RELEASES" "${rid:-<no live slot>}"
@@ -182,6 +182,7 @@ act_print_plan() {
     printf '  boot projection: %s%s -> %s/%s/bin/opblob (stage-shm on boot)\n' "$ACT_PREFIX" "$ACT_OPBLOB" "$ACT_RELEASES" "${rid:-?}"
     printf '  admin-down FUSE views: stage live 3tched-fs and rewrite the conf pin only; never started, down file kept\n'
     act_print_grants_plan
+    act_print_ui_plan
     while IFS='|' read -r svc bin path health decision detail; do
         printf '\n  service %s: %s\n' "$svc" "$decision"
         printf '    reason: %s\n' "$detail"
@@ -339,17 +340,21 @@ do_activate() {
     stamp=$(date +%Y%m%d-%H%M%S)
     pre=$ACT_RELEASES/pre-golden-$stamp/bin
     act_print_plan
-    # 1. stage only the binaries that will be swapped
+    # 1. stage only the binaries that will be swapped, plus the pinned GUI tree
     while IFS='|' read -r svc bin path health decision detail; do
         [ "$decision" = swap ] || continue
         act_excluded_binary "$bin" && die "refusing excluded binary $bin"
         act_stage_binary "$src" "$stage" "$bin"
     done < <(act_rows)
-    # Validate existing authority before any service flip; never generate grants.
+    act_stage_ui "$rid" "$(act_live_os)"
+    # Validate existing authority before any service/UI flip; never generate grants.
     if ! act_validate_grants; then
         act_write_ledger "$rid" "rolled-back:grants-validation" "$services"
         die "activation aborted: existing grants validation/Fresh failed; no services flipped"
     fi
+    # 2. flip UI before services so a failed service restart still rolls the GUI back
+    #    through the transaction journal (static assets need no op-web restart).
+    act_flip_ui "$rid"
     # 3. flip one service at a time
     while IFS='|' read -r svc bin path health decision detail; do
         [ "$decision" = swap ] || continue
@@ -382,6 +387,7 @@ do_activate() {
         die "activation failed (service: $failed); transaction owner must verify the complete restore"
     fi
     act_write_ledger "$rid" active "$services"
+    act_project_ui "$rid"
     act_project_opblob "$rid"
-    log "activation complete: release $rid; ledger $ACT_LEDGER"
+    log "activation complete: release $rid (binaries + UI); ledger $ACT_LEDGER"
 }

@@ -61,15 +61,51 @@ Activation consumes `target/x86_64-unknown-linux-gnu/release` as well.
 external Cargo worker share the existing `/mnt/@upper/.golden.lock`; cut also
 refuses any active Cargo/rustc/Clippy process.
 
+### 3tched.com GUI (pinned, same release)
+
+After the Cargo workspace build succeeds, Golden builds the Svelte/Vite GUI
+from the commit pinned in `vendor/3tched-ui/source.pin.json` (schema
+`deploy/config/3tched-ui-source.schema.json`). The pin is the source of truth;
+receipt and staged manifest fields are generated from it, not hand-edited.
+
+| Setting / path | Role |
+| --- | --- |
+| `GOLDEN_UI_REPO` (default `/srv/git/3tched.com`) | Existing checkout; HEAD must equal the pin before `--apply` |
+| `vendor/3tched-ui/source.pin.json` | Repo URL, branch, commit, heap/jobs defaults |
+| Build OS `usr/local/share/op-dbus/dashboard` | Host SPA tree (op-web `OP_WEB_STATIC_DIR` / `dashboard-release`) |
+| Build OS `usr/local/share/op-browser-ui` | Guest SPA tree (`CHAT_UI_DIR` for container UI door) |
+| `usr/share/op-dbus/ui-manifests/3tched-ui.json` | Staged manifest (`opdbus.3tched-ui-repo.v1`) |
+| Release dir `…/releases/<sha12>-<id>/ui` | Versioned host tree flipped onto `dashboard-release` |
+
+Jobs are capped at 2 and inherit `--jobs` / `GOLDEN_CARGO_JOBS` when lower.
+`NODE_OPTIONS=--max-old-space-size=<pin>` (default 1536) and
+`UV_THREADPOOL_SIZE` keep the VPS from OOMing. The UI checkout is never
+modified: Golden exports the pinned commit into a temp tree and reuses the
+repo's existing `node_modules` read-only.
+
+Activation flips `dashboard-release` to the versioned UI tree in the same
+transaction as the backend binaries. Auto-rollback restores the prior UI
+symlink/tree with the service owners. Static assets do not require an
+op-web restart; the flip still participates in the journal so a failed
+service health check rolls the GUI back with the binaries.
+
+Guest seed finalize (`17-finalize-golden-runtime.sh`) copies the same guest
+tree into a new seed's `/usr/local/share/op-browser-ui` and writes
+`CHAT_UI_DIR` when the Golden UI stage is present. If a `chat-route` binary
+exists in the release artifact dir (after the crate move from 3tched.com into
+this repo), finalize also installs `/usr/local/bin/chat-route`. Existing
+guests are never rewritten by import/stage/finalize.
+
 The execution owner records original export SHA in
 `/opt/op-build/source-origin.json` (`source_commit`, 40 hex characters).
 `build-receipt.sh` records normalized source-tree digest and executable
-artifact hashes in `/opt/op-build/execution-receipt.json` after success.
+artifact hashes in `/opt/op-build/execution-receipt.json` after success, plus
+the `ui` block (`commit`, `tree_sha256`, `repo_url`, `branch`).
 It never infers a SHA from an unrelated HEAD. Explicit catalog sealing must
 produce `/opt/op-build/catalog-seal-receipt.json` with `exit:0`,
 `source_commit`, `source_digest`, and `catalog_manifest_sha256`, and stage
 that exact catalog under `/usr/share/op-dbus/plugin-blobs`. Cut rechecks
-source/artifacts/catalog both before and after snapshot creation. Missing
+source/artifacts/catalog/UI both before and after snapshot creation. Missing
 legacy receipts remain unavailable evidence, not fabricated provenance.
 
 `transaction.sh` saves original boot state, activation ledger, executable pins
@@ -106,7 +142,8 @@ Existing seeds and guests are never changed by this import.
 guest integrations and per-setting configuration. It intentionally does not
 seal or publish a final seed. After the fresh same-source build and explicit
 catalog seal, `17-finalize-golden-runtime.sh` accepts exact artifact/catalog
-digests, assembles the unused candidate and seals it. Only then may the
+digests, assembles the unused candidate (including the pinned GUI guest tree
+and optional `chat-route` when present), and seals it. Only then may the
 director configure its seed UUID/name for identity operation plan generation.
 An imported/staged seed is not evidence of guest admission or readiness.
 
