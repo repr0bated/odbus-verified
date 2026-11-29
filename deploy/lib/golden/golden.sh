@@ -303,6 +303,7 @@ do_deploy() {
 . "$SCRIPT_DIR/build-receipt.sh"
 . "$SCRIPT_DIR/ui-stage.sh"
 . "$SCRIPT_DIR/web-entry-stage.sh"
+. "$SCRIPT_DIR/browser-hostmap-stage.sh"
 . "$SCRIPT_DIR/preflight.sh"
 . "$SCRIPT_DIR/catalog-transition.sh"
 . "$SCRIPT_DIR/transaction.sh"

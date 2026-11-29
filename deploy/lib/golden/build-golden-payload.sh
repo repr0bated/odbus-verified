@@ -577,6 +577,8 @@ build_golden() {
         run rm -r -- "$old"
     done
     install_file 0644 "$SCRIPT_DIR/../config/agent-mcp.json" "$GOLDEN_DIR/usr/share/op-dbus/agent-mcp.json"
+    install_file 0644 "$SCRIPT_DIR/../config/browser-ingress-hosts.json" "$GOLDEN_DIR/usr/share/op-dbus/browser-ingress-hosts.json"
+    install_file 0644 "$SCRIPT_DIR/../config/browser-ingress-hosts.schema.json" "$GOLDEN_DIR/usr/share/op-dbus/browser-ingress-hosts.schema.json"
 
     ensure_directory "$GOLDEN_DIR/opt/op-dbus"
     [ ! -L "$GOLDEN_DIR/opt/op-dbus/execution-python" ] || die "symlink execution environment in golden"

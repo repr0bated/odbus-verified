@@ -113,6 +113,17 @@ if [ -e "$alias_port" ] || [ -L "$alias_port" ]; then
     OP_BROWSER_ALIAS_PORT=$(cat "$alias_port")
     export OP_BROWSER_ALIAS_PORT
 fi
+# Named-host entry (typically 0.0.0.0:88). Path only; the file itself is not secret.
+hostmap=/etc/op-dbus/env/OP_BROWSER_HOSTMAP_PATH
+if [ -e "$hostmap" ] || [ -L "$hostmap" ]; then
+    [ -f "$hostmap" ] && [ ! -L "$hostmap" ] &&
+        [ "$(stat -c %u:%g:%a "$hostmap")" = 0:0:600 ] || exit 78
+    OP_BROWSER_HOSTMAP_PATH=$(cat "$hostmap")
+    export OP_BROWSER_HOSTMAP_PATH
+elif [ -f /etc/op-dbus/browser-ingress-hosts.json ]; then
+    OP_BROWSER_HOSTMAP_PATH=/etc/op-dbus/browser-ingress-hosts.json
+    export OP_BROWSER_HOSTMAP_PATH
+fi
 
 # The native router's provider-only generation protocol requires a real paired
 # subject. Consume the operator-provisioned token from a root-only file; never

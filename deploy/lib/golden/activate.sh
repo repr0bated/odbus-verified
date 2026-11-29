@@ -401,6 +401,8 @@ do_activate() {
     # 2. flip UI before services so a failed service restart still rolls the GUI back
     #    through the transaction journal (static assets need no op-web restart).
     act_flip_ui "$rid"
+    # Named-host ingress map must be on the host before the new bridge binds :88.
+    act_ensure_browser_hostmap
     # 3. flip one service at a time
     while IFS='|' read -r svc bin path health decision detail; do
         [ "$decision" = swap ] || continue
