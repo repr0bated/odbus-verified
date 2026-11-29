@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
 """Plain-HTTP browser entry for 10.0.0.2:8080.
 
-Correct host handoff order (hackathon / kiroween):
+Handoff order (hackathon / kiroween, owner 2026-11-29): the container's Axum
+UI door is the only Axum service browsers use. Every request goes to the door:
 
   browser  --HTTP-->  10.0.0.2:8080  (this process)
-                 |-- /compliance* --> HTTPS 10.0.0.2:8090  (door tunnel, CA-verified)
-                 `-- everything else --> HTTP 127.0.0.1:8081  (op-web SPA + door_proxy)
+                 `--> HTTPS 10.0.0.2:8090  (door tunnel, CA-verified)
+                        |-- /compliance*  --> door compliance handler (+ Cozo API)
+                        `-- everything else --> container UI door Axum app
+                                                (the one 127.0.0.1:8443 serves)
+
+op-web (127.0.0.1:8081) is retired as a browser serving path; it stays
+installed for its other host functions but nothing here routes to it.
 
 This is NOT the SNI push path (OP_BROWSER_INGRESS_LISTEN / ReceiveBrowser /
-container 127.0.0.1:8443). Do not bind 0.0.0.0. If browser-ingress already
-owns 10.0.0.2:8080, move that listen to the WARP VIP (e.g. 100.96.0.5:8080).
+container 127.0.0.1:8443), which reaches the same container app over TLS. Do
+not bind 0.0.0.0. If browser-ingress already owns 10.0.0.2:8080, move that
+listen to the WARP VIP (e.g. 100.96.0.5:8080).
 
 Env:
   LISTEN_HOST     default 10.0.0.2
   LISTEN_PORT     default 8080
-  WEB_HOST        default 127.0.0.1
-  WEB_PORT        default 8081
   DOOR_HOST       default 10.0.0.2
   DOOR_PORT       default 8090
   DOOR_CA_FILE    default /run/opdbus/ct/3tchedChatbot/door.crt
@@ -29,8 +34,6 @@ import sys
 
 LISTEN_HOST = os.environ.get("LISTEN_HOST", "10.0.0.2").strip()
 LISTEN_PORT = int(os.environ.get("LISTEN_PORT", "8080"))
-WEB_HOST = os.environ.get("WEB_HOST", "127.0.0.1").strip()
-WEB_PORT = int(os.environ.get("WEB_PORT", "8081"))
 DOOR_HOST = os.environ.get("DOOR_HOST", "10.0.0.2").strip()
 DOOR_PORT = int(os.environ.get("DOOR_PORT", "8090"))
 DOOR_CA_FILE = os.environ.get(
@@ -170,7 +173,7 @@ def _door_ssl() -> ssl.SSLContext:
         return ctx
     print(
         f"http-entry-relay: door CA missing at {DOOR_CA_FILE}; "
-        "compliance proxy uses unverified TLS until the export appears",
+        "door proxy uses unverified TLS until the export appears",
         flush=True,
     )
     ctx.check_hostname = False
@@ -179,14 +182,13 @@ def _door_ssl() -> ssl.SSLContext:
 
 
 async def _open_backend(path: str):
-    if path.startswith("/compliance"):
-        ctx = _door_ssl()
-        reader, writer = await asyncio.open_connection(
-            DOOR_HOST, DOOR_PORT, ssl=ctx, server_hostname=DOOR_HOST
-        )
-        return reader, writer, DOOR_HOST, DOOR_PORT, "https"
-    reader, writer = await asyncio.open_connection(WEB_HOST, WEB_PORT)
-    return reader, writer, WEB_HOST, WEB_PORT, "http"
+    # One backend for every path: the door splits /compliance* from the
+    # container UI app itself (op-grpc-bridge server.rs / route_from_door).
+    ctx = _door_ssl()
+    reader, writer = await asyncio.open_connection(
+        DOOR_HOST, DOOR_PORT, ssl=ctx, server_hostname=DOOR_HOST
+    )
+    return reader, writer, DOOR_HOST, DOOR_PORT, "https"
 
 
 async def handle(client_r: asyncio.StreamReader, client_w: asyncio.StreamWriter) -> None:
@@ -240,8 +242,8 @@ async def main() -> None:
     server = await asyncio.start_server(handle, LISTEN_HOST, LISTEN_PORT, reuse_address=True)
     print(
         f"http-entry-relay: http://{LISTEN_HOST}:{LISTEN_PORT} "
-        f"-> web {WEB_HOST}:{WEB_PORT}; "
-        f"/compliance* -> https://{DOOR_HOST}:{DOOR_PORT} (ca={DOOR_CA_FILE})",
+        f"-> https://{DOOR_HOST}:{DOOR_PORT} (ca={DOOR_CA_FILE}); "
+        "door serves /compliance*, container UI door serves the rest",
         flush=True,
     )
     async with server:
