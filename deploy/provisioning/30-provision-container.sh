@@ -56,22 +56,28 @@ wire_devices() { # name
   # pair is the one the host bridge admits (runtime_identity_native.rs).
   dev_add "$n" catalog disk source="$CATALOG" path=/var/lib/opdbus/plugin-blobs readonly=true shift=true
   dev_add "$n" decoy-trust disk source="$TRUST" path=/etc/op-dbus/decoy-trust.json readonly=true shift=true
+  # Browser UI: every identity (including the control-plane chatbot) gets the
+  # push receiver path — host SNI/alias ingress → ReceiveBrowser → container
+  # UiDoor TLS. The framed tunnel.sock → 8090 path is legacy
+  # (OP_CHATBOT_TUNNEL_LEGACY / OP_TUNNEL_CONTROL_LEGACY only).
+  OP_UI_LISTEN=${OP_UI_LISTEN:-127.0.0.1:8443}
+  python3 "$HERE/browser-port.py" "$SESSION" "$OP_UI_LISTEN" "$DIR"
+  if [ -n "${OP_UI_LISTEN:-}" ]; then
+    printf '%s\n' "$OP_UI_LISTEN" | incus file push --uid 0 --gid 0 --mode 0600 - "$n/etc/op-dbus/env/OP_UI_LISTEN" ||
+      fail "could not write the UI door address into $n"
+  fi
   if [ "$(incus config get "$n" user.opdbus.wireguard_public_key)" = "$CHATBOT_KEY" ] && [ -n "$CHATBOT_KEY" ]; then
-    dev_add "$n" tunnel disk source=/run/opdbus/tunnel path=/run/mounts/opdbus/tunnel shift=true
+    if [ -n "${OP_CHATBOT_TUNNEL_LEGACY:-}" ]; then
+      dev_add "$n" tunnel disk source=/run/opdbus/tunnel path=/run/mounts/opdbus/tunnel shift=true
+      echo "  legacy control tunnel retained (OP_CHATBOT_TUNNEL_LEGACY)"
+    else
+      echo "  chatbot uses browser push (no tunnel.sock); set OP_CHATBOT_TUNNEL_LEGACY=1 to keep framed 8090"
+    fi
   else
     dev_has "$n" tunnel && fail "refusing browser provisioning for a container with a control tunnel"
     [ ! -L "$RUNDIR/tunnel-browser" ] || fail "unsafe browser mount target"
     mkdir -p "$RUNDIR/tunnel-browser"
     dev_add "$n" tunnel-browser disk source=/run/opdbus/tunnel-browser path=/run/mounts/opdbus/tunnel-browser readonly=true shift=true
-    # The UI door listens on the container's own loopback; op-tunnel-door splices
-    # browser connections to it from inside (owner, 2026-11-26).
-    OP_UI_LISTEN=${OP_UI_LISTEN:-127.0.0.1:8443}
-    python3 "$HERE/browser-port.py" "$SESSION" "$OP_UI_LISTEN" "$DIR"
-    # The bridge's UI door must bind the address op-tunnel-door splices to.
-    if [ -n "${OP_UI_LISTEN:-}" ]; then
-      printf '%s\n' "$OP_UI_LISTEN" | incus file push --uid 0 --gid 0 --mode 0600 - "$n/etc/op-dbus/env/OP_UI_LISTEN" ||
-        fail "could not write the UI door address into $n"
-    fi
   fi; }
 
 case ${1:-} in
