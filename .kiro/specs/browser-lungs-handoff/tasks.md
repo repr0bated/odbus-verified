@@ -1,13 +1,28 @@
 # Tasks — `browser-lungs-handoff`
 
-Branch `hackathon/kiroween`. Every commit ends with the trailer `Hackathon: kiroween`. One commit per task; proof of work per task in the kiroween repo (`docs/proof-of-work/browser-lungs-handoff/`). No tests or cargo checks until after deployment, then only on the owner's request (AGENTS.md). No architecture change. Owner OK before the deploy and before the first live hand-off.
+Branch `hackathon/kiroween` only. Do **not** create another branch or open a PR.
+Author every commit as `Jeremy Hobson <jeremy@3tched.com>`. Every commit ends
+with the trailer `Hackathon: kiroween`. One commit per task; proof of work per
+task under `docs/proof-of-work/browser-lungs-handoff/`. After each finished
+task: `git pull --rebase origin hackathon/kiroween`, then
+`git push origin HEAD:hackathon/kiroween` (never force). Every pushed HEAD must
+compile on its own.
 
-- [ ] 0. Owner decision: plain HTTP or TLS on the handed socket (D2).
-- [ ] 1. Read op-web's login path on `10.0.0.2:8080` and the lungs bootstrap (`runtime_lungs.rs`, `lungs_socket.rs`) and record exactly where the accepted socket is and how it reaches the host bridge (D4).
-- [ ] 2. Lungs `AcceptBrowser() -> h` on the bootstrap object: host side answers only the identity's own bound connection; no waiter or no binding closes the socket.
-- [ ] 3. Container bridge: waiters on lungs; serve each handed fd with `container_ui_door::router` (D2).
-- [ ] 4. op-web hands the socket after the login (D3, D4).
-- [ ] 5. Check why `kiroween` shows no `/run/mounts/opdbus/lungs` (read-only) and record it.
-- [ ] 6. Golden deploy and live check with the owner's OK.
-- [ ] 7. Remove the relay path (D5).
-- [ ] 8. Proof of work and the `HANDOFF.md` update.
+**Tests / cargo:** none until after Golden deployment, then only on the owner's
+request (AGENTS.md). No architecture rewrite. No deploy, no Golden build, no
+live-host changes in this session — code, docs and provisioning scripts only.
+
+**Model (owner 2026-11-29):** PUSH. Host peeks SNI → decrypts label →
+`ReceiveBrowser(fd)` on the identity's lungs connection. TLS ends in the
+container. The host trigger already exists (release 381 / `1d0e7db`); do not
+add an op-web-side Deliver.
+
+- [x] 0. Confirm TLS-in-container (D2) and rewrite this spec for the live SNI-label PUSH path (no waiters, no plain HTTP, no op-web socket hand). Update `design.md`, `requirements.md`, and this file. PoW: `00-tls-push-spec.md`.
+- [ ] 1. Record the existing host trigger end-to-end (ingress → SNI peek → label decrypt → `BrowserReceivers` → `ReceiveBrowser`) against req 1.1/2.1. No new host-trigger code unless a real gap is found. PoW: `01-host-trigger-verified.md`.
+- [ ] 2. Container door serves each pushed fd with `container_ui_door::router` under TLS; retire the `127.0.0.1:8443` loopback listener + splice with a clear removal/rollback path if anything still needs 8443. PoW: `02-door-serves-pushed-fd.md`.
+- [ ] 3. Move the chatbot container from `tunnel.sock` → `127.0.0.1:8090` to the push receiver in provisioning and code (repo only). PoW: `03-chatbot-push-receiver.md`.
+- [ ] 4. Investigate missing `/run/mounts/opdbus/lungs` on kiroween (LXD subsidiary). Fix in-repo if clearly a provisioning/contract bug; otherwise report. PoW: `04-kiroween-lungs-mount.md`.
+- [ ] 5. Optional: remove op-web leftover static compliance page / fake `/compliance/api` if still present (compliance lives on the door since `bc9b029`). PoW: `05-op-web-compliance-cleanup.md`.
+- [ ] 6. Golden deploy and live check — **owner OK only**; not this session.
+- [ ] 7. Remove retired relay/waiter/identity-port paths (D5) once push-to-router is the only live browser path. PoW: `07-retire-relay-paths.md`.
+- [ ] 8. Final proof of work rollup and `HANDOFF.md` update. PoW: `08-handoff.md`.
