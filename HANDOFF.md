@@ -25,14 +25,15 @@ subsidiary `efd7dbf` (lineage `b76ddf5` / `2a6d1d2`); ui-networking docs importe
 (code was already `6e39494`‥`d1d53fd`). Golden first UI conversion move-aside
 fixed; activate tests 57/57. Left browser-lungs-handoff / op-tunnel-mux alone.
 
-## 2026-11-29 — Cursor Grok — browser-lungs-handoff (PUSH / TLS)
+## 2026-11-29 — Cursor Grok — browser-lungs-handoff (PUSH / TLS) DONE source
 
-Task `browser-lungs-handoff-20261129`. Owns `.kiro/specs/browser-lungs-handoff/**`,
-`docs/proof-of-work/browser-lungs-handoff/**`, and the matching source/provisioning
-gaps for goals 2–6 on branch `hackathon/kiroween` only. No new branch, no PR.
-Host SNI-label push already live (release 381 / `1d0e7db`); do not add op-web
-Deliver. No deploy, Golden, or live-host edits. Push each finished task after
-`git pull --rebase`.
+Task `browser-lungs-handoff-20261129` source complete on `hackathon/kiroween`
+(no PR, no deploy/VPS). Host SNI push already existed; docs rewritten for PUSH +
+TLS-in-container. Bridge serves `ReceiveBrowser` with TLS+router
+(`88a73b3a`); plain-port alias `:8085` (`426c90bd`); chatbot defaults to push
+(`602812f1`); LXD subsidiaries get lungs disk (`ca8de255`); op-web compliance
+already gone. Left for Golden/owner: live kiroween lungs device add, 8085 WARP
+manual test, `OP_UI_RETIRE_LOOPBACK`, task 7 relay retirement.
 
 ## 2026-11-29 — Cursor Grok — Golden ships pinned 3tched.com GUI
 
@@ -151,7 +152,7 @@ Owner clarification in the current golden-deploy conversation supersedes the ear
 The earlier application release-retirement implementation is rejected as implementation input, including the owner's identified seven-hour Codex stint. Historical records may be inspected for provenance but must not be copied, adapted or revived. Preserve unrelated data and code, keep vector work deferred, and never empty or replace referenced OverlayFS backing trees. The inaccessible RESTORATION-PLAN.md and older whole-root/initramfs discussion do not override the current two-generation overlay-rotation contract. No new deployment has been performed in this conversation; local hourly rollback is separate.
 
 ## Active work
-| Cursor Grok — ACTIVE: browser-lungs-handoff PUSH/TLS | `browser-lungs-handoff-20261129` | Spec rewrite + remaining gaps (door serves pushed fd, 8085 alias, chatbot→push, kiroween lungs, optional compliance). Branch `hackathon/kiroween` only; no PR; push each task. Host trigger already exists — docs first. | 2026-11-29 | Tasks 0–2: TLS/PUSH spec, host-trigger PoW, bridge serves ReceiveBrowser with TLS+router (loopback optional via OP_UI_RETIRE_LOOPBACK; splice fallback retained). Next: 8085 alias listener, chatbot→push, kiroween lungs. |
+| Cursor Grok — DONE (source): browser-lungs-handoff PUSH/TLS | `browser-lungs-handoff-20261129` | Spec + door push TLS + 8085 alias + chatbot cutover + subsidiary lungs. No PR/deploy/VPS. | 2026-11-29 | SHAs: `9a2e75d5` `5344580c` `88a73b3a` `426c90bd` `602812f1` `ca8de255` + handoff rollup. Awaiting Golden; existing kiroween needs live lungs device add. |
 | Cursor Grok — DONE (source): Golden ships pop-art primary (BIG WAVE) | `golden-popart-primary-20261129` | Owner: pop-art canvas is the kiroween UI; Golden ships it primary; 3tched.com fallback off by default. Owns `vendor/kiroween-ui` palette + Golden UI stage/pin/docs/tests. Preserve compliance under dashboard/compliance. No deploy/PR; leave browser-lungs paths alone. | 2026-11-29 | BIG WAVE `b8b4a870`; Golden rewire + pink rgba fix + tests green. Awaiting owner VPS `--apply`. |
 | Cursor Grok — DONE (source): kiroween UI inventory + pop-art port | `kiroween-ui-inventory-20261129` | Imported subsidiary pop-art UI + specs; fixed Golden dashboard-release first-flip. No deploy/PR. Did not touch browser-lungs owned paths. | 2026-11-29 | Pushed: `da36b476`, `bc2e29d7`, `f451ed7b`, `1a6d0bf9`, `7cf5cc13`. Continued by `golden-popart-primary-20261129`. |
 | Codex /root — ACTIVE: authenticated native chat handshake | `chat-native-handshake-20261128` | Owner requests the live Kiroween chat handshake fixed end to end. Owns the stateless gateway admission changes in `vendor/threetched`, the matching `op-grpc-bridge` client adapter, focused build/deploy receipts, and this row. Preserve the container-authenticated FUSE flow, exact forwarded SID1, tracker gate, selected provider/model, retired MCP boundary, and unrelated dirty files. | 2026-11-28 | Release 375 fails closed because the deployed unmodified ZeroClaw gateway emits no `identity_authenticated`, provider, or model ACK. Implement one-use local native admission rooted in the bridge's already verified Lungs caller. No prompt may reach the provider before the gateway verifies the admission and returns the exact ACK. Build, activate, then verify a fresh saved human turn receives a committed response through the Chatbot container's own FUSE mount. |
