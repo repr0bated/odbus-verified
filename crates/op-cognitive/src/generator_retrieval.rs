@@ -138,22 +138,22 @@ async fn try_qdrant_retrieve(query: &str, top_k: usize) -> Result<Vec<GeneratorH
         let text = payload
             .get("text")
             .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+            .cloned()
+            .unwrap_or_default();
         let source_path = payload
             .get("source_path")
             .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+            .cloned()
+            .unwrap_or_default();
         let kind = payload
             .get("kind")
             .and_then(|v| v.as_str())
-            .unwrap_or("reference")
-            .to_string();
+            .cloned()
+            .unwrap_or_else(|| "reference".to_string());
         let id = payload
             .get("id")
             .and_then(|v| v.as_str())
-            .map(str::to_string)
+            .cloned()
             .unwrap_or_else(|| point.id.map(|i| format!("{i:?}")).unwrap_or_default());
         hits.push(GeneratorHit {
             id,
