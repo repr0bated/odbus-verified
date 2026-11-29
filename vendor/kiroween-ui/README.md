@@ -5,11 +5,11 @@ Hackathon development import of the Svelte chat-canvas UI from
 on the VPS as `/srv/git/kiroween`). Personal work of Jeremy Hobson for the
 Kiroween 2026 hackathon. Apache-2.0.
 
-This tree is **not** the Golden-pinned production GUI. Golden continues to
-build and stage [3tched.com](https://github.com/repr0bated/3tched.com) via
-`vendor/3tched-ui/source.pin.json` (see `deploy/lib/golden/PRODUCTION-UI.md`).
-This vendor path holds the subsidiary pop-art chat canvas so the hackathon
-branch carries the UI source next to the backend that serves it.
+This tree **is** the Golden primary GUI on `hackathon/kiroween` (see
+`golden.pin.json` and `deploy/lib/golden/PRODUCTION-UI.md`). Golden builds from
+the vendored lockfile into host `dashboard` / `dashboard-release` and guest
+`op-browser-ui`. The former 3tched.com pin remains an explicit fallback
+(`GOLDEN_UI_SOURCE=3tched.com`).
 
 ## Provenance
 

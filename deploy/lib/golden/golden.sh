@@ -85,9 +85,11 @@ Usage: golden.sh [--apply|--dry-run] [--with-build] [--jobs N] [--mount PATH] [-
 Verbs: status plan init build seal cut release rotate rollback catalog-prepare mount-overlay activate activate-fuse deploy project recover
 init verifies the existing writable @opdbus-system-a; it never creates an OS.
 build bind-mounts GOLDEN_SOURCE_REPO (default /srv/git/odbus-verified) at
-/opt/op-build.src, compiles the workspace, then builds the pinned 3tched.com GUI
-(vendor/3tched-ui/source.pin.json) into host+guest asset paths and records both
-on execution-receipt.json. A retained source copy at /opt/op-build.src is kept.
+/opt/op-build.src, compiles the workspace, then builds the selected GUI
+(default: vendored kiroween pop-art at vendor/kiroween-ui/golden.pin.json;
+explicit fallback GOLDEN_UI_SOURCE=3tched.com) into host+guest asset paths and
+records both on execution-receipt.json. A retained source copy at
+/opt/op-build.src is kept.
 build preflight (preflight.sh) refuses a non-default source, a source/sealed-catalog
 plugin version mismatch (--allow-catalog-change) and an already-built commit (--force).
 seal separately reviews plugin removals and seals/stages inside the build OS.
@@ -95,7 +97,7 @@ cut refuses unless the repo digest equals the execution receipt, then creates a
 unique readonly @upper/<release>/os and retains every old release.
 rollback transacts the complete prior owner selection (binaries + UI); recover retries an incomplete restore.
 project journals the boot opblob projection and admin-down FUSE pins onto the current live release.
-Settings: /etc/op-dbus/env/GOLDEN_{HOST_MOUNT,WORK,ROOT,FSID,WORK_UUID,UPPER_UUID,SOURCE_REPO,UI_REPO}.
+Settings: /etc/op-dbus/env/GOLDEN_{HOST_MOUNT,WORK,ROOT,FSID,WORK_UUID,UPPER_UUID,SOURCE_REPO,UI_REPO,UI_SOURCE}.
 Dry-run is the default; no Incus/ublk build-root fallback. Cut/activation never seal.
 Build never seals; seal never publishes the host's live or persisted catalog.
 EOF
@@ -225,15 +227,16 @@ do_build() {
     )
     rocksdb_cache_harvest "$rocks_dir"
     record_build_receipt "$digest" "$commit" "$dirty"
-    # GUI is part of the same release: build the pinned 3tched.com commit into
-    # the build OS (host dashboard + guest browser-ui) and attach provenance.
+    # GUI is part of the same release: build the selected UI (default kiroween
+    # pop-art; optional 3tched.com fallback) into host dashboard + guest
+    # browser-ui and attach provenance.
     do_ui_build
     ui_record_on_receipt
 }
 do_cut() {
     if [[ $APPLY != 1 ]]; then
         [[ $WITH_BUILD != 1 ]] || plan_build
-        would "readonly snapshot $WORK into new $ROOT/golden-release-<stamp>.XXXXXX/os (includes staged 3tched.com UI)"
+        would "readonly snapshot $WORK into new $ROOT/golden-release-<stamp>.XXXXXX/os (includes staged GUI)"
         would "stage $CANDIDATE_STATE only; boot selection stays unchanged until complete deployment"
         return
     fi

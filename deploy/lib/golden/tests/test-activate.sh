@@ -30,21 +30,26 @@ setup() {
     local ui=$h/root/slots/live/usr/local/share/op-dbus/dashboard
     local guest=$h/root/slots/live/usr/local/share/op-browser-ui
     local man=$h/root/slots/live/usr/share/op-dbus/ui-manifests
-    mkdir -p "$ui/assets" "$guest/assets" "$man" "$h/prefix/usr/local/share/op-dbus"
+    mkdir -p "$ui/assets" "$ui/compliance" "$guest/assets" "$man" "$h/prefix/usr/local/share/op-dbus"
     printf '<html>golden-ui</html>\n' >"$ui/index.html"
     printf 'asset\n' >"$ui/assets/app.js"
-    cp -a -- "$ui/." "$guest/"
+    printf 'compliance\n' >"$ui/compliance/index.html"
+    cp -a -- "$ui/assets" "$guest/"
+    cp -a -- "$ui/index.html" "$guest/index.html"
     tree=$(
       CDPATH='' cd -- "$ui" &&
-        find . -type f -print | sort | while IFS= read -r rel; do sha256sum -- "$rel"; done |
+        find . -type f ! -path './compliance' ! -path './compliance/*' -print | sort |
+        while IFS= read -r rel; do sha256sum -- "$rel"; done |
         sha256sum | cut -d' ' -f1
     )
     jq -n --arg tree "$tree" \
-        '{format:"opdbus.3tched-ui-repo.v1",
-          source:{repo_url:"https://github.com/repr0bated/3tched.com",branch:"dev",
-                  commit:"605376bff42e87fd858fdd536e63af7728d5d10b",worktree:"pinned-commit"},
+        '{format:"opdbus.kiroween-ui-repo.v1",
+          source:{provider:"vendored",repo_url:"https://github.com/repr0bated/subsidiary",
+                  path:"vendor/kiroween-ui/ui",
+                  lockfile_sha256:"5b4a44ce6c43854bb3f4d4b69fc1aa33e092eb60904051d26a68f014fbe27437",
+                  worktree:"vendored",palette:"wave"},
           artifact:{tree_sha256:$tree,host_base:"/usr/local/share/op-dbus/dashboard",
-                    guest_base:"/usr/local/share/op-browser-ui"}}' >"$man/3tched-ui.json"
+                    guest_base:"/usr/local/share/op-browser-ui"}}' >"$man/kiroween-ui.json"
     # Production first conversion: dashboard-release is a real directory, not a
     # symlink. ln -sfn + mv -T cannot replace it; act_flip_ui must move it aside.
     mkdir -p "$h/prefix/usr/local/share/op-dbus/dashboard-release/assets"
@@ -176,8 +181,8 @@ check "enabled cozo-ublk-500g excluded" has "service cozo-ublk-500g: excluded" "
 check "plan shows new versioned path" has "$h/releases/879e7d7f556d-261/bin/op-mcp-door" "$out"
 check "plan says kit ledger untouched" has "is NOT modified" "$out"
 check "plan preserves grants" has "no authority expansion" "$out"
-check "plan includes UI swap" has "UI (3tched.com): swap with backend" "$out"
-check "plan names staged UI commit" has "605376bff42e87fd858fdd536e63af7728d5d10b" "$out"
+check "plan includes UI swap" has "UI (kiroween pop-art (BIG WAVE)): swap with backend" "$out"
+check "plan names staged UI lockfile" has "5b4a44ce6c43854bb3f4d4b69fc1aa33e092eb60904051d26a68f014fbe27437" "$out"
 check "dry-run staged nothing" test ! -e "$h/releases"
 check "dry-run left grants unchanged" test "$(cat "$h/grants/capability-grants.json")" = '{"$ROOT":{"capabilities":["held"]},"principal":{"capabilities":[]}}'
 check "dry-run left door a file" test ! -L "$h/prefix/usr/local/bin/op-mcp-door"

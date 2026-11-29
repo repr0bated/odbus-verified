@@ -53,7 +53,7 @@
   .toggle:active, .pull:active { transform: translate(3px, 3px); box-shadow: 1px 1px 0 var(--ink); }
   .drawer {
     background-color: var(--pop-yellow);
-    background-image: radial-gradient(rgba(255, 0, 127, 0.35) 2px, transparent 2px);
+    background-image: radial-gradient(rgba(0, 85, 255, 0.35) 2px, transparent 2px);
     background-size: 10px 10px;
     border-bottom: var(--outline);
     max-height: 60vh;

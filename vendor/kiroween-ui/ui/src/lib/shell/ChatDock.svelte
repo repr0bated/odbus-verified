@@ -93,7 +93,7 @@
     border: var(--outline);
     box-shadow: 7px 7px 0 var(--ink);
     background-color: var(--paper);
-    background-image: radial-gradient(rgba(255, 0, 127, 0.18) 1.5px, transparent 1.5px);
+    background-image: radial-gradient(rgba(0, 85, 255, 0.18) 1.5px, transparent 1.5px);
     background-size: 12px 12px;
     animation: rise 220ms cubic-bezier(0.22, 1, 0.36, 1);
   }

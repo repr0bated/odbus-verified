@@ -61,27 +61,36 @@ Activation consumes `target/x86_64-unknown-linux-gnu/release` as well.
 external Cargo worker share the existing `/mnt/@upper/.golden.lock`; cut also
 refuses any active Cargo/rustc/Clippy process.
 
-### 3tched.com GUI (pinned, same release)
+### GUI (pinned, same release) — kiroween pop-art primary
 
 After the Cargo workspace build succeeds, Golden builds the Svelte/Vite GUI
-from the commit pinned in `vendor/3tched-ui/source.pin.json` (schema
-`deploy/config/3tched-ui-source.schema.json`). The pin is the source of truth;
-receipt and staged manifest fields are generated from it, not hand-edited.
+selected by `GOLDEN_UI_SOURCE` (default **`kiroween`**: vendored pop-art at
+`vendor/kiroween-ui/`, BIG WAVE palette). Set `GOLDEN_UI_SOURCE=3tched.com` for
+the explicit external fallback pin. Receipt and staged manifest fields are
+generated from the active pin, not hand-edited.
 
 | Setting / path | Role |
 | --- | --- |
-| `GOLDEN_UI_REPO` (default `/srv/git/3tched.com`) | Existing checkout; HEAD must equal the pin before `--apply` |
-| `vendor/3tched-ui/source.pin.json` | Repo URL, branch, commit, heap/jobs defaults |
-| Build OS `usr/local/share/op-dbus/dashboard` | Host SPA tree (op-web `OP_WEB_STATIC_DIR` / `dashboard-release`) |
-| Build OS `usr/local/share/op-browser-ui` | Guest SPA tree (`CHAT_UI_DIR` for container UI door) |
-| `usr/share/op-dbus/ui-manifests/3tched-ui.json` | Staged manifest (`opdbus.3tched-ui-repo.v1`) |
+| `GOLDEN_UI_SOURCE` (default `kiroween`) | `kiroween` (primary) or `3tched.com` (fallback, off by default) |
+| `vendor/kiroween-ui/golden.pin.json` | Vendored path, lockfile sha256, heap/jobs, out_dir=`build` |
+| `vendor/3tched-ui/source.pin.json` | Fallback external repo/branch/commit (unchanged) |
+| `GOLDEN_UI_REPO` (default `/srv/git/3tched.com`) | Fallback checkout only; HEAD must equal that pin before `--apply` |
+| Build OS `usr/local/share/op-dbus/dashboard` | Host SPA (op-web / `dashboard-release`); **`compliance/` preserved** |
+| Build OS `usr/local/share/op-browser-ui` | Guest SPA (`CHAT_UI_DIR` for container UI door) |
+| `usr/share/op-dbus/ui-manifests/kiroween-ui.json` | Default staged manifest (`opdbus.kiroween-ui-repo.v1`) |
 | Release dir `…/releases/<sha12>-<id>/ui` | Versioned host tree flipped onto `dashboard-release` |
 
 Jobs are capped at 2 and inherit `--jobs` / `GOLDEN_CARGO_JOBS` when lower.
 `NODE_OPTIONS=--max-old-space-size=<pin>` (default 1536) and
-`UV_THREADPOOL_SIZE` keep the VPS from OOMing. The UI checkout is never
-modified: Golden exports the pinned commit into a temp tree and reuses the
-repo's existing `node_modules` read-only.
+`UV_THREADPOOL_SIZE` keep the VPS from OOMing. The vendored tree is never
+modified: Golden copies it to a temp dir, runs `npm ci --offline` (then
+`--prefer-offline`), and builds with `BACKEND_REPO` pointing at the Golden
+source repo for door proto generation. The 3tched.com fallback still exports
+a pinned commit and reuses that checkout's `node_modules` read-only.
+
+Surfaces: **both** host `dashboard-release` (op-web) and guest
+`/usr/local/share/op-browser-ui` (container UI door) receive the same SPA.
+Host `dashboard/compliance` is left alone so `/compliance` keeps working.
 
 Activation flips `dashboard-release` to the versioned UI tree in the same
 transaction as the backend binaries. Auto-rollback restores the prior UI
@@ -100,7 +109,8 @@ The execution owner records original export SHA in
 `/opt/op-build/source-origin.json` (`source_commit`, 40 hex characters).
 `build-receipt.sh` records normalized source-tree digest and executable
 artifact hashes in `/opt/op-build/execution-receipt.json` after success, plus
-the `ui` block (`commit`, `tree_sha256`, `repo_url`, `branch`).
+the `ui` block (kiroween: `lockfile_sha256`/`tree_sha256`; 3tched.com:
+`commit`/`tree_sha256`).
 It never infers a SHA from an unrelated HEAD. Explicit catalog sealing must
 produce `/opt/op-build/catalog-seal-receipt.json` with `exit:0`,
 `source_commit`, `source_digest`, and `catalog_manifest_sha256`, and stage

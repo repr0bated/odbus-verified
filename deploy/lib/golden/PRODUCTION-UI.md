@@ -1,85 +1,69 @@
-# How 3tched.com is built and served today (read-only survey)
+# How the kiroween GUI is built and served (Golden)
 
-Survey date: 2026-11-29. Source: `https://github.com/repr0bated/3tched.com`
-branch `dev` at `605376bff42e87fd858fdd536e63af7728d5d10b` (cloned read-only for
-this note). No VPS commands were run from this Cloud Agent.
+Survey/update: 2026-11-29 (Kiroween hackathon). Primary GUI is the vendored
+pop-art chat canvas at `vendor/kiroween-ui/` (BIG WAVE palette). The former
+3tched.com pin remains an **explicit fallback** (`GOLDEN_UI_SOURCE=3tched.com`).
+No VPS/`--apply` from Cloud Agents.
 
-## What it is
+## What ships by default
 
-SvelteKit + Vite + TypeScript Json Render chat/GUI. Build scripts:
+SvelteKit + Vite + TypeScript Json Render chat canvas (subsidiary lineage),
+Apache-2.0, personal work of Jeremy Hobson. Build:
 
 | Command | Role |
 | --- | --- |
-| `npm run build` / `vite build` | Production static SPA → `dist/` |
-| `npm run publish:op-web` | `scripts/publish-op-web.sh`: build + rsync into `OP_WEB_STATIC_DIR` |
-| `npm run dev` | Local Vite |
+| `npm ci` / `npm run build` | Production static SPA → `build/` (`index.html` + `assets/`) |
+| Golden `do_ui_build` | Copies vendored tree, offline-preferring `npm ci`, builds, stages |
 
-Publish defaults: `OP_WEB_STATIC_DIR=/usr/local/share/op-dbus/dashboard`,
-`URL_PREFIX=/` for the dashboard root (or `LANDING=prod|live|3tched`). Live
-op-web on the host uses `OP_WEB_STATIC_DIR=/usr/local/share/op-dbus/dashboard-release`
-(`deploy/runit/op-web/run`). When that path is a read-only release mount, the
-publisher stages an overlay under `/var/lib/op-dbus/dashboard-overlay-<stamp>`
-and bind-mounts `assets/` + `index.html` — a runtime override, not a Golden
-release.
+Pin: `vendor/kiroween-ui/golden.pin.json` (schema
+`deploy/config/kiroween-ui-source.schema.json`). Lockfile sha256 is the
+reproducibility gate (not an external checkout HEAD).
 
-The picker and catalog selection live in the Svelte app (`ModelPicker`,
-mounted catalog / door `CallMethod`); schemas remain the sealed plugin catalog
-in odbus-verified. Shipping the GUI in Golden is how those surfaces reach the
-host and guest together with the backend.
+## Surfaces
 
-## Host serve path
+| Surface | Path | Consumer |
+| --- | --- | --- |
+| Host SPA | `/usr/local/share/op-dbus/dashboard` → flipped to `dashboard-release` | op-web static root |
+| Guest SPA | `/usr/local/share/op-browser-ui` | Container UI door (`CHAT_UI_DIR`) |
+| Compliance | `/usr/local/share/op-dbus/dashboard/compliance` | Door `/compliance` — **preserved** across UI sync |
 
-- Binary: `op-web-server` (crate `op-web`), runit service `op-web`.
-- After browser-ingress work: bind `127.0.0.1:8081`; shared `:8080` is bridge
-  ingress. Static fallback: `ServeDir` on `OP_WEB_STATIC_DIR`.
-- Door traffic: same-origin connector / TLS door `:8090` (identity metadata
-  unchanged).
+Golden stages the **same SPA** to host and guest. Host `compliance/` is never
+wiped by `ui_sync_tree`.
 
-## Guest / 3tchedChatbot path
+## Fallback (off by default)
 
-- Container UI door serves assets from `CHAT_UI_DIR` (default
-  `/usr/local/share/op-browser-ui`) when `OP_UI_LISTEN` is set (often
-  `127.0.0.1:8443`).
-- Template finish (`deploy/lxd/finish-resolute-template.sh`) and
-  `37-browser-receiver.sh` install that tree.
-- `chat-route` runs **inside** the container at `/usr/local/bin/chat-route`,
-  woken by systemd `op-chat-responder` via
-  `/usr/local/libexec/op-dbus/chat-responder-wake` (sources under
-  `deploy/provisioning/chat-responder/` and
-  `deploy/workspace-image/op-chat-responder@.service`). Host runit
-  `op-chat-responder` is the MQTT wake relay and must not exec `chat-route`
-  on the host.
-- Today `chat-route` still lives in 3tched.com `crates/op-chat-interface`.
-  Another agent is moving that crate into odbus-verified on this branch;
-  Golden finalize stages `chat-route` only when the release artifact exists.
+```sh
+GOLDEN_UI_SOURCE=3tched.com ./activate-golden.sh build
+```
+
+Uses `vendor/3tched-ui/source.pin.json` and `GOLDEN_UI_REPO` (default
+`/srv/git/3tched.com`) exactly as before. Do not set this for the hackathon
+primary path.
 
 ## Confirm on the VPS (Jeremy)
 
-These facts cannot be sealed from the Cloud Agent. Run on the Artix host:
-
 ```sh
-# UI checkout and pin match
-git -C /srv/git/3tched.com rev-parse HEAD
-jq -r .source.commit /srv/git/odbus-verified/vendor/3tched-ui/source.pin.json
+# Active pin (default kiroween)
+jq -r .source.lockfile_sha256 /srv/git/odbus-verified/vendor/kiroween-ui/golden.pin.json
+sha256sum /srv/git/odbus-verified/vendor/kiroween-ui/ui/package-lock.json
 
 # What op-web actually serves
 sv status op-web
-tr '\n' ' ' < /etc/sv/op-web/run | tr ' ' '\n' | grep OP_WEB
 readlink -f /usr/local/share/op-dbus/dashboard-release
 ls /usr/local/share/op-dbus/dashboard-release/index.html
+# Compliance must still be present beside the SPA:
+ls /usr/local/share/op-dbus/dashboard/compliance 2>/dev/null || \
+  ls /usr/local/share/op-dbus/dashboard-release/compliance 2>/dev/null
 
-# Chatbot guest units and chat-route provenance
-incus exec 3tchedChatbot -- systemctl status op-chat-responder --no-pager
-incus exec 3tchedChatbot -- ls -l /usr/local/bin/chat-route
-incus exec 3tchedChatbot -- sha256sum /usr/local/bin/chat-route
-incus exec 3tchedChatbot -- cat /etc/op-dbus/env/CHAT_UI_DIR /etc/op-dbus/env/OP_UI_LISTEN
+# Guest UI
 incus exec 3tchedChatbot -- ls /usr/local/share/op-browser-ui/index.html
+incus exec 3tchedChatbot -- cat /etc/op-dbus/env/CHAT_UI_DIR /etc/op-dbus/env/OP_UI_LISTEN
 ```
 
-## Golden dry-run (after this change)
+## Golden dry-run
 
 ```sh
-./activate-golden.sh build          # plan includes pinned UI build/stage
+./activate-golden.sh build          # plan includes kiroween pop-art build/stage
 ./activate-golden.sh cut            # snapshot plan mentions staged UI
 ./activate-golden.sh activate       # plan lists UI swap + dashboard-release
 ```
