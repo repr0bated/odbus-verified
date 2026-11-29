@@ -1,0 +1,16 @@
+[submodule "references/upstream/svelte"]
+	path = references/upstream/svelte
+	url = https://github.com/sveltejs/svelte.git
+	shallow = true
+[submodule "references/upstream/kit"]
+	path = references/upstream/kit
+	url = https://github.com/sveltejs/kit.git
+	shallow = true
+[submodule "references/upstream/ai"]
+	path = references/upstream/ai
+	url = https://github.com/vercel/ai.git
+	shallow = true
+[submodule "references/upstream/chat"]
+	path = references/upstream/chat
+	url = https://github.com/vercel/chat.git
+	shallow = true
