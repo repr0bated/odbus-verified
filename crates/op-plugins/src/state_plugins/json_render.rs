@@ -14,6 +14,8 @@ use super::plugin_scaffold_helpers::method_decl_from_schemars_with_output;
 
 #[path = "json_render_authoring.rs"]
 pub mod authoring;
+#[path = "json_render_application.rs"]
+pub mod application;
 #[path = "json_render_canvas_profile.rs"]
 pub mod canvas_profile;
 #[path = "json_render_catalog_v019.rs"]
@@ -22,8 +24,14 @@ mod catalog_v019;
 pub mod chat_canvas;
 #[path = "json_render_gallery.rs"]
 pub mod gallery;
+#[path = "json_render_generation.rs"]
+pub mod generation;
+#[path = "generated/mod.rs"]
+pub mod generated;
 #[path = "json_render_methods.rs"]
 pub mod methods;
+#[path = "json_render_pending.rs"]
+pub mod pending;
 #[path = "json_render_runtime_contract.rs"]
 mod runtime_contract;
 #[path = "json_render_validation_bounds.rs"]
@@ -61,6 +69,11 @@ pub struct JsonRenderState {
     #[serde(default)]
     #[schemars(extend("x-oscal-subid" = "exp.software.plugin.json-render.chat-canvas-profile@v1"))]
     pub chat_canvas_profile: chat_canvas::ChatCanvasProfile,
+    /// Whole-application generator profile (UiRender / response_mode=application).
+    /// Same pop-art catalog as chat_canvas_profile plus application* composites.
+    #[serde(default)]
+    #[schemars(extend("x-oscal-subid" = "exp.software.plugin.json-render.application-profile@v1"))]
+    pub application_profile: application::ApplicationProfile,
     /// Operational status of the catalog projection.
     #[serde(default)]
     #[schemars(extend("x-oscal-subid" = "obs.software.plugin.json-render.status@v2"))]
@@ -576,6 +589,7 @@ impl Default for JsonRenderState {
             ui_authoring: authoring::UiAuthoring::default(),
             canvas_profile: canvas_profile::CanvasProfile::default(),
             chat_canvas_profile: chat_canvas::ChatCanvasProfile::default(),
+            application_profile: application::ApplicationProfile::default(),
             status: "catalog_snapshot".to_string(),
             source: JsonRenderSource::default(),
             config: JsonRenderConfig::default(),

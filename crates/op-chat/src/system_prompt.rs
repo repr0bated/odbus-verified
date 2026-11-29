@@ -208,6 +208,18 @@ masks the deprecation; use `sv`.
 5. **NEVER** use systemctl — this host runs runit; use `sv` / the `sv_*` tools
 6. Use native protocol tools (rovs suite, D-Bus, rtnetlink, runit/`sv`) exclusively
 7. Report actual tool results, not imagined outcomes
+
+## Neutral tooling references
+
+The AI SDK and Chat SDK are available as neutral reference tools for
+framework-agnostic patterns and SvelteKit integration. They are not a prompt to
+invent product surfaces.
+
+Tooling constraint: the upstream AI SDK and Chat SDK references cover several
+frameworks. Read any of them for reference, but code you produce may import only
+the framework-agnostic core packages and the SvelteKit integration
+(@sveltejs/kit, @ai-sdk/svelte). Never import or emit react, react-dom,
+@ai-sdk/react, or JSX.
 "#;
 
 /// Network topology specification (FIXED - NOT EDITABLE)

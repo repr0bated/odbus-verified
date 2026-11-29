@@ -23,7 +23,7 @@ use op_plugins::state_plugins::{
         RespondToUserInput, RespondToUserOutput, ResponseCommitOutput, StartConversationInput,
         StartConversationOutput,
     },
-    json_render::canvas_profile::PinnedCanvasValidator,
+    json_render::chat_canvas::ChatCanvasValidator,
 };
 use op_state_store::PluginSchema;
 
@@ -154,22 +154,20 @@ fn validate_output(schema: &PluginSchema, method: &str, output: &serde_json::Val
         .context("chat_response output does not conform to the admitted sealed contract")
 }
 
-/// Validate a Canvas with the sealed json_render profile, returning the
-/// renderer schema hash it was validated against.
+/// Validate a Canvas with the sealed pop-art chat Canvas profile (same catalog
+/// the generator prompt and browser registry share), returning the renderer
+/// schema hash it was validated against.
 async fn validate_canvas(canvas: serde_json::Map<String, serde_json::Value>) -> Result<String> {
     blocking(move || {
         let renderer = read_manifest_pinned_schema_document(&blob_catalog_dir_from_env(), RENDERER)
             .context("json_render is absent from the sealed catalog; a canvas cannot be validated")?;
         method_contract_admission::admit_compiled_state_contract(&renderer, RENDERER)?;
-        let validator = PinnedCanvasValidator::from_manifest_pinned_schema(
-            renderer.blob.schema_json.clone().into(),
-            renderer.schema_hash.clone(),
-        )?;
+        let validator = ChatCanvasValidator::from_pinned_schema_json(&renderer.blob.schema_json)?;
         validator
             .validate(&serde_json::Value::Object(canvas))
             .map_err(|error| {
                 anyhow::anyhow!(
-                    "canvas rejected by the sealed json_render Canvas profile: {error}; the response was not committed"
+                    "canvas rejected by the sealed pop-art chat Canvas profile: {error}; the response was not committed"
                 )
             })?;
         Ok(renderer.schema_hash)

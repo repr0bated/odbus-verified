@@ -228,6 +228,30 @@ impl ChatCanvasValidator {
     /// IDs, closed declared props, children by ID, and one tree reachable
     /// from the root with no cycle, shared child or orphan.
     pub fn validate(&self, spec: &Value) -> Result<()> {
+        self.validate_with_pending(spec, &super::pending::PendingCompositeLayer::default())
+    }
+
+    /// Same as [`Self::validate`], but also admits per-identity pending
+    /// composites flagged `pending-review` for the same generation turn.
+    pub fn validate_with_pending(
+        &self,
+        spec: &Value,
+        pending: &super::pending::PendingCompositeLayer,
+    ) -> Result<()> {
+        let mut pending_props = BTreeMap::new();
+        let sealed: BTreeSet<String> = self.props.keys().cloned().collect();
+        let allowed = super::pending::admitted_names(sealed, pending);
+        for entry in pending.list() {
+            ensure!(
+                entry.review_flag == super::pending::PENDING_REVIEW_FLAG,
+                "pending composite missing pending-review flag"
+            );
+            super::pending::validate_expansion(&entry.expansion, &allowed)?;
+            let validator = jsonschema::validator_for(&entry.props_schema)
+                .map_err(|_| anyhow::anyhow!("invalid pending composite props schema"))?;
+            pending_props.insert(entry.name.clone(), validator);
+        }
+
         let root_object = spec.as_object().context("Canvas must be an object")?;
         ensure!(
             root_object.len() == 2
@@ -268,6 +292,7 @@ impl ChatCanvasValidator {
             let validator = self
                 .props
                 .get(name)
+                .or_else(|| pending_props.get(name))
                 .with_context(|| format!("Invalid Canvas component: {name}"))?;
             ensure!(
                 object["props"].is_object() && validator.is_valid(&object["props"]),
@@ -284,14 +309,14 @@ impl ChatCanvasValidator {
             }
         }
         let mut seen = BTreeSet::new();
-        let mut pending = vec![(root, 0u64)];
-        while let Some((id, depth)) = pending.pop() {
+        let mut walk = vec![(root, 0u64)];
+        while let Some((id, depth)) = walk.pop() {
             ensure!(
                 depth <= self.profile.max_depth && seen.insert(id) && elements.contains_key(id),
                 "Canvas graph is missing a child, cyclic, shared, or too deep"
             );
             if let Some(children) = elements[id].get("children").and_then(Value::as_array) {
-                pending.extend(
+                walk.extend(
                     children
                         .iter()
                         .filter_map(Value::as_str)
@@ -332,9 +357,9 @@ mod tests {
         json!({
             "root": "page",
             "elements": {
-                "page": {"type": "container", "props": {"className": null}, "children": ["title", "metric"]},
-                "title": {"type": "heading", "props": {"text": "Proposal", "level": 2}},
-                "metric": {"type": "stat", "props": {"label": "Nodes", "value": "4", "unit": null, "trend": null}}
+                "page": {"type": "Stack", "props": {"direction": "vertical", "gap": "md", "align": "stretch", "justify": "start", "className": null}, "children": ["title", "metric"]},
+                "title": {"type": "Heading", "props": {"text": "Proposal", "level": "h2"}, "children": []},
+                "metric": {"type": "Badge", "props": {"text": "Nodes: 4", "variant": "secondary"}, "children": []}
             }
         })
     }

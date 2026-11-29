@@ -1,0 +1,44 @@
+{
+  "collection": "generator_reference_voyage_4_lite",
+  "model": "voyage-4-lite",
+  "dims": 1024,
+  "ingest_at": "seal_or_activate",
+  "runtime_ingest": false,
+  "chunks": [
+    {
+      "id": "authoring-skill",
+      "source_path": "deploy/config/threetched-skills/default/ui-authoring/SKILL.md",
+      "kind": "authoring"
+    },
+    {
+      "id": "generation-prompt",
+      "source_path": "crates/op-plugins/src/state_plugins/json_render_generation.rs",
+      "kind": "prompt"
+    },
+    {
+      "id": "catalog",
+      "source_path": "schemas/json-render/popart-generator-catalog.v1.json",
+      "kind": "catalog"
+    },
+    {
+      "id": "upstream-svelte",
+      "source_path": "references/upstream/svelte",
+      "kind": "reference"
+    },
+    {
+      "id": "upstream-kit",
+      "source_path": "references/upstream/kit",
+      "kind": "reference"
+    },
+    {
+      "id": "upstream-ai",
+      "source_path": "references/upstream/ai",
+      "kind": "reference"
+    },
+    {
+      "id": "upstream-chat",
+      "source_path": "references/upstream/chat",
+      "kind": "reference"
+    }
+  ]
+}
