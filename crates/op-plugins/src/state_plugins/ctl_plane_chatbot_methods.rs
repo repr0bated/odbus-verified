@@ -369,6 +369,68 @@ pub fn plan_vectorization(episode: &ReasoningEpisode) -> Result<EmbedInput> {
     })
 }
 
+/// Generated JSON schema of a `ReasoningEpisode` record. This is the source
+/// schema used to filter vectorization input.
+pub fn reasoning_episode_source_schema() -> Value {
+    serde_json::to_value(schemars::schema_for!(ReasoningEpisode))
+        .expect("ReasoningEpisode schema serializes")
+}
+
+/// Map an episode into the compliance pipeline input: schema-filtered
+/// record body plus required `actor_id` and deterministic `vector_id`.
+/// `filter_to_schema` drops undeclared, `x-secret`, and `x-opdbus-private`
+/// fields. `omit_pii_fields` and tool-payload stripping apply on top when
+/// `pii_flagged`.
+pub fn prepare_compliance_vector_input(
+    episode: &ReasoningEpisode,
+) -> Result<op_cozo_store::ComplianceVectorInput> {
+    validate_episode(episode)?;
+    let raw = serde_json::to_value(episode)?;
+    let schema = reasoning_episode_source_schema();
+    let mut record = op_state_store::schema_projection::filter_to_schema(&schema, &raw);
+    record = op_state_store::schema_projection::omit_pii_fields(record, episode.pii_flagged);
+    if episode.pii_flagged {
+        if let Some(Value::Array(tools)) = record.get_mut("tools_consulted") {
+            for tool in tools {
+                if let Value::String(entry) = tool {
+                    *entry = recorded_tool_name(entry).to_string();
+                }
+            }
+        }
+    }
+    let vector_id = op_cozo_store::scoped_record_point_id(
+        "episode",
+        &episode.principal_id,
+        &episode.session_id,
+        &episode.episode_id,
+    )
+    .to_string();
+    Ok(op_cozo_store::ComplianceVectorInput {
+        actor_id: episode.principal_id.clone(),
+        vector_id,
+        source: "episode".into(),
+        principal_id: episode.principal_id.clone(),
+        session_id: episode.session_id.clone(),
+        session_genesis: Some(episode.session_genesis.clone()).filter(|s| !s.is_empty()),
+        source_id: episode.episode_id.clone(),
+        conversation_id: episode.conversation_id.clone(),
+        pii_flagged: episode.pii_flagged,
+        content_hash: Some(episode.content_hash.clone()).filter(|s| !s.is_empty()),
+        record,
+    })
+}
+
+pub fn qdrant_point_for_vector(
+    input: &op_cozo_store::ComplianceVectorInput,
+    vector: &[f32],
+) -> Value {
+    serde_json::json!({
+        "id": input.vector_id,
+        "vector": vector,
+        "payload": input.qdrant_payload(),
+    })
+}
+
 pub fn complete_vectorization(
     episode: &ReasoningEpisode,
     mut embedded: EmbedOutput,
@@ -1372,5 +1434,58 @@ mod tests {
         value.content_hash = episode_content_hash(&value).unwrap();
         let plan = plan_vectorization(&value).unwrap();
         assert!(plan.texts[0].contains("deploy"));
+    }
+    #[test]
+    fn compliance_vector_input_filters_schema_and_carries_ids() {
+        let mut value = episode(OutcomeClass::GoalAchieved);
+        value.goal_text = Some("secret prompt".into());
+        value.reasoning_summary = Some("secret reasoning".into());
+        value.decision_output = Some("secret decision".into());
+        value.tools_consulted = vec![recorded_tool_entry(
+            "workflows",
+            "execute",
+            &serde_json::json!({"name": "deploy", "token": "secret-token"}),
+            &serde_json::json!({"ok": true}),
+        )];
+        value.pii_flagged = true;
+        value.conversation_id = Some("conv-1".into());
+        value.content_hash = episode_content_hash(&value).unwrap();
+        // Undeclared keys must not survive the schema filter.
+        let mut raw = serde_json::to_value(&value).unwrap();
+        raw["event_hash"] = serde_json::json!("deadbeef");
+        raw["stray"] = serde_json::json!({"x": 1});
+        let schema = reasoning_episode_source_schema();
+        let filtered = op_state_store::schema_projection::filter_to_schema(&schema, &raw);
+        assert!(filtered.get("event_hash").is_none());
+        assert!(filtered.get("stray").is_none());
+        assert!(filtered.get("goal_text").is_none());
+        assert!(filtered.get("reasoning_summary").is_none());
+        assert!(filtered.get("decision_output").is_none());
+
+        let input = prepare_compliance_vector_input(&value).unwrap();
+        assert_eq!(input.actor_id, value.principal_id);
+        assert_eq!(
+            input.vector_id,
+            op_cozo_store::scoped_record_point_id(
+                "episode",
+                &value.principal_id,
+                &value.session_id,
+                &value.episode_id,
+            )
+            .to_string()
+        );
+        assert_eq!(input.source_id, value.episode_id);
+        assert_eq!(input.conversation_id.as_deref(), Some("conv-1"));
+        assert!(input.pii_flagged);
+        assert!(input.record.get("goal_text").is_none());
+        assert!(input.record.get("event_hash").is_none());
+        let tools = input.record["tools_consulted"].as_array().unwrap();
+        assert_eq!(tools, &vec![serde_json::json!("workflows.execute")]);
+        let payload = input.qdrant_payload();
+        assert_eq!(payload["actor_id"], serde_json::json!(input.actor_id));
+        assert_eq!(payload["vector_id"], serde_json::json!(input.vector_id));
+        let rows = input.relationship_rows();
+        let kinds: Vec<_> = rows.iter().map(|row| row.rel_type.as_str()).collect();
+        assert_eq!(kinds, vec!["HAS_VECTOR", "ACTED_BY", "BELONGS_TO"]);
     }
 }

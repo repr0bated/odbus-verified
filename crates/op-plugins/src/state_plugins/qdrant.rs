@@ -408,6 +408,55 @@ pub async fn dispatch_qdrant_method(
     dispatch_qdrant_method_with_client(&client, method, args).await
 }
 
+/// Upsert points through the existing Qdrant HTTP client (`QDRANT_HTTP_URL` /
+/// `QDRANT_API_KEY`). Creates a Cosine collection of `vector_dim` when missing.
+pub async fn upsert_points_http(
+    collection_name: &str,
+    vector_dim: u64,
+    points: Vec<serde_json::Value>,
+) -> Result<()> {
+    let client = QdrantHttpClient::new()?;
+    let name = QdrantHttpClient::collection_segment(collection_name)?;
+    let listed = client
+        .request(reqwest::Method::GET, "/collections", None, false)
+        .await?;
+    let exists = listed["result"]["collections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|item| item["name"].as_str() == Some(name));
+    if !exists {
+        let created = client
+            .request(
+                reqwest::Method::PUT,
+                &format!("/collections/{name}"),
+                Some(serde_json::json!({
+                    "vectors": {"size": vector_dim, "distance": "Cosine"}
+                })),
+                true,
+            )
+            .await;
+        if let Err(error) = created {
+            let message = error.to_string();
+            anyhow::ensure!(
+                message.contains("already exists")
+                    || message.contains("AlreadyExists")
+                    || message.contains("409"),
+                "create Qdrant collection {name}: {error}"
+            );
+        }
+    }
+    client
+        .request(
+            reqwest::Method::PUT,
+            &format!("/collections/{name}/points"),
+            Some(serde_json::json!({"points": points})),
+            true,
+        )
+        .await?;
+    Ok(())
+}
+
 /// Read the real, current Qdrant state (root info + every collection's full
 /// detail) for publication into the SHM projection. Used by the bridge's
 /// typed dispatch, which has no other way to observe this plugin's live
