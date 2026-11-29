@@ -12,7 +12,7 @@ Date: 2026-11-29. Branch: `hackathon/kiroween`. Author: Jeremy Hobson.
 | 8085 alias | `426c90bd` | feat: plain-port browser alias on :8085 |
 | Chatbot→push | `602812f1` | feat: move chatbot browser path to lungs push |
 | Kiroween lungs | `ca8de255` | fix: bind host lungs into LXD subsidiaries |
-| Compliance N/A + handoff | *(this commit)* | docs: compliance N/A + handoff rollup |
+| Compliance N/A + handoff | `c07b6728d445aa6808a61a00315ab60e09c11f89` | docs: compliance N/A + handoff rollup |
 
 ## Verified vs not
 
