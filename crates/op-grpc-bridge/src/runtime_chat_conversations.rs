@@ -370,8 +370,8 @@ impl ConversationBackend {
                     )
                     .await
                     .map_err(|error| RuntimeError::unknown(error.into()))?;
-                // Task 27.4: a control-plane turn of the chatbot or a subsidiary is
-                // also a ctl_plane_chatbot episode in the asking session's scope.
+                // A ControlPlane turn (chatbot, subsidiary, or ordinary identity)
+                // is also a ctl_plane_chatbot episode in the asking session's scope.
                 // The answer is already committed; a failure here is logged only.
                 if let Err(error) = self.commit_control_plane_episode(ctx, &id, &owner, episode_output).await {
                     tracing::warn!(%error, turn_id = %id, "control-plane chat episode not committed");
@@ -428,7 +428,10 @@ impl ConversationBackend {
     /// Owner rule (2026-11-22): the control-plane chatbot keeps its chat history
     /// in its own `ctl_plane_chatbot` plugin; a subsidiary uses the same plugin
     /// under `<subsidiary name>::ctrlplane-chat` and owns only that prefix.
-    /// Only ControlPlane turns qualify, so personal content is never an episode.
+    /// Ordinary-identity ControlPlane turns are recorded in that user's
+    /// principal+session scope and cannot write a subsidiary prefix. Only
+    /// ControlPlane turns qualify, so personal-mode content is never an episode;
+    /// personal-namespace and soul tool calls are omitted from tool details.
     async fn commit_control_plane_episode(
         &self,
         ctx: &BackendContext<'_>,
@@ -437,8 +440,7 @@ impl ConversationBackend {
         decision_output: String,
     ) -> Result<()> {
         use op_plugins::state_plugins::ctl_plane_chatbot_methods::{
-            CompletedChatEpisode, build_completed_chat_episode, owns_conversation,
-            subsidiary_conversation_prefix,
+            CompletedChatEpisode, build_completed_chat_episode,
         };
         let Some(continuation) = self.continuations.lock()
             .map_err(|_| anyhow::anyhow!("pending continuation lock poisoned"))?
@@ -450,19 +452,15 @@ impl ConversationBackend {
         let store = ctx.runtime.identity_store().clone();
         let session = owner.session_id.clone();
         let (kind, name) = blocking(move || crate::chat_mode_policy::session_identity(&store, &session)).await?;
-        let conversation_id = match kind {
-            crate::chat_mode_policy::SessionKind::Identity => return Ok(()),
-            crate::chat_mode_policy::SessionKind::ControlPlaneChatbot => request.conversation_id.clone(),
-            crate::chat_mode_policy::SessionKind::Subsidiary => {
-                let name = name.context("subsidiary native instance name absent")?;
-                let id = format!("{}::{}", subsidiary_conversation_prefix(&name)?, request.conversation_id);
-                ensure!(owns_conversation(Some(&name), &id), "subsidiary conversation prefix not owned");
-                id
-            }
-        };
-        if kind == crate::chat_mode_policy::SessionKind::ControlPlaneChatbot {
-            ensure!(owns_conversation(None, &conversation_id), "chatbot cannot write a subsidiary prefix");
-        }
+        let conversation_id = crate::chat_mode_policy::recorded_control_plane_conversation_id(
+            kind,
+            name.as_deref(),
+            &request.conversation_id,
+        )?;
+        let tools = crate::chat_mode_policy::recorded_control_plane_tools(
+            &continuation.evidence,
+            &owner.session_id,
+        );
         let goal_text = request.messages.iter().rev()
             .find(|message| message.role == "user")
             .map(|message| message.content.clone());
@@ -476,11 +474,17 @@ impl ConversationBackend {
             conversation_id: Some(conversation_id),
             goal_text,
             decision_output,
-            tools: Vec::new(),
+            tools,
             started_at: now,
             ended_at: now,
         })?;
+        let episode_id = episode.episode_id.clone();
         ctx.runtime.chat().commit_episode(ctx.runtime, owner, episode).await?;
+        super::ChatRuntime::schedule_episode_vectorize(
+            ctx.runtime.clone(),
+            owner.for_background(),
+            episode_id,
+        );
         Ok(())
     }
 
@@ -680,7 +684,7 @@ impl ConversationBackend {
         ensure!(!current.actions.contains(&action), "tool receipt already recorded");
         current.actions.push(action);
         current.evidence.push(json!({"plugin":receipt.plugin_id,"method":receipt.method,
-            "operation_id":receipt.operation_id,"result":receipt.result}));
+            "operation_id":receipt.operation_id,"arguments":input.arguments,"result":receipt.result}));
         Ok(unchanged(ctx, serde_json::to_value(PendingToolOutput { proposal: None })?))
     }
 

@@ -21,7 +21,9 @@ use std::sync::Arc;
 pub const CONFIG_DOCUMENT_ID: &str = "ctl_plane_chatbot.singleton_config.v2";
 const MAX_CONFIG_BYTES: usize = 64 * 1024;
 const MAX_REASONING_SUMMARY_BYTES: usize = 64 * 1024;
-const MAX_TOOLS: usize = 256;
+pub const MAX_TOOLS: usize = 256;
+pub const MAX_TOOL_ENTRY_BYTES: usize = 2048;
+const TOOL_SUMMARY_MARKER: &str = " args=";
 
 pub struct CompletedChatEpisode {
     pub scope: op_cozo_store::EpisodeScope,
@@ -342,7 +344,10 @@ pub fn plan_vectorization(episode: &ReasoningEpisode) -> Result<EmbedInput> {
             "outcome_class: {}",
             serde_json::to_string(&episode.outcome_class)?
         ),
-        format!("tools_consulted: {}", episode.tools_consulted.join(", ")),
+        format!(
+            "tools_consulted: {}",
+            tools_consulted_for_embedding(&episode.tools_consulted, episode.pii_flagged)
+        ),
     ];
     if !episode.pii_flagged {
         if let Some(goal) = &episode.goal_text {
@@ -581,7 +586,9 @@ pub fn subsidiary_conversation_prefix(subsidiary: &str) -> Result<String> {
         !subsidiary.is_empty()
             && subsidiary.len() <= 63
             && subsidiary.as_bytes()[0].is_ascii_alphanumeric()
-            && subsidiary.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
+            && subsidiary
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
         "subsidiary name must be a valid native instance name"
     );
     Ok(format!("{subsidiary}{SUBSIDIARY_CHAT_SUFFIX}"))
@@ -598,6 +605,100 @@ pub fn owns_conversation(subsidiary: Option<&str>, conversation_id: &str) -> boo
                     .is_some_and(|rest| rest.starts_with("::"))
         }),
         None => !conversation_id.contains(SUBSIDIARY_CHAT_SUFFIX),
+    }
+}
+
+/// One recorded tool as a `tools_consulted` entry: the tool name plus
+/// redacted argument and result summaries, bounded to the episode schema.
+pub fn recorded_tool_entry(
+    plugin: &str,
+    method: &str,
+    arguments: &Value,
+    result: &Value,
+) -> String {
+    let name = format!("{plugin}.{method}");
+    let args = compact_json(&redact_sensitive_tool_value(arguments.clone()));
+    let result = compact_json(&redact_sensitive_tool_value(result.clone()));
+    truncate_tool_entry(format!("{name}{TOOL_SUMMARY_MARKER}{args} result={result}"))
+}
+
+/// The tool name from a recorded `tools_consulted` entry (payloads omitted).
+pub fn recorded_tool_name(entry: &str) -> &str {
+    entry
+        .split_once(TOOL_SUMMARY_MARKER)
+        .map(|(name, _)| name)
+        .unwrap_or(entry)
+}
+
+fn tools_consulted_for_embedding(tools: &[String], pii_flagged: bool) -> String {
+    if pii_flagged {
+        tools
+            .iter()
+            .map(|entry| recorded_tool_name(entry))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        tools.join(", ")
+    }
+}
+
+fn compact_json(value: &Value) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "null".to_string())
+}
+
+fn truncate_tool_entry(value: String) -> String {
+    if value.len() <= MAX_TOOL_ENTRY_BYTES {
+        return value;
+    }
+    let mut end = MAX_TOOL_ENTRY_BYTES;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].to_string()
+}
+
+/// Redact secret/token/credential fields in tool arguments or results.
+pub fn redact_sensitive_tool_value(mut value: Value) -> Value {
+    redact_sensitive_tool_leaves(&mut value);
+    value
+}
+
+fn redact_sensitive_tool_leaves(value: &mut Value) {
+    const SENSITIVE: &[&str] = &[
+        "access_token",
+        "api_key",
+        "apikey",
+        "authorization",
+        "auth_token",
+        "bearer",
+        "client_secret",
+        "cookie",
+        "credential",
+        "id_token",
+        "jwt",
+        "password",
+        "passwd",
+        "private_key",
+        "refresh_token",
+        "secret",
+        "session_token",
+        "set-cookie",
+        "token",
+        "warp_key",
+    ];
+    match value {
+        Value::Object(object) => {
+            for (key, child) in object.iter_mut() {
+                let lowered = key.to_ascii_lowercase();
+                if SENSITIVE.iter().any(|part| lowered.contains(part)) {
+                    *child = Value::String("[redacted]".into());
+                } else {
+                    redact_sensitive_tool_leaves(child);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact_sensitive_tool_leaves),
+        _ => {}
     }
 }
 
@@ -651,7 +752,7 @@ pub fn validate_episode(episode: &ReasoningEpisode) -> Result<()> {
             && episode
                 .tools_consulted
                 .iter()
-                .all(|tool| !tool.is_empty() && tool.len() <= 256),
+                .all(|tool| !tool.is_empty() && tool.len() <= MAX_TOOL_ENTRY_BYTES),
         "reasoning tools_consulted is invalid"
     );
     ensure!(
@@ -788,16 +889,34 @@ mod tests {
 
     #[test]
     fn subsidiary_history_stays_under_its_own_prefix() {
-        assert_eq!(subsidiary_conversation_prefix("kiroween-subsidiary").unwrap(), "kiroween-subsidiary::ctrlplane-chat");
+        assert_eq!(
+            subsidiary_conversation_prefix("kiroween-subsidiary").unwrap(),
+            "kiroween-subsidiary::ctrlplane-chat"
+        );
         assert!(subsidiary_conversation_prefix("").is_err());
         assert!(subsidiary_conversation_prefix("a::b").is_err());
-        assert!(owns_conversation(Some("kiroween-subsidiary"), "kiroween-subsidiary::ctrlplane-chat"));
-        assert!(owns_conversation(Some("kiroween-subsidiary"), "kiroween-subsidiary::ctrlplane-chat::t1"));
-        assert!(!owns_conversation(Some("kiroween-subsidiary"), "kiroween-subsidiary::ctrlplane-chatx"));
-        assert!(!owns_conversation(Some("kiroween-subsidiary"), "other::ctrlplane-chat"));
+        assert!(owns_conversation(
+            Some("kiroween-subsidiary"),
+            "kiroween-subsidiary::ctrlplane-chat"
+        ));
+        assert!(owns_conversation(
+            Some("kiroween-subsidiary"),
+            "kiroween-subsidiary::ctrlplane-chat::t1"
+        ));
+        assert!(!owns_conversation(
+            Some("kiroween-subsidiary"),
+            "kiroween-subsidiary::ctrlplane-chatx"
+        ));
+        assert!(!owns_conversation(
+            Some("kiroween-subsidiary"),
+            "other::ctrlplane-chat"
+        ));
         assert!(!owns_conversation(Some("kiroween-subsidiary"), "trigger:1"));
         assert!(owns_conversation(None, "trigger:1"));
-        assert!(!owns_conversation(None, "kiroween-subsidiary::ctrlplane-chat"));
+        assert!(!owns_conversation(
+            None,
+            "kiroween-subsidiary::ctrlplane-chat"
+        ));
     }
     use op_cozo_store::CozoGraphShuttle;
 
@@ -1204,5 +1323,54 @@ mod tests {
         assert_eq!(episode.goal_text.as_deref(), Some(goal.as_str()));
         assert_eq!(episode.decision_output.as_deref(), Some(decision.as_str()));
         assert_eq!(episode.content_hash, row.content_hash);
+    }
+    #[test]
+    fn recorded_tool_entry_redacts_secrets_and_stays_within_schema() {
+        let entry = recorded_tool_entry(
+            "workflows",
+            "execute",
+            &serde_json::json!({"name": "deploy", "token": "secret-token", "nested": {"api_key": "abcd"}}),
+            &serde_json::json!({"ok": true, "authorization": "Bearer xyz"}),
+        );
+        assert!(entry.starts_with("workflows.execute args="));
+        assert_eq!(recorded_tool_name(&entry), "workflows.execute");
+        assert!(entry.contains("deploy"));
+        assert!(!entry.contains("secret-token"));
+        assert!(!entry.contains("abcd"));
+        assert!(!entry.contains("Bearer xyz"));
+        assert!(entry.contains("[redacted]"));
+        assert!(entry.len() <= MAX_TOOL_ENTRY_BYTES);
+
+        let huge = recorded_tool_entry(
+            "workflows",
+            "execute",
+            &serde_json::json!({"blob": "x".repeat(MAX_TOOL_ENTRY_BYTES * 2)}),
+            &serde_json::json!({"ok": true}),
+        );
+        assert!(huge.len() <= MAX_TOOL_ENTRY_BYTES);
+        assert!(huge.is_char_boundary(huge.len()));
+    }
+
+    #[test]
+    fn vectorization_plan_omits_tool_payloads_when_pii_flagged() {
+        let mut value = episode(OutcomeClass::GoalAchieved);
+        value.tools_consulted = vec![recorded_tool_entry(
+            "workflows",
+            "execute",
+            &serde_json::json!({"name": "deploy", "token": "secret-token"}),
+            &serde_json::json!({"ok": true}),
+        )];
+        value.pii_flagged = true;
+        value.content_hash = episode_content_hash(&value).unwrap();
+        let plan = plan_vectorization(&value).unwrap();
+        assert!(plan.texts[0].contains("tools_consulted: workflows.execute"));
+        assert!(!plan.texts[0].contains("deploy"));
+        assert!(!plan.texts[0].contains("[redacted]"));
+        assert!(!plan.texts[0].contains("secret-token"));
+
+        value.pii_flagged = false;
+        value.content_hash = episode_content_hash(&value).unwrap();
+        let plan = plan_vectorization(&value).unwrap();
+        assert!(plan.texts[0].contains("deploy"));
     }
 }

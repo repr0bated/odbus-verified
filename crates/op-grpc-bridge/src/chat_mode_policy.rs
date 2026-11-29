@@ -17,6 +17,7 @@
 //!   end-of-session vectors): personal-mode calls, writes into
 //!   `session/<sid>/personal[/...]` and soul writes are excluded.
 
+use anyhow::{Context, Result, ensure};
 use op_plugins::state_plugins::project::{
     ChatAuthorityScope, ChatContextSelection, ChatMode, ResolvedChatContext,
 };
@@ -192,7 +193,8 @@ pub(crate) fn bind_at_pick(
     context.recording_plugin = recording_plugin(context.mode).map(str::to_owned);
     if is_container_control_plane(context.mode, kind) {
         context.authority_scope = ChatAuthorityScope::Container;
-        context.personal_memory_namespace = Some(format!("session/{}/personal", context.session_id));
+        context.personal_memory_namespace =
+            Some(format!("session/{}/personal", context.session_id));
         context.effective_capabilities = container_admin_capabilities(grants);
     } else {
         context.authority_scope = ChatAuthorityScope::Identity;
@@ -287,6 +289,74 @@ pub(crate) fn is_soul_write(method: &str, args: &Value) -> bool {
         || args["tags"]
             .as_array()
             .is_some_and(|tags| tags.iter().any(|tag| tag.as_str() == Some("soul")))
+}
+
+/// Conversation id written into a ControlPlane episode. Identity and the
+/// host chatbot keep the raw id and cannot write a subsidiary prefix;
+/// a subsidiary records only under its own `<name>::ctrlplane-chat` prefix.
+/// Scope (principal+session) further separates host and container history.
+pub(crate) fn recorded_control_plane_conversation_id(
+    kind: SessionKind,
+    subsidiary_name: Option<&str>,
+    conversation_id: &str,
+) -> Result<String> {
+    use op_plugins::state_plugins::ctl_plane_chatbot_methods::{
+        owns_conversation, subsidiary_conversation_prefix,
+    };
+    match kind {
+        SessionKind::Identity | SessionKind::ControlPlaneChatbot => {
+            ensure!(
+                owns_conversation(None, conversation_id),
+                if kind == SessionKind::Identity {
+                    "identity cannot write a subsidiary prefix"
+                } else {
+                    "chatbot cannot write a subsidiary prefix"
+                }
+            );
+            Ok(conversation_id.to_owned())
+        }
+        SessionKind::Subsidiary => {
+            let name = subsidiary_name.context("subsidiary native instance name absent")?;
+            let id = format!(
+                "{}::{}",
+                subsidiary_conversation_prefix(&name)?,
+                conversation_id
+            );
+            ensure!(
+                owns_conversation(Some(&name), &id),
+                "subsidiary conversation prefix not owned"
+            );
+            Ok(id)
+        }
+    }
+}
+
+/// Tools recorded on a ControlPlane episode: names plus redacted argument
+/// and result summaries. Personal-namespace and soul writes are omitted.
+pub(crate) fn recorded_control_plane_tools(evidence: &[Value], session_id: &str) -> Vec<String> {
+    use op_plugins::state_plugins::ctl_plane_chatbot_methods::{MAX_TOOLS, recorded_tool_entry};
+    let mut tools = Vec::new();
+    for item in evidence {
+        if tools.len() >= MAX_TOOLS {
+            break;
+        }
+        let Some(plugin) = item.get("plugin").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(method) = item.get("method").and_then(Value::as_str) else {
+            continue;
+        };
+        if plugin.is_empty() || method.is_empty() {
+            continue;
+        }
+        let arguments = item.get("arguments").cloned().unwrap_or(Value::Null);
+        if excluded_from_sled(false, session_id, method, &arguments) {
+            continue;
+        }
+        let result = item.get("result").cloned().unwrap_or(Value::Null);
+        tools.push(recorded_tool_entry(plugin, method, &arguments, &result));
+    }
+    tools
 }
 
 /// True when this committed call must not be appended to the sled ledger.
@@ -548,6 +618,83 @@ mod tests {
         assert_eq!(
             bound.recording_plugin.as_deref(),
             Some(CONTROL_PLANE_RECORDING_PLUGIN)
+        );
+    }
+
+    #[test]
+    fn identity_control_plane_conversation_is_recorded_in_its_own_scope() {
+        let id = "6d2c1e10-0000-0000-0000-000000000001";
+        assert_eq!(
+            recorded_control_plane_conversation_id(SessionKind::Identity, None, id).unwrap(),
+            id
+        );
+        assert!(
+            recorded_control_plane_conversation_id(
+                SessionKind::Identity,
+                None,
+                "kiroween-subsidiary::ctrlplane-chat::t1"
+            )
+            .is_err()
+        );
+        assert_eq!(
+            recorded_control_plane_conversation_id(SessionKind::ControlPlaneChatbot, None, id)
+                .unwrap(),
+            id
+        );
+        let container = recorded_control_plane_conversation_id(
+            SessionKind::Subsidiary,
+            Some("kiroween-subsidiary"),
+            id,
+        )
+        .unwrap();
+        assert_eq!(
+            container,
+            "kiroween-subsidiary::ctrlplane-chat::6d2c1e10-0000-0000-0000-000000000001"
+        );
+        assert_ne!(container, id);
+        assert!(recorded_control_plane_conversation_id(SessionKind::Subsidiary, None, id).is_err());
+        assert!(
+            recorded_control_plane_conversation_id(SessionKind::Subsidiary, Some("not a name"), id)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn recorded_control_plane_tools_include_redacted_summaries_and_omit_personal() {
+        let sid = "9f8cb45a-0000-0000-0000-000000000000";
+        let tools = recorded_control_plane_tools(
+            &[
+                serde_json::json!({
+                    "plugin": "workflows",
+                    "method": "execute",
+                    "arguments": {"name": "deploy", "token": "secret-token"},
+                    "result": {"ok": true, "api_key": "abcd"}
+                }),
+                serde_json::json!({
+                    "plugin": "cognitive",
+                    "method": "memory_write",
+                    "arguments": {"namespace": format!("session/{sid}/personal/notes"), "text": "private"},
+                    "result": {"ok": true}
+                }),
+                serde_json::json!({
+                    "plugin": "cognitive",
+                    "method": "upsert_soul",
+                    "arguments": {"key": "soul"},
+                    "result": {"ok": true}
+                }),
+            ],
+            sid,
+        );
+        assert_eq!(tools.len(), 1);
+        assert!(tools[0].starts_with("workflows.execute "));
+        assert!(tools[0].contains("deploy"));
+        assert!(!tools[0].contains("secret-token"));
+        assert!(!tools[0].contains("abcd"));
+        assert!(tools[0].contains("[redacted]"));
+        assert!(
+            !tools
+                .iter()
+                .any(|entry| entry.contains("personal") || entry.contains("soul"))
         );
     }
 }
