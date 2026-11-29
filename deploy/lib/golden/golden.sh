@@ -232,6 +232,8 @@ do_build() {
     # browser-ui and attach provenance.
     do_ui_build
     ui_record_on_receipt
+    # Plain-HTTP browser entry (op-web-entry) ships in the same OS snapshot.
+    do_web_entry_build
 }
 do_cut() {
     if [[ $APPLY != 1 ]]; then
@@ -300,6 +302,7 @@ do_deploy() {
 . "$SCRIPT_DIR/activate.sh"
 . "$SCRIPT_DIR/build-receipt.sh"
 . "$SCRIPT_DIR/ui-stage.sh"
+. "$SCRIPT_DIR/web-entry-stage.sh"
 . "$SCRIPT_DIR/preflight.sh"
 . "$SCRIPT_DIR/catalog-transition.sh"
 . "$SCRIPT_DIR/transaction.sh"

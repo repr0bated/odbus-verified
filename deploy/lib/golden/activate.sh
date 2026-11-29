@@ -183,6 +183,7 @@ act_print_plan() {
     printf '  admin-down FUSE views: stage live 3tched-fs and rewrite the conf pin only; never started, down file kept\n'
     act_print_grants_plan
     act_print_ui_plan
+    act_print_web_entry_plan
     while IFS='|' read -r svc bin path health decision detail; do
         printf '\n  service %s: %s\n' "$svc" "$decision"
         printf '    reason: %s\n' "$detail"
@@ -394,5 +395,9 @@ do_activate() {
     act_write_ledger "$rid" active "$services"
     act_project_ui "$rid"
     act_project_opblob "$rid"
-    log "activation complete: release $rid (binaries + UI); ledger $ACT_LEDGER"
+    # Plain-HTTP :8080 entry: install/enable after op-web is flipped healthy.
+    # Also frees 10.0.0.2:8080 from SNI browser-ingress when it still owns it
+    # (empty response on plain HTTP) so browsers need not open :8090 directly.
+    act_ensure_web_entry
+    log "activation complete: release $rid (binaries + UI + web entry); ledger $ACT_LEDGER"
 }

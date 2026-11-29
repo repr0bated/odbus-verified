@@ -93,9 +93,17 @@ incus exec 3tchedChatbot -- cat /etc/op-dbus/env/CHAT_UI_DIR /etc/op-dbus/env/OP
 ## Golden dry-run
 
 ```sh
-./activate-golden.sh build          # plan includes kiroween pop-art build/stage
-./activate-golden.sh cut            # snapshot plan mentions staged UI
-./activate-golden.sh activate       # plan lists UI swap + dashboard-release
+./activate-golden.sh build          # plan includes kiroween pop-art + op-web-entry stage
+./activate-golden.sh cut            # snapshot plan mentions staged UI + web entry
+./activate-golden.sh activate       # plan lists UI swap + op-web-entry install/enable
 ```
+
+Activate (`act_ensure_web_entry`) installs `/usr/local/libexec/3tched/http-entry-relay.py`
+and `/etc/sv/op-web-entry`, enables it under runsvdir, and if
+`OP_BROWSER_INGRESS_LISTEN` is still `10.0.0.2:8080` (plain HTTP gets an empty
+response from SNI peek/close), moves it to `100.96.0.5:8080` and restarts the
+bridge before starting the entry. Browsers then use `http://10.0.0.2:8080`
+instead of opening `https://10.0.0.2:8090` (where raw gRPC can surface as an
+invalid HTTP response).
 
 Do not pass `--apply` from a Cloud Agent; owner runs apply on the VPS.

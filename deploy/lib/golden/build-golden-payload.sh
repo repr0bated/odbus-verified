@@ -482,6 +482,22 @@ build_golden() {
     done
     printf '%s\n' "$RELEASE_HELPER_INPUTS" | while read -r mode source helper; do
         install_file "$mode" "$SCRIPT_DIR/../$source" "$GOLDEN_DIR/libexec/3tched/$helper"
+        # Host path used by runit units (/usr/local/libexec/3tched/...).
+        case "$helper" in
+            http-entry-relay.py|socket-relay|runit-ready-signal)
+                ensure_directory "$GOLDEN_DIR/usr/local/libexec/3tched"
+                install_file "$mode" "$SCRIPT_DIR/../$source" \
+                    "$GOLDEN_DIR/usr/local/libexec/3tched/$helper"
+                ;;
+        esac
+    done
+    # Plain-HTTP browser entry unit at the host runit path.
+    ensure_directory "$GOLDEN_DIR/etc/sv/op-web-entry/log"
+    for component in run check log/run; do
+        if [ -f "$SCRIPT_DIR/op-web-entry/$component" ]; then
+            install_file 0755 "$SCRIPT_DIR/op-web-entry/$component" \
+                "$GOLDEN_DIR/etc/sv/op-web-entry/$component"
+        fi
     done
     for helper in notebook-sync notebook-sources-sync-up notebook-sources-upload \
                   export-llm-sessions-to-notebooklm-sources.py uv-tools/notebook_sync.py; do
