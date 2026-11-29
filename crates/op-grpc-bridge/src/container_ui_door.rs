@@ -192,22 +192,27 @@ fn discloses_state(schema: &PluginSchema) -> bool {
         .is_some_and(|paths| !paths.is_empty())
 }
 
+/// Header names that carry a caller identity. The UI door refuses them; the
+/// identity door keeps every request that carries one (`door_owned`).
+fn identity_header(name: &str) -> bool {
+    name == op_identity::sealed_id::HTTP_HEADER_NAME
+        || name == "authorization"
+        || name == "x-ghostbridge-genesis"
+        || name == "x-wireguard-pubkey"
+        || name.starts_with("x-oracle-")
+        || name.starts_with("x-opdbus-identity-")
+        || name.starts_with("x-opdbus-verified-")
+}
+
 /// The browser carries no identity, so any identity metadata is refused: a
 /// request can never choose who it runs as.
 #[allow(clippy::result_large_err)]
 fn refuse_identity(request: Request<()>) -> Result<Request<()>, Status> {
     let carries_identity = request.metadata().keys().any(|key| {
-        let name = match key {
+        identity_header(match key {
             tonic::metadata::KeyRef::Ascii(key) => key.as_str(),
             tonic::metadata::KeyRef::Binary(key) => key.as_str(),
-        };
-        name == op_identity::sealed_id::HTTP_HEADER_NAME
-            || name == "authorization"
-            || name == "x-ghostbridge-genesis"
-            || name == "x-wireguard-pubkey"
-            || name.starts_with("x-oracle-")
-            || name.starts_with("x-opdbus-identity-")
-            || name.starts_with("x-opdbus-verified-")
+        })
     });
     if carries_identity {
         return Err(Status::unauthenticated(
@@ -741,12 +746,155 @@ pub(crate) fn router(service: UiService) -> axum::Router {
     .prepare()
     .into_axum_router();
     // tonic's router is axum 0.8; mount it as a plain service under axum 0.7.
+    let catalog = service.clone();
+    let plugins = service.clone();
+    let schema = service.clone();
     axum::Router::new()
         .route(
             crate::exchange_point::PATH,
             axum::routing::post(move |headers, body| exchange_selection(service.clone(), headers, body)),
         )
+        // Schema delivery for the browser, read from this container's mounted
+        // sealed catalog (the same PluginSchema `GetSchema` returns). These
+        // replace op-web's `/api/schema`, `/api/plugins`, `/api/plugin-schema/:id`.
+        .route(
+            "/api/schema",
+            axum::routing::get(move |headers: axum::http::HeaderMap| {
+                http_catalog(catalog.clone(), headers)
+            }),
+        )
+        .route(
+            "/api/plugins",
+            axum::routing::get(move |headers: axum::http::HeaderMap| {
+                http_plugins(plugins.clone(), headers)
+            }),
+        )
+        .route(
+            "/api/plugin-schema/:plugin_id",
+            axum::routing::get(
+                move |headers: axum::http::HeaderMap,
+                      axum::extract::Path(plugin_id): axum::extract::Path<String>| {
+                    http_plugin_schema(schema.clone(), headers, plugin_id)
+                },
+            ),
+        )
         .fallback_service(app)
+}
+
+fn http_identity_refused(headers: &axum::http::HeaderMap) -> Result<(), Status> {
+    if headers.keys().any(|name| identity_header(name.as_str())) {
+        return Err(Status::unauthenticated(
+            "the container is the identity; identity metadata is refused",
+        ));
+    }
+    Ok(())
+}
+
+fn http_json(result: Result<Value, Status>) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    match result {
+        Ok(value) => axum::Json(value).into_response(),
+        Err(status) => {
+            let code = match status.code() {
+                tonic::Code::Unauthenticated => StatusCode::UNAUTHORIZED,
+                tonic::Code::NotFound => StatusCode::NOT_FOUND,
+                tonic::Code::ResourceExhausted => StatusCode::TOO_MANY_REQUESTS,
+                _ => StatusCode::SERVICE_UNAVAILABLE,
+            };
+            (code, axum::Json(json!({ "error": status.message() }))).into_response()
+        }
+    }
+}
+
+/// `GET /api/schema`: this container's mounted catalog view (plugin ids and
+/// their sealed hashes), as sealed. No hand-built shape.
+async fn http_catalog(service: UiService, headers: axum::http::HeaderMap) -> axum::response::Response {
+    if let Err(status) = http_identity_refused(&headers) {
+        return http_json(Err(status));
+    }
+    http_json(
+        service
+            .on_mount(|namespace| namespace.view().map_err(read_failed))
+            .await,
+    )
+}
+
+/// `GET /api/plugins`: plugin ids present in the mounted catalog.
+async fn http_plugins(service: UiService, headers: axum::http::HeaderMap) -> axum::response::Response {
+    if let Err(status) = http_identity_refused(&headers) {
+        return http_json(Err(status));
+    }
+    http_json(
+        service
+            .on_mount(|namespace| {
+                let view = namespace.view().map_err(read_failed)?;
+                Ok(json!({ "plugins": view_plugins(&view)? }))
+            })
+            .await,
+    )
+}
+
+/// `GET /api/plugin-schema/:id`: one sealed PluginSchema from the mount.
+async fn http_plugin_schema(
+    service: UiService,
+    headers: axum::http::HeaderMap,
+    plugin_id: String,
+) -> axum::response::Response {
+    if let Err(status) = http_identity_refused(&headers) {
+        return http_json(Err(status));
+    }
+    http_json(
+        service
+            .on_mount(move |namespace| {
+                let view = namespace.view().map_err(read_failed)?;
+                let schema = mounted_schema(namespace, &view, &plugin_id)?;
+                serde_json::to_value(schema)
+                    .map_err(|_| Status::internal("mounted schema is not serializable"))
+            })
+            .await,
+    )
+}
+
+/// The UI door's app (the one Axum served on `127.0.0.1:8443` and to lungs
+/// pushes), registered by `UiDoor::bind` so the identity door in the same
+/// process hands browser traffic to it. Unset where no UI door runs (host).
+static BROWSER_APP: std::sync::OnceLock<axum::Router> = std::sync::OnceLock::new();
+
+/// Requests the identity door keeps for itself: native gRPC (lungs, CLI and
+/// other HTTP/2 machine clients), the MQTT doorbell upgrade, CORS preflight
+/// for cross-origin gRPC-Web, and anything that carries a caller identity.
+/// Everything else is a browser request for the container UI door.
+fn door_owned(request: &axum::extract::Request) -> bool {
+    let headers = request.headers();
+    let native_grpc = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value.starts_with("application/grpc") && !value.starts_with("application/grpc-web")
+        });
+    native_grpc
+        || request.uri().path() == "/mqtt"
+        || (*request.method() == axum::http::Method::OPTIONS
+            && headers.contains_key(axum::http::header::ACCESS_CONTROL_REQUEST_METHOD))
+        || headers.keys().any(|name| identity_header(name.as_str()))
+}
+
+/// Identity-door fallback (everything but `/compliance*`): browser requests go
+/// to the container UI door's Axum app; door-owned requests stay on `door`.
+pub(crate) async fn route_from_door(
+    door: axum::Router,
+    request: axum::extract::Request,
+) -> axum::response::Response {
+    use tower::ServiceExt;
+    let target = match BROWSER_APP.get() {
+        Some(ui) if !door_owned(&request) => ui.clone(),
+        _ => door,
+    };
+    match target.oneshot(request).await {
+        Ok(response) => response,
+        Err(never) => match never {},
+    }
 }
 
 /// When set to `1`/`true`/`yes`, skip the `127.0.0.1:8443` loopback listener.
@@ -790,6 +938,8 @@ impl UiDoor {
         );
         let service = UiService::new(core, crate::container_ui::mount_path()?);
         let app = crate::container_ui::assets(router(service))?;
+        // The identity door (8090) hands browser traffic to this same app.
+        let _ = BROWSER_APP.set(app.clone());
         let tls = identity.server_config()?;
         let listener = if retire_loopback() {
             tracing::info!(

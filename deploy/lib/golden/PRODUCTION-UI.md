@@ -23,9 +23,9 @@ reproducibility gate (not an external checkout HEAD).
 
 | Surface | Path | Consumer |
 | --- | --- | --- |
-| Host SPA | `/usr/local/share/op-dbus/dashboard` → flipped to `dashboard-release` | op-web static root (`127.0.0.1:8081`) |
-| Plain HTTP entry | `http://10.0.0.2:8080` | `op-web-entry` → op-web; `/compliance*` → door `:8090` |
-| Guest SPA | `/usr/local/share/op-browser-ui` | Container UI door (`CHAT_UI_DIR`, `127.0.0.1:8443` / push) |
+| Host SPA | `/usr/local/share/op-dbus/dashboard` → flipped to `dashboard-release` | Holds `compliance/`; op-web (`127.0.0.1:8081`) still reads it but is **not a browser path** |
+| Plain HTTP entry | `http://10.0.0.2:8080` | `op-web-entry` → door `:8090` for every path |
+| Guest SPA | `/usr/local/share/op-browser-ui` | Container UI door (`CHAT_UI_DIR`, `127.0.0.1:8443` / push) — the **only** browser Axum |
 | Compliance | `/usr/local/share/op-dbus/dashboard/compliance` | Door `/compliance` — **preserved** across UI sync |
 
 Golden stages the **same SPA** to host and guest. Host `compliance/` is never
@@ -33,16 +33,32 @@ wiped by `ui_sync_tree`.
 
 ## Browser handoff order (host)
 
-Wrong (do not wire this): `browser → 10.0.0.2:8080 → byte-relay → 8090`.
-
-Correct plain-HTTP path for the kiroween SPA + compliance:
+Before 2026-11-29 a blind `8080 → 8090` byte-relay was wrong because the door
+had no browser surface, and the entry went to op-web `127.0.0.1:8081`. Since
+2026-11-29 (owner: one Axum service for the browser) the door hands every
+browser request to the container UI door's Axum app, so the plain-HTTP path is:
 
 ```
 browser --HTTP--> 10.0.0.2:8080   (runit op-web-entry / http-entry-relay.py)
-           |-- /compliance* --> HTTPS 10.0.0.2:8090
-           |                     (OP_TUNNEL_DOOR → tunnel.sock → chatbot door)
-           `-- * --> HTTP 127.0.0.1:8081  (op-web SPA + door_proxy → door TLS)
+           `--> HTTPS 10.0.0.2:8090  (OP_TUNNEL_DOOR → tunnel.sock → chatbot door)
+                  |-- /compliance, /compliance/*  --> door compliance static
+                  |-- /compliance/api/*           --> Cozo (CC_COZO_UPSTREAM)
+                  |-- door-owned (native gRPC, /mqtt, CORS preflight,
+                  |   identity-bearing requests)   --> door gRPC / doorbell / exchange
+                  `-- everything else              --> container UI door app
+                        (same axum::Router 127.0.0.1:8443 serves, in-process):
+                        /, /chat, /demo, /gallery, /preview → index.html
+                        /assets/*                         → SPA assets
+                        /api/schema, /api/plugins,
+                        /api/plugin-schema/:id            → mounted sealed catalog
+                        /exchange/v1 (POST)               → mode/model selection
+                        gRPC-Web PluginService/StateSync  → container mount
 ```
+
+op-web (`127.0.0.1:8081`) is retired as a browser serving path. It stays
+installed and running for its other host functions (chat REST, tools, agents,
+LLM, dashboards); its `door_proxy`, SPA root and `/api/schema*` /
+`/api/plugin-schema` / `/api/ui-model/*` routes are simply not routed to.
 
 Separate identity-UI push path (TLS, not plain HTTP):
 
@@ -53,7 +69,8 @@ browser --TLS+SNI--> OP_BROWSER_INGRESS_LISTEN  (must not be 10.0.0.2:8080 while
 ```
 
 Host fabric `127.0.0.1:8090` is the host bridge's own TLS listener — not the
-public door and not the SPA handoff.
+public door and not the SPA handoff. A bridge with no UI door in-process (no
+`OP_UI_LISTEN`) keeps its old door behaviour.
 
 ## Fallback (off by default)
 
@@ -72,17 +89,18 @@ primary path.
 jq -r .source.lockfile_sha256 /srv/git/odbus-verified/vendor/kiroween-ui/golden.pin.json
 sha256sum /srv/git/odbus-verified/vendor/kiroween-ui/ui/package-lock.json
 
-# What op-web actually serves (loopback)
+# op-web is still installed/running (host functions) but not a browser backend
 sv status op-web
 readlink -f /usr/local/share/op-dbus/dashboard-release
-ls /usr/local/share/op-dbus/dashboard-release/index.html
-# Compliance must still be present beside the SPA:
+# Compliance must still be present:
 ls /usr/local/share/op-dbus/dashboard/compliance 2>/dev/null || \
   ls /usr/local/share/op-dbus/dashboard-release/compliance 2>/dev/null
 
 # Plain HTTP entry
 sv status op-web-entry
-curl -sS -o /dev/null -w '%{http_code}\n' http://10.0.0.2:8080/api/health
+curl -sS -o /dev/null -w '%{http_code}\n' http://10.0.0.2:8080/
+curl -sS -o /dev/null -w '%{http_code}\n' http://10.0.0.2:8080/demo
+curl -sS -o /dev/null -w '%{http_code}\n' http://10.0.0.2:8080/api/plugin-schema/json_render
 curl -sS -o /dev/null -w '%{http_code}\n' http://10.0.0.2:8080/compliance/
 
 # Guest UI
