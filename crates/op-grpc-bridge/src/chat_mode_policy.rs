@@ -5,19 +5,36 @@
 //! task 27.1/27.2).
 //!
 //! * A subsidiary identity exposes only its own ControlPlane and UiRender.
-//!   Its default is ControlPlane when it holds `chat.control_plane`, otherwise
-//!   UiRender; it never falls back to an unconfigured Accountability surface.
+//!   Its ControlPlane is container-scoped administration combined with
+//!   personal memory (root for this container, never host-wide). Default is
+//!   ControlPlane when it holds `chat.control_plane`, otherwise UiRender; it
+//!   never falls back to an unconfigured Accountability surface or to host
+//!   admin. A missing or inadmissible mode never escalates to system-wide
+//!   admin. Conversation recording in ControlPlane follows `ctl_plane_chatbot`.
 //! * The configured control-plane chatbot defaults to ControlPlane.
 //! * Every other identity keeps the documented default, Personal.
 //! * Personal content never reaches the sled ledger (and so never the
 //!   end-of-session vectors): personal-mode calls, writes into
 //!   `session/<sid>/personal[/...]` and soul writes are excluded.
 
-use op_plugins::state_plugins::project::ChatMode;
+use op_plugins::state_plugins::project::{
+    ChatAuthorityScope, ChatContextSelection, ChatMode, ResolvedChatContext,
+};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
 pub(crate) const CONTROL_PLANE_GRANT: &str = "chat.control_plane";
+pub(crate) const CONTROL_PLANE_RECORDING_PLUGIN: &str = "ctl_plane_chatbot";
+
+/// Capabilities a container-scoped ControlPlane may ever hold. Host-wide
+/// admin grants are not in this list and cannot be added later.
+pub(crate) const CONTAINER_ADMIN_CAPABILITIES: &[&str] = &[
+    "chat.context",
+    "cognitive.read",
+    "cognitive.memory.write",
+    "workflows.read",
+    "workflows.execute",
+];
 
 /// Every mode, in the order the exchange point lists them.
 pub(crate) const ALL_MODES: [ChatMode; 6] = [
@@ -139,6 +156,116 @@ pub(crate) fn effective_mode_is_personal(stored: Option<ChatMode>, kind: Session
     match stored {
         Some(mode) => mode == ChatMode::Personal,
         None => kind == SessionKind::Identity,
+    }
+}
+
+pub(crate) fn recording_plugin(mode: ChatMode) -> Option<&'static str> {
+    match mode {
+        ChatMode::ControlPlane => Some(CONTROL_PLANE_RECORDING_PLUGIN),
+        _ => None,
+    }
+}
+
+pub(crate) fn container_admin_capabilities(grants: &BTreeSet<String>) -> BTreeSet<String> {
+    grants
+        .iter()
+        .filter(|capability| CONTAINER_ADMIN_CAPABILITIES.contains(&capability.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// Subsidiary ControlPlane is container-scoped admin combined with personal
+/// memory. Every other ControlPlane stays host/identity-scoped.
+pub(crate) fn is_container_control_plane(mode: ChatMode, kind: SessionKind) -> bool {
+    mode == ChatMode::ControlPlane && kind == SessionKind::Subsidiary
+}
+
+/// Fill pick-time binding fields on a context that already has mode, memory
+/// and the candidate capability set.
+pub(crate) fn bind_at_pick(
+    mut context: ResolvedChatContext,
+    grants: &BTreeSet<String>,
+    kind: SessionKind,
+    principal_id: &str,
+) -> ResolvedChatContext {
+    context.principal_id = principal_id.to_owned();
+    context.recording_plugin = recording_plugin(context.mode).map(str::to_owned);
+    if is_container_control_plane(context.mode, kind) {
+        context.authority_scope = ChatAuthorityScope::Container;
+        context.personal_memory_namespace = Some(format!("session/{}/personal", context.session_id));
+        context.effective_capabilities = container_admin_capabilities(grants);
+    } else {
+        context.authority_scope = ChatAuthorityScope::Identity;
+        context.personal_memory_namespace = None;
+    }
+    context
+}
+
+/// A stored pick-time snapshot may be reused only if it is still admitted and
+/// a subsidiary ControlPlane stays container-scoped (never a host-admin bind).
+pub(crate) fn bound_still_valid(
+    bound: &ResolvedChatContext,
+    grants: &BTreeSet<String>,
+    kind: SessionKind,
+) -> bool {
+    if !admissible(bound.mode, grants, kind) {
+        return false;
+    }
+    if is_container_control_plane(bound.mode, kind) {
+        return bound.authority_scope == ChatAuthorityScope::Container;
+    }
+    true
+}
+
+/// Intersect a pick-time capability set with current grants. Capabilities may
+/// shrink after revocation; they never expand, and a container bind cannot
+/// grow into host-wide admin.
+pub(crate) fn tighten_bound_capabilities(
+    mut bound: ResolvedChatContext,
+    grants: &BTreeSet<String>,
+) -> ResolvedChatContext {
+    let allowlist = if bound.authority_scope == ChatAuthorityScope::Container {
+        container_admin_capabilities(grants)
+    } else {
+        grants.clone()
+    };
+    bound.effective_capabilities = bound
+        .effective_capabilities
+        .intersection(&allowlist)
+        .cloned()
+        .collect();
+    bound
+}
+
+/// If the stored selection is missing or no longer admitted, use the kind's
+/// safe default. This never invents host-wide ControlPlane for a session that
+/// cannot admit it.
+pub(crate) fn admitted_or_fallback(
+    selection: ChatContextSelection,
+    grants: &BTreeSet<String>,
+    kind: SessionKind,
+) -> ChatContextSelection {
+    if admissible(selection.mode, grants, kind) {
+        selection
+    } else {
+        ChatContextSelection {
+            mode: default_mode(grants, kind),
+            project_id: None,
+            personal_namespace: None,
+            bound: None,
+        }
+    }
+}
+
+pub(crate) fn mode_label(mode: ChatMode, kind: SessionKind) -> &'static str {
+    match (mode, kind) {
+        (ChatMode::Personal, _) => "Personal",
+        (ChatMode::Project, _) => "Project",
+        (ChatMode::ControlPlane, SessionKind::Subsidiary) => "Administrative",
+        (ChatMode::ControlPlane, _) => "Control plane",
+        (ChatMode::Accountability, _) => "Accountability",
+        (ChatMode::NotebookLm, _) => "Notebook",
+        (ChatMode::UiRender, _) => "Render a view",
     }
 }
 
@@ -299,5 +426,128 @@ mod tests {
             "workflows.execute",
             &json!({"name":"x"})
         ));
+    }
+
+    #[test]
+    fn missing_mode_fallback_never_escalates_to_host_admin() {
+        let none = grants(&[]);
+        assert_eq!(
+            admitted_or_fallback(
+                ChatContextSelection {
+                    mode: ChatMode::ControlPlane,
+                    ..ChatContextSelection::default()
+                },
+                &none,
+                SessionKind::Identity
+            )
+            .mode,
+            ChatMode::Personal
+        );
+        assert_eq!(
+            admitted_or_fallback(
+                ChatContextSelection {
+                    mode: ChatMode::Personal,
+                    ..ChatContextSelection::default()
+                },
+                &none,
+                SessionKind::Subsidiary
+            )
+            .mode,
+            ChatMode::UiRender
+        );
+        assert_eq!(
+            admitted_or_fallback(
+                ChatContextSelection {
+                    mode: ChatMode::Accountability,
+                    ..ChatContextSelection::default()
+                },
+                &grants(&[CONTROL_PLANE_GRANT]),
+                SessionKind::Subsidiary
+            )
+            .mode,
+            ChatMode::ControlPlane
+        );
+        assert_eq!(
+            default_mode(&none, SessionKind::Subsidiary),
+            ChatMode::UiRender
+        );
+    }
+
+    #[test]
+    fn subsidiary_control_plane_binds_container_scope_and_personal_memory() {
+        let grants = grants(&[
+            CONTROL_PLANE_GRANT,
+            "chat.context",
+            "cognitive.read",
+            "cognitive.memory.write",
+            "workflows.read",
+            "workflows.execute",
+            "incus.admin",
+        ]);
+        let bound = bind_at_pick(
+            ResolvedChatContext {
+                mode: ChatMode::ControlPlane,
+                session_id: "9f8cb45a-0000-0000-0000-000000000000".into(),
+                memory_namespace: "session/9f8cb45a-0000-0000-0000-000000000000/control_plane"
+                    .into(),
+                ..ResolvedChatContext::default()
+            },
+            &grants,
+            SessionKind::Subsidiary,
+            "8e5c6d49",
+        );
+        assert_eq!(bound.authority_scope, ChatAuthorityScope::Container);
+        assert_eq!(bound.principal_id, "8e5c6d49");
+        assert_eq!(
+            bound.personal_memory_namespace.as_deref(),
+            Some("session/9f8cb45a-0000-0000-0000-000000000000/personal")
+        );
+        assert_eq!(
+            bound.recording_plugin.as_deref(),
+            Some(CONTROL_PLANE_RECORDING_PLUGIN)
+        );
+        assert!(!bound.effective_capabilities.contains("incus.admin"));
+        assert!(bound.effective_capabilities.contains("workflows.execute"));
+        assert!(!bound_still_valid(
+            &ResolvedChatContext {
+                mode: ChatMode::ControlPlane,
+                authority_scope: ChatAuthorityScope::Identity,
+                ..bound.clone()
+            },
+            &grants,
+            SessionKind::Subsidiary
+        ));
+        let inflated = ResolvedChatContext {
+            effective_capabilities: ["incus.admin".into(), "workflows.execute".into()]
+                .into_iter()
+                .collect(),
+            ..bound.clone()
+        };
+        let tight = tighten_bound_capabilities(inflated, &grants);
+        assert!(!tight.effective_capabilities.contains("incus.admin"));
+        assert!(tight.effective_capabilities.contains("workflows.execute"));
+    }
+
+    #[test]
+    fn host_control_plane_is_not_combined_with_personal() {
+        let grants = grants(&[CONTROL_PLANE_GRANT, "chat.context"]);
+        let bound = bind_at_pick(
+            ResolvedChatContext {
+                mode: ChatMode::ControlPlane,
+                session_id: "s".into(),
+                memory_namespace: "session/s/control_plane".into(),
+                effective_capabilities: ["chat.context".into()].into_iter().collect(),
+                ..ResolvedChatContext::default()
+            },
+            &grants,
+            SessionKind::Identity,
+            "principal",
+        );
+        assert_eq!(bound.authority_scope, ChatAuthorityScope::Identity);
+        assert!(bound.personal_memory_namespace.is_none());
+        assert_eq!(
+            bound.recording_plugin.as_deref(),
+            Some(CONTROL_PLANE_RECORDING_PLUGIN)
+        );
     }
 }

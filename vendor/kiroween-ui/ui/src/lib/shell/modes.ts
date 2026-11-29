@@ -1,4 +1,4 @@
-/** Chat modes the backend defines. A subsidiary exposes its own administration and UI rendering. */
+/** Chat modes the backend defines (ChatMode in op-plugins project.rs / schemars). Offered modes come from the exchange-point schema at pick time; this list is the full-system vocabulary and labels. A subsidiary exposes Administrative (container-scoped control_plane, combined with personal) and UI rendering. */
 export const ALL_MODES = ['personal', 'project', 'control_plane', 'accountability', 'notebook_lm', 'ui_render'] as const;
 export type ChatMode = (typeof ALL_MODES)[number];
 

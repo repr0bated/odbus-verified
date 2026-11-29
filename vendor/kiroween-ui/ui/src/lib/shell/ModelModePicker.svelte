@@ -1,6 +1,6 @@
 <script lang="ts">
   import { modeLabel, modesFor, type ChatMode } from './modes';
-  import type { Session } from '../app/session';
+  import type { ExchangeMode, Session } from '../app/session';
   import type { Receipt } from '../door/types';
   // The registry supplies credential classes and exact selectable runtime profiles.
   // The exchange point takes one selection and returns its committed receipt.
@@ -19,8 +19,9 @@
   type NativeProfile = { reference: string; model: string; oauth: boolean; selectable: boolean };
   type Choice = { id: string; name: string; profile?: NativeProfile; unavailable?: string };
   type Project = { project_id: string; title: string; status: string };
-  const modes = $derived(modesFor(subsidiary));
+  const fallbackModes = $derived(modesFor(subsidiary));
   let allowedModes = $state<ChatMode[]>([]);
+  let registry = $state<ExchangeMode[]>([]);
   let projects = $state<Project[]>([]);
   let projectId = $state('');
   let current = $state('');
@@ -44,7 +45,7 @@
     const s = session;
     if (!s) return;
     void load(s);
-    void loadModes(s, modes);
+    void loadModes(s);
   });
   async function load(s: Session) {
     try {
@@ -79,49 +80,54 @@
       note = `Could not read the options: ${(e as Error).message}`;
     }
   }
-  async function loadModes(s: Session, candidates: ChatMode[]) {
+  function isMode(value: string): value is ChatMode {
+    return (fallbackModes as string[]).includes(value) || ['personal', 'project', 'control_plane', 'accountability', 'notebook_lm', 'ui_render'].includes(value);
+  }
+  function labelFor(mode: ChatMode): string {
+    return registry.find((entry) => entry.id === mode)?.label ?? modeLabel(mode, subsidiary);
+  }
+  async function loadModes(s: Session) {
     modesLoading = true;
     modeNote = '';
     allowedModes = [];
-    const offer = (mode: ChatMode) => {
-      if (session === s && candidates.includes(mode) && !allowedModes.includes(mode)) {
-        allowedModes = candidates.filter((candidate) => candidate === mode || allowedModes.includes(candidate));
-      }
-    };
-
-    const currentMode = s.getContext().then((receipt) => {
+    registry = [];
+    try {
+      const schema = await s.readExchange();
       if (session !== s) return;
-      if (failed(receipt)) throw new Error('context unavailable');
-      const selected = unwrap(receipt);
+      const listed = (schema.modes?.allowed ?? []).filter((mode): mode is ChatMode => isMode(mode));
+      // The exchange-point schema is the source of truth. Do not invent host
+      // modes or probe resolve_context before the user picks.
+      allowedModes = listed;
+      registry = schema.modes?.registry ?? [];
+      const selected = schema.modes?.current ?? {};
       current = String(selected.mode ?? '');
       projectId = String(selected.project_id ?? '');
-      offer(current as ChatMode);
-    }).catch(() => {
-      if (session === s) modeNote = 'Could not read the current chat mode.';
-    });
-    const projectOptions = s.listProjects().then((receipt) => {
-      if (session !== s || failed(receipt)) return;
-      projects = ((unwrap(receipt).projects as Project[] | undefined) ?? []).filter((project) => project.status === 'ready');
-      if (projects.length) offer('project');
-    });
-    const modeOptions = candidates.filter((mode) => mode !== 'project').map(async (mode) => {
-      const receipt = await s.resolveContext(mode);
-      if (!failed(receipt) && unwrap(receipt).mode === mode) offer(mode);
-    });
-    await Promise.allSettled([currentMode, projectOptions, ...modeOptions]);
-    if (session === s) {
-      modesLoading = false;
-      if (allowedModes.length === 0 && !modeNote) modeNote = 'No chat modes are available.';
+      if (allowedModes.includes('project')) {
+        const receipt = await s.listProjects();
+        if (session === s && !failed(receipt)) {
+          projects = ((unwrap(receipt).projects as Project[] | undefined) ?? []).filter((project) => project.status === 'ready');
+        }
+      }
+      if (allowedModes.length === 0) modeNote = 'No chat modes are available.';
+    } catch (e) {
+      if (session === s) modeNote = `Could not read the current chat mode: ${(e as Error).message}`;
+    } finally {
+      if (session === s) modesLoading = false;
     }
   }
 
   async function pickMode(m: ChatMode) {
     if (!session || !allowedModes.includes(m) || (m === 'project' && !projectId)) return;
     try {
+      // Resolution happens here, at selection, not before and not later.
       const r = await session.selectContext(m, m === 'project' ? projectId : undefined);
       const bad = failed(r);
       modeNote = bad ? `Mode not changed: ${bad}` : '';
-      if (!bad) current = String(unwrap(r).mode ?? current);
+      if (!bad) {
+        const selected = (r as Receipt & { modes?: { current?: { mode?: string } } }).modes?.current
+          ?? unwrap(r);
+        current = String(selected.mode ?? m);
+      }
     } catch (e) {
       modeNote = `Mode not changed: ${(e as Error).message}`;
     }
@@ -144,7 +150,7 @@
     {#each allowedModes as m (m)}
       <label class="mode" class:on={m === current}>
         <input type="radio" name="mode" value={m} checked={m === current} disabled={!session || (m === 'project' && !projectId)} onclick={(event) => { event.preventDefault(); void pickMode(m); }} />
-        {modeLabel(m, subsidiary)}
+        {labelFor(m)}
       </label>
     {/each}
     {#if projects.length}

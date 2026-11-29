@@ -18,11 +18,15 @@ pub enum ChatMode {
     #[default]
     Personal,
     Project,
+    /// Host identities: system control plane. A subsidiary: administrator of
+    /// this container only (personal memory plus container-scoped admin),
+    /// never host-wide root. Conversation recording uses `ctl_plane_chatbot`.
     ControlPlane,
     Accountability,
     /// The selected NotebookLM notebook is the partition.
     NotebookLm,
     /// Rendering surface only: no memory is read or written in this mode.
+    /// This is the UI generator / "render a view" surface.
     UiRender,
 }
 
@@ -330,6 +334,10 @@ pub struct ChatContextSelection {
     pub project_id: Option<String>,
     #[serde(default)]
     pub personal_namespace: Option<String>,
+    /// Snapshot bound when the mode was selected (pick time). Later turns
+    /// reuse this rather than re-deriving host-wide authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound: Option<ResolvedChatContext>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -346,16 +354,38 @@ pub struct SelectContextInput {
 #[serde(deny_unknown_fields)]
 pub struct GetContextInput {}
 
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+/// Whose authority a resolved mode is bound to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatAuthorityScope {
+    /// The ordinary identity / host principal.
+    #[default]
+    Identity,
+    /// Root for this container only; never host-wide admin.
+    Container,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ResolvedChatContext {
     pub mode: ChatMode,
+    #[serde(default)]
+    pub principal_id: String,
     pub session_id: String,
     pub project_id: Option<String>,
     pub memory_namespace: String,
+    /// When ControlPlane is combined with personal memory (subsidiary
+    /// container admin), this is the personal partition that may also be used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal_memory_namespace: Option<String>,
     pub read_only: bool,
     pub effective_capabilities: BTreeSet<String>,
     pub allowed_agents: BTreeSet<String>,
     pub selected_agent: Option<String>,
+    #[serde(default)]
+    pub authority_scope: ChatAuthorityScope,
+    /// `ctl_plane_chatbot` when this mode records reasoning episodes there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording_plugin: Option<String>,
 }
 
 pub struct ProjectPlugin;

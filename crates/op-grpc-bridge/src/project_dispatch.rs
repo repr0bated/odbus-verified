@@ -243,13 +243,15 @@ async fn dispatch_owned(
     }
     if method == "select_context" {
         let input: SelectContextInput = serde_json::from_value(args.clone())?;
-        let selection = ChatContextSelection {
+        let mut selection = ChatContextSelection {
             mode: input.mode,
             project_id: input.project_id,
             personal_namespace: input.personal_namespace,
+            bound: None,
         };
-        // Validate exactly as a turn would resolve it before persisting.
+        // Validate and bind exactly as a turn would, at pick time.
         let resolved = resolve_selection(engine, &session, &grants, &selection).await?;
+        selection.bound = Some(resolved.clone());
         let document = serde_json::to_string(&selection)?;
         catalog(
             engine,
@@ -477,6 +479,10 @@ async fn resolve_context(
     if input.mode != ChatMode::Personal && input.personal_namespace.is_some() {
         bail!("personal_namespace is only valid in personal mode");
     }
+    let kind = session_kind_for(engine, session).await?;
+    if !crate::chat_mode_policy::admissible(input.mode, grants, kind) {
+        bail!("{:?} mode is not admitted for this identity", input.mode);
+    }
     let mut context = ResolvedChatContext {
         mode: input.mode,
         session_id: session.into(),
@@ -486,6 +492,7 @@ async fn resolve_context(
         effective_capabilities: BTreeSet::new(),
         allowed_agents: BTreeSet::new(),
         selected_agent: None,
+        ..ResolvedChatContext::default()
     };
     match input.mode {
         ChatMode::Project => {
@@ -581,7 +588,32 @@ async fn resolve_context(
                 .collect();
         }
     }
-    Ok(context)
+    Ok(crate::chat_mode_policy::bind_at_pick(
+        context,
+        grants,
+        kind,
+        &principal_for(engine, session).await,
+    ))
+}
+
+async fn session_kind_for(
+    engine: &MutationEngine,
+    session: &str,
+) -> Result<crate::chat_mode_policy::SessionKind> {
+    let store = engine.identity_sled_store()?.cozo().clone();
+    let session = session.to_owned();
+    let (kind, _) = tokio::task::spawn_blocking(move || {
+        crate::chat_mode_policy::session_identity(&store, &session)
+    })
+    .await??;
+    Ok(kind)
+}
+
+async fn principal_for(_engine: &MutationEngine, session: &str) -> String {
+    // SessionContext on the mutation engine has no principal_id; the live
+    // runtime resolver binds the verified caller principal at pick time.
+    let _ = session;
+    String::new()
 }
 
 async fn selected_notebook(engine: &MutationEngine, session: &str) -> Result<Option<String>> {
@@ -648,7 +680,19 @@ pub(crate) async fn current_chat_context(
     session: &str,
     grants: &BTreeSet<String>,
 ) -> Result<ResolvedChatContext> {
-    let selection = stored_selection(engine, session).await?;
+    let kind = session_kind_for(engine, session).await?;
+    let selection = crate::chat_mode_policy::admitted_or_fallback(
+        stored_selection(engine, session).await?,
+        grants,
+        kind,
+    );
+    if let Some(bound) = selection.bound.clone() {
+        if crate::chat_mode_policy::bound_still_valid(&bound, grants, kind) {
+            return Ok(crate::chat_mode_policy::tighten_bound_capabilities(
+                bound, grants,
+            ));
+        }
+    }
     resolve_selection(engine, session, grants, &selection).await
 }
 

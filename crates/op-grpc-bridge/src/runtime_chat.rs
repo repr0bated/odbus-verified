@@ -974,7 +974,22 @@ pub(super) async fn chat_agent_alias(
 ) -> Result<String> {
     use op_plugins::state_plugins::project::ChatMode;
     match mode {
-        ChatMode::ControlPlane => Ok("control_plane".into()),
+        ChatMode::ControlPlane => {
+            // A subsidiary's Administrative mode is root for this container
+            // only: use its native agent, never the host control_plane route.
+            if let Some(alias) = subsidiary_agent_alias(ctx).await? {
+                let schema = sealed_schema(ctx, "chat_router")?;
+                let client = native_client(ctx, "dashboard").await?;
+                let config = client.read_masked_config(&config_secrets(&schema)?).await?;
+                if config.get("agents").and_then(|agents| agents.get(&alias)).is_some() {
+                    return Ok(alias);
+                }
+                anyhow::bail!(
+                    "subsidiary control-plane mode has no native agent; refusing host control_plane"
+                );
+            }
+            Ok("control_plane".into())
+        }
         ChatMode::Accountability => Ok("accountability".into()),
         _ => {
             if let Some(alias) = subsidiary_agent_alias(ctx).await? {

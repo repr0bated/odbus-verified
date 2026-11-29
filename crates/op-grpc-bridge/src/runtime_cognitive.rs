@@ -1021,6 +1021,7 @@ fn bind_memory(
         !writes || args.get("key").and_then(Value::as_str) != Some("_identity"),
         "memory identity metadata is not caller writable"
     );
+    let personal_root = context.personal_memory_namespace.as_deref();
     let namespace = match (context.mode, args.get("namespace").and_then(Value::as_str)) {
         (ChatMode::Personal, Some(name)) if !name.contains('/') => {
             validate_personal_namespace(name)?;
@@ -1028,6 +1029,23 @@ fn bind_memory(
                 "{}personal/{name}",
                 namespace_prefix_for_session(&context.session_id)
             )
+        }
+        // Container-scoped ControlPlane also admits the bound personal root
+        // or a bare personal sub-name under this session.
+        (ChatMode::ControlPlane, Some(name)) if personal_root.is_some() && !name.contains('/') => {
+            validate_personal_namespace(name)?;
+            format!(
+                "{}personal/{name}",
+                namespace_prefix_for_session(&context.session_id)
+            )
+        }
+        (_, Some(name)) if personal_root == Some(name) => name.to_owned(),
+        (_, Some(name))
+            if personal_root.is_some_and(|root| {
+                name.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'))
+            }) =>
+        {
+            name.to_owned()
         }
         _ => context.memory_namespace.clone(),
     };
@@ -1435,5 +1453,27 @@ mod personal_memory_tests {
     fn personal_memory_is_never_paired_with_qdrant() {
         let source = include_str!("runtime_cognitive.rs");
         assert!(source.contains("tool: MemoryTool::new(store.clone(), None),"));
+    }
+
+    #[test]
+    fn container_control_plane_may_use_bound_personal_memory() {
+        use super::bind_memory;
+        use op_plugins::state_plugins::project::{ChatMode, ResolvedChatContext};
+        let context = ResolvedChatContext {
+            mode: ChatMode::ControlPlane,
+            session_id: "sess".into(),
+            memory_namespace: "session/sess/control_plane".into(),
+            personal_memory_namespace: Some("session/sess/personal".into()),
+            ..ResolvedChatContext::default()
+        };
+        let mut args = serde_json::json!({"key": "k", "value": "v", "namespace": "notes"});
+        bind_memory("memory_store", &context, &mut args).unwrap();
+        assert_eq!(args["namespace"], "session/sess/personal/notes");
+        let mut root = serde_json::json!({"key": "k", "value": "v", "namespace": "session/sess/personal"});
+        bind_memory("memory_store", &context, &mut root).unwrap();
+        assert_eq!(root["namespace"], "session/sess/personal");
+        let mut plane = serde_json::json!({"key": "k", "value": "v"});
+        bind_memory("memory_store", &context, &mut plane).unwrap();
+        assert_eq!(plane["namespace"], "session/sess/control_plane");
     }
 }

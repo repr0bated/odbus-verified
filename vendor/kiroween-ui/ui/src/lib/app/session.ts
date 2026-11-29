@@ -19,6 +19,25 @@ type Selection =
   | { mode: string; project_id?: string }
   | { provider_id: string; model_id: string };
 
+export type ExchangeMode = {
+  id: string;
+  label: string;
+  authority_scope?: string;
+  recording_plugin?: string | null;
+  combines_personal?: boolean;
+};
+
+export type ExchangeSchema = {
+  success?: boolean;
+  error?: string;
+  modes?: {
+    allowed?: string[];
+    default?: string;
+    current?: { mode?: string; project_id?: string; authority_scope?: string; recording_plugin?: string };
+    registry?: ExchangeMode[];
+  };
+};
+
 // The mounted door has four bounded execution workers. Keep one free for an
 // interactive action while hydration, provider discovery and mode discovery
 // share the remaining slots instead of turning excess calls into terminal
@@ -37,6 +56,18 @@ async function submitSelection(selection: Selection): Promise<Receipt> {
     throw new Error(typeof receipt.error === 'string' ? receipt.error : 'Exchange Point returned no receipt');
   }
   return receipt;
+}
+
+async function fetchExchangeSchema(): Promise<ExchangeSchema> {
+  const response = await fetch('/exchange/v1', {
+    method: 'GET',
+    credentials: 'omit'
+  });
+  const body = await response.json() as ExchangeSchema;
+  if (!response.ok || body.error) {
+    throw new Error(typeof body.error === 'string' ? body.error : 'Exchange Point schema unavailable');
+  }
+  return body;
 }
 
 function inner(r: Receipt): Record<string, unknown> {
@@ -63,7 +94,8 @@ export class Session {
   constructor(
     private door: Door,
     private subscribeFeed: Subscribe,
-    private exchange: (selection: Selection) => Promise<Receipt> = submitSelection
+    private exchange: (selection: Selection) => Promise<Receipt> = submitSelection,
+    private readSchema: () => Promise<ExchangeSchema> = fetchExchangeSchema
   ) {}
 
   get feeds(): FeedState {
@@ -187,6 +219,10 @@ export class Session {
   }
   getContext() {
     return this.call('project', 'get_context', {});
+  }
+  /** Modes offered for this session, from the exchange-point schema. */
+  readExchange() {
+    return this.readSchema();
   }
   resolveContext(mode: string) {
     return this.call('project', 'resolve_context', { mode });

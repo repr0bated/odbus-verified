@@ -124,14 +124,34 @@ async fn schema(runtime: &Runtime, caller: &VerifiedCaller) -> Result<Value, Rep
         .await
         .map(|completed| completed.result)
         .unwrap_or(Value::Null);
+    let allowed = crate::chat_mode_policy::allowed_modes(&grants, kind);
+    let registry: Vec<Value> = allowed
+        .iter()
+        .copied()
+        .map(|mode| {
+            json!({
+                "id": mode,
+                "label": crate::chat_mode_policy::mode_label(mode, kind),
+                "authority_scope": if crate::chat_mode_policy::is_container_control_plane(mode, kind) {
+                    "container"
+                } else {
+                    "identity"
+                },
+                "recording_plugin": crate::chat_mode_policy::recording_plugin(mode),
+                "combines_personal": crate::chat_mode_policy::is_container_control_plane(mode, kind),
+            })
+        })
+        .collect();
     Ok(json!({
         "exchange_point": "v1",
+        "success": true,
         "catalog": manifest(runtime),
         "session": {"principal_id": caller.principal_id, "session_id": caller.session_id},
         "modes": {
-            "allowed": crate::chat_mode_policy::allowed_modes(&grants, kind),
+            "allowed": allowed,
             "default": crate::chat_mode_policy::default_mode(&grants, kind),
             "current": current,
+            "registry": registry,
         },
         "plugins": plugins,
     }))
