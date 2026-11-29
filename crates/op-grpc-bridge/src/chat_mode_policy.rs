@@ -4,8 +4,9 @@
 //! (owner, 2026-11-22; `.kiro/specs/identity-chat-interface` Requirement 34,
 //! task 27.1/27.2).
 //!
-//! * A subsidiary identity has no Personal mode. Its default is ControlPlane
-//!   when it holds `chat.control_plane`, otherwise Accountability.
+//! * A subsidiary identity exposes only its own ControlPlane and UiRender.
+//!   Its default is ControlPlane when it holds `chat.control_plane`, otherwise
+//!   UiRender; it never falls back to an unconfigured Accountability surface.
 //! * The configured control-plane chatbot defaults to ControlPlane.
 //! * Every other identity keeps the documented default, Personal.
 //! * Personal content never reaches the sled ledger (and so never the
@@ -86,8 +87,18 @@ pub(crate) fn session_identity(
 /// Mode-level admission. Per-mode grant/ACL checks stay in the resolvers;
 /// this only removes what a kind of session may never select.
 pub(crate) fn admissible(mode: ChatMode, grants: &BTreeSet<String>, kind: SessionKind) -> bool {
+    if kind == SessionKind::Subsidiary {
+        return match mode {
+            ChatMode::ControlPlane => grants.contains(CONTROL_PLANE_GRANT),
+            ChatMode::UiRender => true,
+            ChatMode::Personal
+            | ChatMode::Project
+            | ChatMode::Accountability
+            | ChatMode::NotebookLm => false,
+        };
+    }
     match mode {
-        ChatMode::Personal => kind != SessionKind::Subsidiary,
+        ChatMode::Personal => true,
         ChatMode::ControlPlane => grants.contains(CONTROL_PLANE_GRANT),
         ChatMode::Project
         | ChatMode::Accountability
@@ -113,7 +124,7 @@ pub(crate) fn default_mode(grants: &BTreeSet<String>, kind: SessionKind) -> Chat
         {
             ChatMode::ControlPlane
         }
-        SessionKind::Subsidiary => ChatMode::Accountability,
+        SessionKind::Subsidiary => ChatMode::UiRender,
         // The chatbot without the grant has no control plane; fall back to the
         // documented default rather than inventing a mode.
         SessionKind::ControlPlaneChatbot => ChatMode::Personal,
@@ -178,21 +189,19 @@ mod tests {
     }
 
     #[test]
-    fn subsidiary_never_gets_personal() {
+    fn subsidiary_has_only_its_administrative_and_render_modes() {
         let cp = grants(&[CONTROL_PLANE_GRANT]);
-        assert!(!admissible(
-            ChatMode::Personal,
-            &cp,
-            SessionKind::Subsidiary
-        ));
-        assert!(!allowed_modes(&cp, SessionKind::Subsidiary).contains(&ChatMode::Personal));
+        assert_eq!(
+            allowed_modes(&cp, SessionKind::Subsidiary),
+            vec![ChatMode::ControlPlane, ChatMode::UiRender]
+        );
         assert_eq!(
             default_mode(&cp, SessionKind::Subsidiary),
             ChatMode::ControlPlane
         );
         assert_eq!(
             default_mode(&grants(&[]), SessionKind::Subsidiary),
-            ChatMode::Accountability
+            ChatMode::UiRender
         );
         assert!(!effective_mode_is_personal(None, SessionKind::Subsidiary));
     }
