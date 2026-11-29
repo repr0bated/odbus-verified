@@ -264,15 +264,17 @@ fn require(condition: bool, message: &str) -> Result<()> {
     Ok(())
 }
 
-/// RuntimeDocuments marks pre-submission rejection explicitly. Anything else
-/// after entering a mutator is conservatively unknown and is never retried.
+/// RuntimeDocuments marks pre-submission rejection explicitly. A declared
+/// read has no effect boundary, so any read failure is also a proven
+/// effect-free refusal. Anything uncertain or raised after entering a mutator
+/// remains conservatively unknown and is never retried.
 pub(crate) fn domain_error(error: anyhow::Error, mutation: bool) -> RuntimeError {
-    if error.downcast_ref::<RuntimeDocumentRejected>().is_some() {
-        RuntimeError::backend(error)
-    } else if mutation || error.downcast_ref::<RuntimeDocumentUncertain>().is_some() {
+    if error.downcast_ref::<RuntimeDocumentUncertain>().is_some() {
         RuntimeError::unknown(error)
+    } else if !mutation || error.downcast_ref::<RuntimeDocumentRejected>().is_some() {
+        RuntimeError::before_effect(error)
     } else {
-        RuntimeError::backend(error)
+        RuntimeError::unknown(error)
     }
 }
 

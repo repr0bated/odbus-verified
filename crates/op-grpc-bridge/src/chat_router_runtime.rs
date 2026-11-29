@@ -362,9 +362,14 @@ impl ChatRouterRuntimeClient {
         let client = self
             .clone()
             .with_sealed_identity(before_prompt.sealed_identity());
-        let prompt = conversation_prompt(&input)?;
-        let observed = client.current_provider().await?;
+        let prompt = conversation_prompt(&input).inspect_err(|_| {
+            tracing::warn!(stage = "prompt", "native generation preflight failed");
+        })?;
+        let observed = client.current_provider().await.inspect_err(|_| {
+            tracing::warn!(stage = "selection", "native generation preflight failed");
+        })?;
         if !matches_provider_selector(&input.provider, &observed) {
+            tracing::warn!(stage = "provider_match", "native generation preflight failed");
             return Err(anyhow!(
                 "requested provider '{}' differs from native selection '{}'",
                 input.provider,
@@ -374,6 +379,7 @@ impl ChatRouterRuntimeClient {
         if !input.model.trim().is_empty()
             && !input.model.eq_ignore_ascii_case(&observed.selected_model)
         {
+            tracing::warn!(stage = "model_match", "native generation preflight failed");
             return Err(anyhow!(
                 "requested model '{}' differs from native selection '{}'",
                 input.model,
@@ -389,13 +395,17 @@ impl ChatRouterRuntimeClient {
             agent_alias: self.agent_alias.clone(),
             prompt,
         };
-        let mut task = client.spawn_stateless_generation_with_expectations(
-            task_input,
-            uuid::Uuid::new_v4().to_string(),
-            before_prompt,
-            expected_provider,
-            expected_model,
-        )?;
+        let mut task = client
+            .spawn_stateless_generation_with_expectations(
+                task_input,
+                uuid::Uuid::new_v4().to_string(),
+                before_prompt,
+                expected_provider,
+                expected_model,
+            )
+            .inspect_err(|_| {
+                tracing::warn!(stage = "spawn", "native generation preflight failed");
+            })?;
         while task.recv_event().await.is_some() {}
         let terminal = task.wait().await.map_err(|error| {
             tracing::warn!(reason = %error, "native stateless generation did not complete");

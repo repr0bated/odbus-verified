@@ -816,7 +816,9 @@ impl ConversationBackend {
     async fn generate(&self, ctx: &BackendContext<'_>, input: GeneratePendingTurnInput)
         -> Result<BackendOutcome>
     {
-        let continuation = self.pending(ctx, &input.turn_id).await?;
+        let continuation = self.pending(ctx, &input.turn_id).await.inspect_err(|_| {
+            tracing::warn!(operation_id = %ctx.operation_id, stage = "pending", "pending native generation preflight failed");
+        })?;
         let first_generation = {
             let mut pending = self.continuations.lock()
                 .map_err(|_| anyhow::anyhow!("pending continuation lock poisoned"))?;
@@ -830,20 +832,36 @@ impl ConversationBackend {
         let (owner, _) = self.owners.lock()
             .map_err(|_| anyhow::anyhow!("pending owner lock poisoned"))?
             .get(&input.turn_id).cloned().context("pending owner authority absent")?;
-        ctx.runtime.authorize_nested(&owner, "chat_router", "Chat").await?;
-        let admission = PendingGenerationAdmission::for_turn(ctx, owner).await?;
+        ctx.runtime.authorize_nested(&owner, "chat_router", "Chat").await.inspect_err(|_| {
+            tracing::warn!(operation_id = %ctx.operation_id, stage = "owner_authorization", "pending native generation preflight failed");
+        })?;
+        let admission = PendingGenerationAdmission::for_turn(ctx, owner).await.inspect_err(|_| {
+            tracing::warn!(operation_id = %ctx.operation_id, stage = "responder_identity", "pending native generation preflight failed");
+        })?;
         let _selection = crate::chat_router_runtime::ChatRouterRuntimeClient::selection_guard().await;
         let alias = &continuation.request.native_agent_alias;
-        let client = super::native_client(ctx, alias).await?;
-        let schema = super::sealed_schema(ctx, "chat_router")?;
+        let client = super::native_client(ctx, alias).await.inspect_err(|_| {
+            tracing::warn!(operation_id = %ctx.operation_id, stage = "native_client", "pending native generation preflight failed");
+        })?;
+        let schema = super::sealed_schema(ctx, "chat_router").inspect_err(|_| {
+            tracing::warn!(operation_id = %ctx.operation_id, stage = "sealed_schema", "pending native generation preflight failed");
+        })?;
+        let owner_payload = super::original_payload(&admission.owner).inspect_err(|_| {
+            tracing::warn!(operation_id = %ctx.operation_id, stage = "owner_identity", "pending native generation preflight failed");
+        })?;
+        let secrets = super::config_secrets(&schema).inspect_err(|_| {
+            tracing::warn!(operation_id = %ctx.operation_id, stage = "config_policy", "pending native generation preflight failed");
+        })?;
         let selection = crate::chat_router_runtime::ChatRouterRuntimeClient::for_agent_alias(alias)
-            .with_sealed_identity(Some(super::original_payload(&admission.owner)?))
+            .with_sealed_identity(Some(owner_payload))
             .with_trace_id(&admission.owner.trace_id);
-        let observation = selection.observe_config_and_state(&super::config_secrets(&schema)?)
+        let observation = selection.observe_config_and_state(&secrets)
             .await.inspect_err(|_| {
                 tracing::warn!(operation_id = %ctx.operation_id, "could not verify the requesting container's native route");
             })?;
-        let unchanged_route = crate::core::BridgeCore::method_value_digest(&observation.native_config)?
+        let unchanged_route = crate::core::BridgeCore::method_value_digest(&observation.native_config).inspect_err(|_| {
+            tracing::warn!(operation_id = %ctx.operation_id, stage = "route_digest", "pending native generation preflight failed");
+        })?
             == continuation.request.native_config_digest;
         if !unchanged_route {
             tracing::warn!(operation_id = %ctx.operation_id, "requesting container's native route changed before generation");
@@ -859,6 +877,7 @@ impl ConversationBackend {
             Ok(output) => output,
             Err(error) => {
                 use crate::chat_router_generation::NativeGenerationError;
+                tracing::warn!(operation_id = %ctx.operation_id, stage = "gateway", "pending native generation failed");
                 if first_generation && matches!(
                     error.downcast_ref::<NativeGenerationError>(),
                     Some(NativeGenerationError::IdentityAcknowledgmentMissing)
