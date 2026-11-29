@@ -269,19 +269,47 @@ act_stage_ui() {
 
 act_flip_ui() {
     # Flip only; ledger projection is recorded after act_write_ledger (same as opblob).
-    local rid=$1 path=$ACT_PREFIX$ACT_UI_LIVE new prev
+    # First conversion: live hosts often have a real directory at dashboard-release.
+    # ln -sfn + mv -T cannot replace a directory (EISDIR), so move it aside (or
+    # renameat2-exchange when available) before placing the golden symlink.
+    # Rollback restores from the transaction tree snapshot / prior symlink.
+    local rid=$1 path=$ACT_PREFIX$ACT_UI_LIVE new prev exchanged=0
     new=$(act_ui_release_dir "$rid")
     [[ -f $new/index.html ]] || die "staged UI missing index.html: $new"
     install -d -m 0755 -- "$(dirname -- "$path")"
-    if [[ -L $path ]]; then prev=$(readlink -- "$path")
+    if [[ -L $path ]]; then
+        prev=$(readlink -- "$path")
+        act_flip "$path" "$new"
     elif [[ -d $path ]]; then
-        # Preserve a non-symlink live tree once under the pre-golden stamp.
         prev=$ACT_RELEASES/pre-golden-ui-$(date +%Y%m%d-%H%M%S)
-        mkdir -p -- "$prev"
-        cp -a -- "$path/." "$prev/"
-    else prev=; fi
+        install -d -m 0755 -- "$(dirname -- "$prev")"
+        ln -sfn -- "$new" "$path.golden-new"
+        if command -v python3 >/dev/null 2>&1 &&
+            python3 - "$path.golden-new" "$path" <<'PY'
+import os, sys
+# renameat2(RENAME_EXCHANGE): swap the new symlink with the existing directory.
+AT_FDCWD = -100
+RENAME_EXCHANGE = 1 << 1
+try:
+    os.renameat2(AT_FDCWD, sys.argv[1], AT_FDCWD, sys.argv[2], flags=RENAME_EXCHANGE)
+except (AttributeError, OSError, NotImplementedError):
+    sys.exit(1)
+PY
+        then
+            # path is now the symlink; path.golden-new holds the old directory.
+            mv -T -- "$path.golden-new" "$prev" || die "cannot relocate exchanged prior UI directory to $prev"
+            exchanged=1
+        else
+            rm -f -- "$path.golden-new"
+            mv -T -- "$path" "$prev" || die "cannot move aside prior UI directory: $path"
+            act_flip "$path" "$new"
+        fi
+        log "first UI conversion: prior directory at $prev (exchange=$exchanged)"
+    else
+        prev=
+        act_flip "$path" "$new"
+    fi
     ACT_UI_PREV=${prev:-}
-    act_flip "$path" "$new"
     [[ $(readlink -f -- "$path") == "$(readlink -f -- "$new")" ]] || die "UI live path does not resolve to $new"
     log "flipped UI: $path -> $new (previous ${prev:-absent})"
 }

@@ -255,8 +255,13 @@ act_project_opblob() {
 
 act_flip() {
     # act_flip <path> <target>: atomic replace of <path> with a symlink.
+    # Does not replace a real directory — callers that may hit a directory
+    # (dashboard-release first conversion) must move it aside first; see act_flip_ui.
     local path=$1 target=$2
     install -d -m 0755 -- "$(dirname -- "$path")"
+    if [ -d "$path" ] && [ ! -L "$path" ]; then
+        die "act_flip cannot replace directory $path; move it aside first (act_flip_ui)"
+    fi
     ln -sfn -- "$target" "$path.golden-new"
     mv -T -- "$path.golden-new" "$path"
 }

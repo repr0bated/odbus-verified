@@ -45,7 +45,11 @@ setup() {
                   commit:"605376bff42e87fd858fdd536e63af7728d5d10b",worktree:"pinned-commit"},
           artifact:{tree_sha256:$tree,host_base:"/usr/local/share/op-dbus/dashboard",
                     guest_base:"/usr/local/share/op-browser-ui"}}' >"$man/3tched-ui.json"
-    printf '<html>old-ui</html>\n' >"$h/prefix/usr/local/share/op-dbus/dashboard-release"
+    # Production first conversion: dashboard-release is a real directory, not a
+    # symlink. ln -sfn + mv -T cannot replace it; act_flip_ui must move it aside.
+    mkdir -p "$h/prefix/usr/local/share/op-dbus/dashboard-release/assets"
+    printf '<html>old-ui</html>\n' >"$h/prefix/usr/local/share/op-dbus/dashboard-release/index.html"
+    printf 'old-asset\n' >"$h/prefix/usr/local/share/op-dbus/dashboard-release/assets/app.js"
     mkdir -p "$h/catalog" "$h/grants"
     printf '{"plugins":{}}\n' > "$h/catalog/.manifest.json"
     # A dummy blob so act_catalog_dir accepts this directory if the override is unset.
@@ -200,6 +204,9 @@ check "UI live path is a symlink" test -L "$ui_live"
 check "UI points at versioned release tree" test "$(readlink "$ui_live")" = "$h/releases/879e7d7f556d-261/ui"
 check "UI content is new" test "$(cat "$ui_live/index.html")" = "<html>golden-ui</html>"
 check "ledger records UI projection" test "$(jq -r .active.projections.ui.target "$h/golden-activation.json")" = "$h/releases/879e7d7f556d-261/ui"
+ui_prev=$(jq -r .active.projections.ui.previous "$h/golden-activation.json")
+check "first conversion recorded a moved-aside previous directory" test -n "$ui_prev" -a "$ui_prev" != "null" -a -d "$ui_prev"
+check "moved-aside previous kept old UI content" test "$(cat "$ui_prev/index.html")" = "<html>old-ui</html>"
 check "3tched-fs untouched" test "$(cat "$h/prefix/usr/local/libexec/op-dbus/bin/3tched-fs")" = "old fuse"
 check "3tched-fs not restarted" test ! -e "$h/sv/3tched-fs/.restarts"
 check "op-web not started" test ! -e "$h/sv/op-web/.restarts"
