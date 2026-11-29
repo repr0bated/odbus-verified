@@ -112,7 +112,10 @@ pub async fn bind_production(
             request,
         )
     });
-    let app = axum::Router::new()
+    // Door-owned surface: MQTT doorbell, identity-bound exchange point and
+    // every gRPC service. Browser requests never reach it when this process
+    // also runs the container UI door (see `route_from_door`).
+    let door = axum::Router::new()
         .route(
             "/mqtt",
             axum::routing::get(crate::mqtt_doorbell_relay::upgrade),
@@ -128,9 +131,17 @@ pub async fn bind_production(
                 },
             ),
         )
+        .fallback_service(app);
+    // `/compliance*` stays on the door's compliance handler (static + Cozo
+    // API). Everything else goes to the container's UI door Axum app (the one
+    // `127.0.0.1:8443` serves), except door-owned requests; with no UI door in
+    // this process the door keeps serving as before.
+    let app = axum::Router::new()
         .nest_service("/compliance/api", compliance_api)
         .nest_service("/compliance", compliance_static)
-        .fallback_service(app);
+        .fallback(move |request: axum::extract::Request| {
+            crate::container_ui_door::route_from_door(door.clone(), request)
+        });
     let app = crate::container_ui::mount(app)?;
     let listener = TcpListener::bind(addr).await?;
     let addr = listener.local_addr()?;
