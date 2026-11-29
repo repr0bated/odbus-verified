@@ -164,9 +164,42 @@ Do not edit `/run/runit/service` directly. Do not invoke `runsv`/`runsvdir` by h
 
 ## Network
 
-Network topology, Xray policy, decoy/WARP transport and network-critical
-service rules are in `docs/src/operations/network.md`. Read it before any
-network work; it is not needed otherwise.
+Read this section. Do not skip it and re-derive the topology. Do not probe
+listeners, flows, or namespaces to relearn it. Re-check only the one claim
+you are about to change. `docs/src/operations/network.md` is a dated log;
+sections in it are superseded. It is not the current map.
+
+Checked 2026-11-27, read-only. The same map is injected for kiroween sessions
+from `/srv/git/kiroween/.kiro/steering/network-topology.md`.
+
+- The container is the identity is the WireGuard key. There is no mux. A mux
+  exists only to find the container, and the connection was already handed the
+  identity. Do not select by listener port, peer IP, or request bytes. The
+  browser is never authenticated again.
+- First step: the identifier already in the identity sled, then OpenFlow to
+  that container. No route, or an inactive, unanchored, or expired identity:
+  nowhere. No NORMAL fallback.
+- The browser UI is the container's own `https://127.0.0.1:8443/` (HTTP 200
+  `text/html` on 2026-11-27 in both kiroween, lxc, asset `start.B3vC46NB.js`,
+  and Jeremy, incus, asset `start.Bz_1mM2m`). `:8080` is not this UI. Do not
+  change ports.
+- Not the UI: host `op-grpc-bridge` on `10.0.0.2:20000` and `:20001`; host
+  `op-web-server` on `10.0.0.2:8080`; socat `100.96.0.5:8080` → `10.0.0.2:20000`;
+  socat `100.96.0.5:8090` → `10.0.0.2:8090`; incusd on `100.96.0.5:8443`.
+  `10.0.0.2:8090` inside a container is the identity door.
+- Running, not the design: `op-tunnel-door` splices to `127.0.0.1:8443` in
+  kiroween and Jeremy. `3tchedChatbot` splices to `10.0.0.2:8090`. The splice
+  delivers bytes. It does not find the container.
+- Target, not built: OpenFlow on `ovsbr0` into the container netns. No container
+  NIC. Door stays `127.0.0.1:8443`. Linux drops `127.0.0.0/8` arriving on a
+  non-`lo` interface unless `route_localnet` is set there (`all=1`, `ovsbr0=0`).
+- OpenFlow is not carrying this. `ovsbr0` ports are `eth0` and the internal
+  port. One flow: cookie `0`, priority `0`, action `NORMAL`.
+- Do not put `CloudflareWARP` on `ovsbr0`. Layer-3 tun, not a bridge port. Host
+  egress uses the WARP table (`not from all fwmark 0x100cf lookup 65743`).
+  Bridging it cuts every outbound path.
+- Flow writes only through sealed plugins (`openflow`, `ovsdb_bridge`,
+  `rovs_commands`, `rtnetlink`) via zcall. Never `ovs-*` writes.
 
 
 **Owner clarification (2026-09-13): there is no deployment script. Deployment
