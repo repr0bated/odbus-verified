@@ -1,7 +1,7 @@
 # Personal identity-bound control plane
 
 Jeremy Hobson's personal project: a native, deterministic control plane for
-Artix Linux infrastructure, in which a container is an identity bound to that
+Linux infrastructure on an antiX host, in which a container is an identity bound to that
 person's identity sled, with personal memory in per-identity namespaces and
 control-plane administration scoped to that container alone.
 
@@ -13,9 +13,9 @@ and agent requirements are in [AGENTS.md](AGENTS.md).
 
 ## Architecture
 
-- **Host**: Artix Linux + runit service supervision, controlled with `sv` (NOT systemd, NOT s6)
+- **Host**: antiX (Debian-based) with runit service supervision, controlled with `sv` (NOT systemd, NOT s6)
 - **Network**: OVS switching fabric via `rovs` crate suite — native OVSDB JSON-RPC, no CLI subprocess
-- **Containers**: Incus — privacy services (Xray, mail) run inside containers with Unix sockets + OpenFlow routing
+- **Containers**: Incus — privacy services (Xray, mail) run inside containers with Unix sockets + OpenFlow routing. The kiroween container runs Ubuntu 26.04 LTS (Resolute Raccoon) with systemd, sharing the host's XanMod kernel.
 - **Storage**: CozoDB for embedded data; btrfs send/receive transports prepared release snapshots
 - **AI**: Model/provider routing with per-container memory (CozoDB + Qdrant semantic search)
 
