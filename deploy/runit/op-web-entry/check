@@ -1,13 +1,14 @@
 #!/bin/sh
-# Readiness: plain HTTP entry answers on 10.0.0.2:8080 and reaches op-web.
+# Readiness: plain HTTP entry answers on 10.0.0.2:8080 and reaches the
+# container UI door through the door (the SPA index at `/`).
 set -eu
 [ -f /run/opdbus/runit-ready/op-web-entry ] || exit 1
-sv check op-web >/dev/null 2>&1 || exit 1
+sv check op-grpc-bridge >/dev/null 2>&1 || exit 1
 
 LISTEN_HOST="${LISTEN_HOST:-10.0.0.2}"
 LISTEN_PORT="${LISTEN_PORT:-8080}"
 status=$(curl --noproxy '*' --silent --show-error \
     --connect-timeout 1 --max-time 3 \
     --output /dev/null --write-out '%{http_code}' \
-    "http://$LISTEN_HOST:$LISTEN_PORT/api/health") || exit 1
+    "http://$LISTEN_HOST:$LISTEN_PORT/") || exit 1
 [ "$status" = 200 ] || exit 1
