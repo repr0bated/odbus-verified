@@ -98,6 +98,21 @@ if [ -e "$ingress_listen" ] || [ -L "$ingress_listen" ]; then
     OP_BROWSER_INGRESS_LISTEN=$(cat "$ingress_listen")
     export OP_BROWSER_INGRESS_LISTEN
 fi
+# Optional plain-port alias (default derived as <ingress-ip>:8085 when unset).
+alias_listen=/etc/op-dbus/env/OP_BROWSER_ALIAS_LISTEN
+if [ -e "$alias_listen" ] || [ -L "$alias_listen" ]; then
+    [ -f "$alias_listen" ] && [ ! -L "$alias_listen" ] &&
+        [ "$(stat -c %u:%g:%a "$alias_listen")" = 0:0:600 ] || exit 78
+    OP_BROWSER_ALIAS_LISTEN=$(cat "$alias_listen")
+    export OP_BROWSER_ALIAS_LISTEN
+fi
+alias_port=/etc/op-dbus/env/OP_BROWSER_ALIAS_PORT
+if [ -e "$alias_port" ] || [ -L "$alias_port" ]; then
+    [ -f "$alias_port" ] && [ ! -L "$alias_port" ] &&
+        [ "$(stat -c %u:%g:%a "$alias_port")" = 0:0:600 ] || exit 78
+    OP_BROWSER_ALIAS_PORT=$(cat "$alias_port")
+    export OP_BROWSER_ALIAS_PORT
+fi
 
 # The native router's provider-only generation protocol requires a real paired
 # subject. Consume the operator-provisioned token from a root-only file; never

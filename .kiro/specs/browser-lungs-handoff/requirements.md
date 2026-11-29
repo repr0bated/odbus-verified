@@ -67,6 +67,15 @@ Pieces that stay as they are:
 2.2 THE identity is the container: login alone decides which container receives
     the socket.
 
+### 2b. Plain-port alias (optional second entry)
+2b.1 THE host MAY bind a second listener (`OP_BROWSER_ALIAS_LISTEN`, defaulting
+     to the ingress IP on port `OP_BROWSER_ALIAS_PORT` / 8085) that pushes by
+     alias table without reading TLS bytes.
+2b.2 THE alias table SHALL be keyed by listen port → `session_id`, claimed at
+     `RegisterBrowserReceiver`. First claim wins; conflicts SHALL be rejected
+     deterministically; the same identity MAY refresh.
+2b.3 THE `:8080` SNI-label path SHALL remain behaviorally unchanged.
+
 ### 3. Nothing else changes
 3.1 The lungs socket, peer identification and binding, shared ingress address,
     the container's loopback and its eBPF egress SHALL stay as they are unless a

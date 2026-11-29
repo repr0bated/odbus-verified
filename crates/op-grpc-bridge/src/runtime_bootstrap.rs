@@ -194,6 +194,17 @@ pub async fn run_from_env() -> anyhow::Result<()> {
             }
             None => None,
         };
+        let browser_alias = match crate::runtime_browser_ingress::BrowserIngress::alias_listen_addr_from_env()? {
+            Some(listen) => {
+                let ingress = crate::runtime_browser_ingress::BrowserIngress::from_env(
+                    lungs.browser_handoff(),
+                )?;
+                let listener = tokio::net::TcpListener::bind(listen).await
+                    .with_context(|| format!("binding browser alias ingress {listen}"))?;
+                Some((ingress, listener))
+            }
+            None => None,
+        };
         ready = Some(ReadyReceipt::publish(door.local_addr(), lungs.socket_path(), exhook_addr)?);
         if let Some((ingress, listener)) = browser_ingress {
             let ingress_stop = receive.clone();
@@ -201,6 +212,15 @@ pub async fn run_from_env() -> anyhow::Result<()> {
                 tokio::select! {
                     result = ingress.serve(listener) => result,
                     _ = stopping(ingress_stop) => Ok(()),
+                }
+            });
+        }
+        if let Some((ingress, listener)) = browser_alias {
+            let alias_stop = receive.clone();
+            spawn_owner(&mut workers, "browser alias ingress", async move {
+                tokio::select! {
+                    result = ingress.serve_alias(listener) => result,
+                    _ = stopping(alias_stop) => Ok(()),
                 }
             });
         }

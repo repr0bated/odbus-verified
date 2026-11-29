@@ -69,6 +69,16 @@ it is not a second lookup table.
   **not** hand sockets and must not grow a parallel Deliver/Receive path.
 - No receiver or failed push: the socket is closed. Never another identity.
 
+### D6. Plain-port alias (owner 2026-11-29)
+- At `RegisterBrowserReceiver`, the identity also claims
+  `OP_BROWSER_ALIAS_PORT` (default 8085), or the port of
+  `OP_BROWSER_ALIAS_LISTEN` when that is set. **First wins**; same session may
+  refresh; another session is refused (SNI registration still succeeds).
+- Host binds `OP_BROWSER_ALIAS_LISTEN`, or when unset and ingress is set,
+  `<ingress-ip>:<alias-port>`. No SNI peek: listen port → alias table →
+  `ReceiveBrowser(fd)`. Bytes untouched; TLS still ends in the container.
+- The `:8080` SNI-label path is unchanged.
+
 ### D5. Removal after hand-off is the only live path
 Retire once push-to-router is live and verified:
 - `serve_browser_from_env` / identity-port path (`OP_BROWSER_DOOR`, ports 20000+)

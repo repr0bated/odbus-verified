@@ -27,6 +27,7 @@ mod identity;
 #[path = "runtime_lungs_shared.rs"]
 mod shared;
 pub(crate) use identity::BrowserWaiterIdentity;
+pub(crate) use browser::{BrowserReceivers, DEFAULT_ALIAS_PORT};
 use identity::{LungsIdentity, ProcessIdentity};
 
 pub(crate) const DEFAULT_LUNGS_SOCKET: &str = "/run/opdbus/lungs/lungs.sock";
@@ -104,14 +105,26 @@ impl LungsBootstrap {
 
     /// The container's lungs client exports `org.opdbus.v1.BrowserV1` on this
     /// connection. Returns at once; the host pushes sockets to it from now
-    /// until the connection closes.
+    /// until the connection closes. Also claims the plain-port alias
+    /// (`OP_BROWSER_ALIAS_PORT`, default 8085): first wins; a conflict leaves
+    /// the SNI registration in place and refuses only the alias (logged).
     async fn register_browser_receiver(
         &self,
         #[zbus(connection)] connection: &zbus::Connection,
     ) -> zbus::fdo::Result<bool> {
         let session_id = self.identity.browser_session_id().await.map_err(binding_denial)?;
-        self.browser.register(session_id, self.connection_id, connection.clone())
+        self.browser
+            .register(session_id.clone(), self.connection_id, connection.clone())
             .map_err(|error| zbus::fdo::Error::LimitsExceeded(error.to_string()))?;
+        match browser::BrowserReceivers::alias_claim_port_from_env() {
+            Ok(Some(port)) => {
+                if let Err(error) = self.browser.claim_alias(port, &session_id, self.connection_id) {
+                    tracing::warn!(%error, %session_id, port, "browser plain-port alias not claimed");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "browser alias port setting ignored"),
+        }
         Ok(true)
     }
 
@@ -291,6 +304,14 @@ impl BrowserHandoff {
         let stream = stream.into_std()?;
         let fd: std::os::fd::OwnedFd = stream.into();
         self.receivers.push(session_id, fd).await
+    }
+
+    /// Push by plain-port alias (no SNI). Unknown ports refuse the socket.
+    pub(crate) async fn push_alias(&self, port: u16, stream: tokio::net::TcpStream) -> Result<()> {
+        stream.set_nodelay(true)?;
+        let stream = stream.into_std()?;
+        let fd: std::os::fd::OwnedFd = stream.into();
+        self.receivers.push_alias(port, fd).await
     }
 }
 
