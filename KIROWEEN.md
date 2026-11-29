@@ -32,4 +32,6 @@ submission period.
 Start with the [root README](README.md) and the [verified workspace
 guide](docs/src/getting-started/verified-workspace.md). Kiro specs and
 steering used during the build are in `.kiro/specs/` and `.kiro/steering/` at
-the repository root.
+the repository root. A project hook at `.kiro/hooks/rust-fmt-on-save.json`
+runs `cargo fmt` after Kiro saves a Rust file, using the current
+`.kiro/hooks/*.json` v1 format.
