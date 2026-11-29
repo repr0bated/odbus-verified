@@ -62,7 +62,7 @@ fn parse_listen(value: Option<&str>, identity_door: SocketAddr) -> Result<Option
     if addr == identity_door {
         return Ok(None);
     }
-    // Guest-local only: op-tunnel-door splices to it from inside the container.
+    // Guest-local only: lungs pushes (and optional loopback) terminate TLS here.
     ensure!(
         addr.port() != 0
             && (addr.ip().is_loopback() || addr.ip() == IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2))),
@@ -749,13 +749,29 @@ pub(crate) fn router(service: UiService) -> axum::Router {
         .fallback_service(app)
 }
 
-/// The container's UI door: its own TLS listener with the container's
-/// certificate, reached only through the in-container `op-tunnel-door` splice.
+/// When set to `1`/`true`/`yes`, skip the `127.0.0.1:8443` loopback listener.
+/// Pushed sockets still reach this door over lungs (`ReceiveBrowser`). Keep the
+/// loopback bound (default) until every splice caller is gone.
+fn retire_loopback() -> bool {
+    matches!(
+        crate::container_ui::setting("OP_UI_RETIRE_LOOPBACK")
+            .ok()
+            .flatten()
+            .as_deref()
+            .map(str::trim),
+        Some("1" | "true" | "yes" | "on")
+    )
+}
+
+/// The container's UI door: TLS + `router`, fed by host lungs pushes and
+/// optionally by a local loopback listener (legacy splice target).
 /// The identity door's admission is unaffected.
 pub(crate) struct UiDoor {
-    listener: tokio::net::TcpListener,
+    listener: Option<tokio::net::TcpListener>,
     tls: Arc<tokio_rustls::rustls::ServerConfig>,
     app: axum::Router,
+    /// Address reported as local for handed connections (loopback or listen).
+    local_addr: SocketAddr,
 }
 
 impl UiDoor {
@@ -773,21 +789,61 @@ impl UiDoor {
             "OP_UI_LISTEN requires CHAT_UI_DIR"
         );
         let service = UiService::new(core, crate::container_ui::mount_path()?);
+        let app = crate::container_ui::assets(router(service))?;
+        let tls = identity.server_config()?;
+        let listener = if retire_loopback() {
+            tracing::info!(
+                %addr,
+                "container UI loopback listener retired; serving lungs-pushed sockets only"
+            );
+            None
+        } else {
+            Some(tokio::net::TcpListener::bind(addr).await?)
+        };
         Ok(Some(Self {
-            app: crate::container_ui::assets(router(service))?,
-            tls: identity.server_config()?,
-            listener: tokio::net::TcpListener::bind(addr).await?,
+            app,
+            tls,
+            listener,
+            local_addr: addr,
         }))
     }
 
     pub(crate) async fn serve<F: Future<Output = ()>>(self, shutdown: F) -> Result<()> {
-        crate::tls_door::serve_upgradeable_tcp_with_shutdown(
-            self.listener,
-            self.tls,
-            self.app,
-            shutdown,
-        )
-        .await
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let door = crate::tls_door::UpgradeableDoor::new(
+            self.tls.clone(),
+            self.app.clone(),
+            self.local_addr,
+            stopped,
+        );
+        // Lungs flaps must not take down the bridge: reconnect until shutdown.
+        let push = tokio::spawn(async move {
+            loop {
+                if let Err(error) = crate::container_ui_browser_push::run(door.clone()).await {
+                    tracing::warn!(%error, "browser push receiver ended; retrying");
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        });
+        let result = match self.listener {
+            Some(listener) => {
+                crate::tls_door::serve_upgradeable_tcp_with_shutdown(
+                    listener,
+                    self.tls,
+                    self.app,
+                    shutdown,
+                )
+                .await
+            }
+            None => {
+                shutdown.await;
+                Ok(())
+            }
+        };
+        stop.send_replace(true);
+        push.abort();
+        let _ = push.await;
+        result
     }
 }
 

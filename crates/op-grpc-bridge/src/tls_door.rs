@@ -125,6 +125,68 @@ pub async fn serve_upgradeable_tcp(
     serve_upgradeable_tcp_with_shutdown(listener, tls, app, std::future::pending()).await
 }
 
+const MAX_CONNECTIONS: usize = 512;
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Serve one accepted (or handed) TCP stream with the same TLS + upgrade path
+/// as the listening door. Used by the loopback listener and by lungs
+/// `ReceiveBrowser` pushes (browser-lungs-handoff).
+pub(crate) async fn serve_upgradeable_stream(
+    stream: tokio::net::TcpStream,
+    peer: std::net::SocketAddr,
+    local_addr: std::net::SocketAddr,
+    acceptor: TlsAcceptor,
+    app: Router,
+    permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+    mut shutdown: ConnectionShutdown,
+) {
+    let tls = tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => return,
+        handshake = tokio::time::timeout(Duration::from_secs(5), acceptor.accept(stream)) => match handshake {
+            Ok(Ok(tls)) => tls,
+            _ => return,
+        },
+    };
+    let request_shutdown = shutdown.clone();
+    let service = hyper::service::service_fn(move |request: hyper::Request<Incoming>| {
+        let mut app = app.clone();
+        let permit = permit.clone();
+        let shutdown = request_shutdown.clone();
+        async move {
+            let mut request = request.map(Body::new);
+            request.extensions_mut().insert(ConnectInfo(peer));
+            // tonic::Request::remote_addr() does not inspect Axum ConnectInfo.
+            request.extensions_mut().insert(TcpConnectInfo {
+                local_addr: Some(local_addr),
+                remote_addr: Some(peer),
+            });
+            request.extensions_mut().insert(permit);
+            request.extensions_mut().insert(shutdown);
+            let response = app.call(request).await?;
+            Ok::<_, Infallible>(response)
+        }
+    });
+    let mut builder = Builder::new(TokioExecutor::new());
+    builder
+        .http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(10));
+    builder.http2().max_concurrent_streams(128);
+    let connection = builder.serve_connection_with_upgrades(TokioIo::new(tls), service);
+    tokio::pin!(connection);
+    let result = tokio::select! {
+        result = &mut connection => result,
+        _ = shutdown.cancelled() => {
+            connection.as_mut().graceful_shutdown();
+            connection.await
+        },
+    };
+    if let Err(error) = result {
+        tracing::debug!(%error, "TCP door connection closed");
+    }
+}
+
 /// Bound HTTP/1 upgrades and native HTTP/2 connections together, including
 /// handshakes. Preserve streaming bodies, original metadata and kernel peer
 /// addresses; stop accepting before draining on termination.
@@ -137,8 +199,6 @@ pub async fn serve_upgradeable_tcp_with_shutdown<F>(
 where
     F: Future<Output = ()>,
 {
-    const MAX_CONNECTIONS: usize = 512;
-    const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
     let local_addr = listener.local_addr()?;
     let permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     let acceptor = TlsAcceptor::from(tls);
@@ -166,56 +226,18 @@ where
                 };
                 let acceptor = acceptor.clone();
                 let app = app.clone();
-                let mut shutdown = ConnectionShutdown(stopped.clone());
+                let shutdown = ConnectionShutdown(stopped.clone());
                 connections.spawn(async move {
-                    let permit = Arc::new(permit);
-                    let tls = tokio::select! {
-                        biased;
-                        _ = shutdown.cancelled() => return,
-                        handshake = tokio::time::timeout(
-                            Duration::from_secs(5), acceptor.accept(stream),
-                        ) => match handshake {
-                            Ok(Ok(tls)) => tls,
-                            _ => return,
-                        },
-                    };
-                    let request_shutdown = shutdown.clone();
-                    let service = hyper::service::service_fn(move |request: hyper::Request<Incoming>| {
-                        let mut app = app.clone();
-                        let permit = permit.clone();
-                        let shutdown = request_shutdown.clone();
-                        async move {
-                            let mut request = request.map(Body::new);
-                            request.extensions_mut().insert(ConnectInfo(peer));
-                            // tonic::Request::remote_addr() does not inspect Axum ConnectInfo.
-                            request.extensions_mut().insert(TcpConnectInfo {
-                                local_addr: Some(local_addr),
-                                remote_addr: Some(peer),
-                            });
-                            request.extensions_mut().insert(permit);
-                            request.extensions_mut().insert(shutdown);
-                            let response = app.call(request).await?;
-                            Ok::<_, Infallible>(response)
-                        }
-                    });
-                    let mut builder = Builder::new(TokioExecutor::new());
-                    builder
-                        .http1()
-                        .timer(TokioTimer::new())
-                        .header_read_timeout(Duration::from_secs(10));
-                    builder.http2().max_concurrent_streams(128);
-                    let connection = builder.serve_connection_with_upgrades(TokioIo::new(tls), service);
-                    tokio::pin!(connection);
-                    let result = tokio::select! {
-                        result = &mut connection => result,
-                        _ = shutdown.cancelled() => {
-                            connection.as_mut().graceful_shutdown();
-                            connection.await
-                        },
-                    };
-                    if let Err(error) = result {
-                        tracing::debug!(%error, "TCP door connection closed");
-                    }
+                    serve_upgradeable_stream(
+                        stream,
+                        peer,
+                        local_addr,
+                        acceptor,
+                        app,
+                        Arc::new(permit),
+                        shutdown,
+                    )
+                    .await;
                 });
             }
         }
@@ -241,6 +263,63 @@ where
     }
     drained??;
     result
+}
+
+/// Shared acceptor/app handle for serving handed browser sockets without a
+/// local listener (lungs `ReceiveBrowser` push).
+#[derive(Clone)]
+pub(crate) struct UpgradeableDoor {
+    acceptor: TlsAcceptor,
+    app: Router,
+    local_addr: std::net::SocketAddr,
+    permits: Arc<tokio::sync::Semaphore>,
+    stopped: watch::Receiver<bool>,
+}
+
+impl UpgradeableDoor {
+    pub(crate) fn new(
+        tls: Arc<rustls::ServerConfig>,
+        app: Router,
+        local_addr: std::net::SocketAddr,
+        stopped: watch::Receiver<bool>,
+    ) -> Self {
+        Self {
+            acceptor: TlsAcceptor::from(tls),
+            app,
+            local_addr,
+            permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS)),
+            stopped,
+        }
+    }
+
+    /// Take one TCP stream (for example a lungs-pushed browser socket) and
+    /// serve it with TLS. Returns `false` when the door is full or shutting down.
+    pub(crate) fn take(&self, stream: tokio::net::TcpStream) -> bool {
+        if *self.stopped.borrow() {
+            return false;
+        }
+        let Ok(permit) = self.permits.clone().try_acquire_owned() else {
+            return false;
+        };
+        let peer = stream.peer_addr().unwrap_or(self.local_addr);
+        let acceptor = self.acceptor.clone();
+        let app = self.app.clone();
+        let local_addr = self.local_addr;
+        let shutdown = ConnectionShutdown(self.stopped.clone());
+        tokio::spawn(async move {
+            serve_upgradeable_stream(
+                stream,
+                peer,
+                local_addr,
+                acceptor,
+                app,
+                Arc::new(permit),
+                shutdown,
+            )
+            .await;
+        });
+        true
+    }
 }
 
 #[cfg(test)]

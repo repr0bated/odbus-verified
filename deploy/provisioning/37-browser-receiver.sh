@@ -1,12 +1,14 @@
 #!/bin/sh
 # Step 3c: give an existing, STOPPED Incus identity container its browser
-# receiver (SNI-label path, spec ui-networking-authoritative-2026-11-27).
+# receiver (SNI-label path, spec browser-lungs-handoff).
 #   37-browser-receiver.sh <NAME> [UI_ASSETS_DIR]
 # - installs the *.perspective.3tched.com certificate for the container UI door
 # - points the container UI door at it (env files OP_UI_TLS_CERT_FILE / OP_UI_TLS_KEY_FILE)
 # - turns the UI door on at 127.0.0.1:8443 (OP_UI_LISTEN) with CHAT_UI_DIR
-# - adds op-browser-receiver.service: op-tunnel-door --lungs-socket <host lungs>
-# The existing op-tunnel-door.service (control-plane tunnel) is not touched.
+# - retires the splice-based op-browser-receiver.service: the container
+#   op-grpc-bridge exports BrowserV1 and serves pushed sockets with TLS +
+#   container_ui_door::router (set OP_UI_RETIRE_LOOPBACK=1 after verifying push
+#   to drop the loopback listener)
 # Every replaced file is kept beside the new one as <file>.pre-<stamp>.
 . "$(dirname -- "$0")/lib.sh"; need_root
 N=${1:?container}; ASSETS=${2:-}
@@ -45,27 +47,31 @@ if [ ! -d "$R/usr/local/share/op-browser-ui" ]; then
   echo "  UI assets installed"
 fi
 [ -s "$R/etc/op-dbus/env/CHAT_UI_DIR" ] || { printf '/usr/local/share/op-browser-ui\n' > "$R/etc/op-dbus/env/CHAT_UI_DIR"; chmod 0600 "$R/etc/op-dbus/env/CHAT_UI_DIR"; }
-echo "  UI door on 127.0.0.1:8443"
+echo "  UI door on 127.0.0.1:8443 (bridge serves lungs pushes; loopback kept until OP_UI_RETIRE_LOOPBACK=1)"
 
+# Retire the splice receiver: the container bridge owns BrowserV1. Keep the
+# former unit and run script beside the new ones for rollback.
 run=$R/usr/local/libexec/op-dbus/browser-receiver-run
 keep "$run"
 cat > "$run" <<'EOF'
 #!/bin/sh
-# Serve browser sockets the host pushes over this identity's lungs connection.
+# Retired: op-grpc-bridge exports org.opdbus.v1.BrowserV1 and serves pushed
+# sockets with TLS + container_ui_door::router. The former splice to
+# 127.0.0.1:8443 (op-tunnel-door --lungs-socket) remains in-tree for rollback
+# as crates/op-tunnel-mux/src/browser_fd.rs.
 set -eu
 exec 2>&1
-lungs=/run/mounts/opdbus/lungs/lungs.sock
-[ -S "$lungs" ] || lungs=/run/opdbus/lungs/lungs.sock
-[ -S "$lungs" ] || { echo 'host lungs socket absent'; sleep 5; exit 1; }
-exec /usr/local/libexec/op-dbus/bin/op-tunnel-door --lungs-socket "$lungs" --door 127.0.0.1:8443
+echo 'browser receiver owned by op-grpc-bridge; splice unit idle'
+exec sleep infinity
 EOF
 chmod 0755 "$run"
 unit=$R/etc/systemd/system/op-browser-receiver.service
 keep "$unit"
 cat > "$unit" <<'EOF'
 [Unit]
-Description=Receive browser sockets pushed over this identity's lungs and splice them to 127.0.0.1:8443
+Description=Idle placeholder; browser push is owned by op-grpc-bridge BrowserV1
 After=op-grpc-bridge.service
+ConditionPathExists=!/etc/op-dbus/env/OP_BROWSER_SPLICE_FALLBACK
 StartLimitIntervalSec=0
 
 [Service]
@@ -77,5 +83,7 @@ RestartSec=2s
 [Install]
 WantedBy=multi-user.target
 EOF
+# Optional rollback: write OP_BROWSER_SPLICE_FALLBACK and restore
+# browser-receiver-run.pre-* / unit.pre-* that exec op-tunnel-door --lungs-socket.
 ln -sfn ../op-browser-receiver.service "$R/etc/systemd/system/multi-user.target.wants/op-browser-receiver.service"
-echo "  op-browser-receiver.service enabled"
+echo "  op-browser-receiver.service idle (bridge owns ReceiveBrowser)"

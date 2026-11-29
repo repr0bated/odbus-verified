@@ -7,11 +7,12 @@ lungs=/run/opdbus/lungs/lungs.sock
 if [ -S "$control" ]; then
   mountpoint -q /run/mounts/threetchedFS || { sleep 3; exit 1; }
   exec /usr/local/libexec/op-dbus/bin/op-tunnel-door --socket "$control" --door 10.0.0.2:8090
-elif [ -r /agent/user/OP_UI_LISTEN ]; then
+elif [ -r /etc/op-dbus/env/OP_BROWSER_SPLICE_FALLBACK ] && [ -r /agent/user/OP_UI_LISTEN ]; then
+  # Rollback only: bridge BrowserV1 push is the default (browser-lungs-handoff).
   IFS= read -r OP_UI_LISTEN </agent/user/OP_UI_LISTEN
   [ "$OP_UI_LISTEN" = 127.0.0.1:8443 ] || { echo 'UI door must remain 127.0.0.1:8443'; exit 1; }
   [ -S "$lungs" ] || { echo 'identity lungs unavailable'; exit 1; }
   exec /usr/local/libexec/op-dbus/bin/op-tunnel-door --lungs-socket "$lungs" --door 127.0.0.1:8443
 fi
-echo 'no tunnel device; idle'
+echo 'no tunnel device; browser push owned by op-grpc-bridge; idle'
 exec sleep infinity

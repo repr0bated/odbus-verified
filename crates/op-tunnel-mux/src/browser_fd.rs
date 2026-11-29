@@ -1,9 +1,10 @@
-//! Receive browser TCP sockets pushed by the host over the identity's lungs
-//! connection and splice each one, untouched, to the local TLS door.
+//! Rollback splice path: receive browser TCP sockets pushed over lungs and
+//! splice each one, untouched, to the local TLS door at `127.0.0.1:8443`.
 //!
-//! The door exports `org.opdbus.v1.BrowserV1` on its lungs connection and
-//! registers it once. The host calls `ReceiveBrowser(h)` for every browser
-//! connection that names this identity. Nothing here waits for a socket.
+//! Default path (browser-lungs-handoff): the container `op-grpc-bridge` exports
+//! `org.opdbus.v1.BrowserV1` and serves each fd with TLS +
+//! `container_ui_door::router` (`container_ui_browser_push.rs`). Keep this
+//! module for `OP_BROWSER_SPLICE_FALLBACK` / `op-tunnel-door --lungs-socket`.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::fd::OwnedFd;
