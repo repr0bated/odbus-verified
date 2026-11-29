@@ -26,6 +26,12 @@ Lineage for the pop-art look (source repo dates, not rewritten):
 Do not use or restore any artist or country name for this style. The look is
 generic 1960s comic pop art drawn for this project.
 
+**Palette (owner, 2026-11-29):** BIG WAVE from the mockup
+`docs/design/pop-art-mockup/app/src/lib/data/themes.ts` theme id `wave`
+(primary `#0055FF`, secondary `#00D4FF`, accent `#FFE600`, bg `#F0F8FF`),
+applied the same way subsidiary `4a43fba` remapped CSS tokens in
+`ui/src/lib/comic/comic.css` and `ui/src/lib/shell/ChatCanvas.svelte`.
+
 ## Layout
 
 | Path | Role |
