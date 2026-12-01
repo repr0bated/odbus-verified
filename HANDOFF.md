@@ -11,6 +11,8 @@ Owner design: chat is Vercel AI SDK + Chat SDK, browser TS/Svelte, server side R
 - `chat-route` writes the turn as an AI SDK stream (steps, dynamic tool parts with receipt summaries, text, `data-spec`). The browser transport passes it to `@ai-sdk/svelte` `Chat` unchanged.
 - UI (c57ad242, 534e93ad): no canvas, the chatbot's render is the background; shared top bar, pull-down model picker, collapsible chat box with full-screen toggle; /chat /models /grpc from sealed ui_surfaces.
 - Golden does not update the running 3tchedChatbot `chat-route` (finalize seeds new roots only); push the built binary in.
+- Chat modes (f088204c, owner): subsidiary = Admin (control_plane, guest root for the container), Accountability, Notebook, UI render; no Personal. Project offered to no one until implemented.
+- Grants: no new methods or capabilities; activate only validates existing grants are Fresh. The org-chart compiler (etched-in-schema) is not wired in; when it is, its output is pinned to the sealed catalog hash, which these commits change, so recompile.
 - Next owner (after Friday): Rust `chat-sdk` crate (`chat`, `adapter-web`, `state-memory`).
 
 ## 2026-12-01 — Claude (Opus 5.5) — Snowball ledger on the chatbot container's sled (DONE source)
