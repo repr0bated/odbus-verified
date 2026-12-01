@@ -205,6 +205,10 @@ impl Default for JsonSchemaMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum RendererTarget {
+    // kebab-case would spell this "svelte-kit"; the renderer id, config value
+    // and tests are "sveltekit". A mismatch fails every bridge start with
+    // "action references an absent renderer".
+    #[serde(rename = "sveltekit")]
     SvelteKit,
 }
 
