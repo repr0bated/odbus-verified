@@ -442,10 +442,9 @@ do_activate() {
     act_write_ledger "$rid" active "$services"
     act_project_ui "$rid"
     act_project_opblob "$rid"
-    # Plain-HTTP :8080 entry (→ door → container UI door): install/enable
-    # after the bridge is flipped healthy. op-web is not its backend.
-    # Also frees 10.0.0.2:8080 from SNI browser-ingress when it still owns it
-    # (empty response on plain HTTP) so browsers need not open :8090 directly.
-    act_ensure_web_entry
-    log "activation complete: release $rid (binaries + UI + web entry); ledger $ACT_LEDGER"
+    # Owner, 2026-12-01: the only listener is the bridge and its door on
+    # 127.0.0.1:8090 and 10.0.0.2:8090. The plain-HTTP :8080 relay
+    # (op-web-entry) is no longer installed or enabled by activate; its
+    # restart wait also made every activation roll back.
+    log "activation complete: release $rid (binaries + UI); ledger $ACT_LEDGER"
 }
