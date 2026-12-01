@@ -98,15 +98,6 @@ impl SecretGuard {
             verdict => Err(verdict),
         }
     }
-
-    /// Class-only redaction marker; never includes any part of the value.
-    pub fn redaction_marker(cls: CredentialClass) -> String {
-        let name = serde_json::to_value(cls)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .unwrap_or_else(|| "credential".to_string());
-        format!("[redacted:{name}]")
-    }
 }
 
 pub(crate) fn contains(haystack: &[u8], needle: &[u8]) -> bool {

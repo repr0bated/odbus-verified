@@ -43,7 +43,6 @@ pub enum FailedCheck {
     AlreadyConsumed,
     Rejected,
     Expired,
-    Discarded,
     SessionMismatch,
     IdentityMismatch,
     DigestMismatch,
@@ -56,7 +55,6 @@ impl FailedCheck {
             Self::AlreadyConsumed => "already-consumed",
             Self::Rejected => "rejected",
             Self::Expired => "expired",
-            Self::Discarded => "discarded",
             Self::SessionMismatch => "session-mismatch",
             Self::IdentityMismatch => "identity-mismatch",
             Self::DigestMismatch => "digest-mismatch",
@@ -69,7 +67,6 @@ enum HoldState {
     Pending,
     Released,
     Rejected,
-    Discarded,
 }
 
 #[derive(Debug, Clone)]
@@ -144,7 +141,6 @@ impl ConfirmationGate {
         match held.state {
             HoldState::Released => return Err(FailedCheck::AlreadyConsumed),
             HoldState::Rejected => return Err(FailedCheck::Rejected),
-            HoldState::Discarded => return Err(FailedCheck::Discarded),
             HoldState::Pending => {}
         }
         if now_unix.saturating_sub(held.call.held_at_unix) > CONFIRM_TTL_SECS {
@@ -170,29 +166,6 @@ impl ConfirmationGate {
         {
             held.state = HoldState::Rejected;
             held.call.status = ToolCallStatus::Rejected;
-        }
-    }
-
-    /// Discard every pending call matching `predicate` (catalog change,
-    /// tool denial, session end, identity re-check failure, stream close).
-    pub fn discard_where(&mut self, mut predicate: impl FnMut(&PendingToolCall) -> bool) {
-        for held in self.held.values_mut() {
-            if held.state == HoldState::Pending && predicate(&held.call) {
-                held.state = HoldState::Discarded;
-                held.call.status = ToolCallStatus::Rejected;
-            }
-        }
-    }
-
-    /// Expire holds older than 300 s on the caller-supplied clock (D-21).
-    pub fn expire_due(&mut self, now_unix: u64) {
-        for held in self.held.values_mut() {
-            if held.state == HoldState::Pending
-                && now_unix.saturating_sub(held.call.held_at_unix) > CONFIRM_TTL_SECS
-            {
-                held.state = HoldState::Discarded;
-                held.call.status = ToolCallStatus::Rejected;
-            }
         }
     }
 

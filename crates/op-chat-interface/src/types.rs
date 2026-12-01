@@ -3,7 +3,6 @@
 //! types become newtypes, string unions become enums.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 macro_rules! branded {
     ($name:ident) => {
@@ -36,14 +35,6 @@ branded!(ChatSessionId);
 // one-file plugin (one .rs + one schema JSON).
 branded!(ToolKey);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ViewKind {
-    #[serde(rename = "3tched")]
-    ThreeTched,
-    Threetched,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolCallStatus {
@@ -72,104 +63,6 @@ pub struct PendingToolCall {
     pub held_at_unix: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ToolCallStatusUpdate {
-    pub tool_call_id: String,
-    pub status: ToolCallStatus,
-    pub seq: u64,
-    pub plugin: String,
-    pub method: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub required_capability: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub args: Option<serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub digest: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub receipt: Option<ReceiptSummary>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authoritative_state: Option<serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub read_back_error: Option<crate::errors::TypedError>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ReceiptSummary {
-    pub plugin_id: String,
-    pub method: String,
-    pub subid: String,
-    pub operation_id: String,
-    pub outcome: String,
-    pub success: bool,
-    pub event_id: u64,
-    pub event_hash: String,
-    pub terminal_event_id: u64,
-    pub terminal_event_hash: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PublicIdentityFields {
-    pub principal_id: PrincipalId,
-    pub display_name: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BoundIdentityRecord {
-    pub identity: Option<PublicIdentityFields>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub receipt: Option<ReceiptSummary>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ChatSession {
-    pub session_id: ChatSessionId,
-    pub principal_id: PrincipalId,
-    pub view_kind: ViewKind,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct IdentityProfile {
-    pub format: String,
-    pub principal_id: PrincipalId,
-    pub display_name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_session_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_mode: Option<String>,
-    pub deployment_targets: Vec<DeploymentTarget>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DeploymentTarget {
-    pub kind: DeploymentTargetKind,
-    pub mount_paths: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeploymentTargetKind {
-    IdentityContainer,
-    HostDashboard,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BlockerRecord {
-    pub id: String,
-    pub at: String,
-    pub branch_display_name: String,
-    pub operation: String,
-    pub caller: String,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SecurityEvent {
-    pub at: String,
-    pub kind: String,
-    pub channel: String,
-    pub credential_class: Option<CredentialClass>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CredentialClass {
     #[serde(rename = "sid1")]
@@ -184,15 +77,4 @@ pub enum CredentialClass {
     W3Key,
     #[serde(rename = "declared-secret-field")]
     DeclaredSecretField,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ExecutionRecordView {
-    pub id: String,
-    pub prev_hash: String,
-    pub exec_hash: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub integrity: Option<bool>,
 }

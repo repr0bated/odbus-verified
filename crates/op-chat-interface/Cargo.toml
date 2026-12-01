@@ -14,13 +14,10 @@ path = "src/bin/chat-route.rs"
 anyhow.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-thiserror.workspace = true
 base64.workspace = true
 jsonschema = { workspace = true, default-features = false }
 sha2.workspace = true
 tokio = { workspace = true, features = ["full"] }
 uuid = { workspace = true, features = ["v4", "v7", "serde"] }
-chrono = { workspace = true, features = ["serde"] }
-tracing.workspace = true
 # Canonical pinned FUSE client in this workspace (no second filesystem protocol).
 _3tched-fs = { path = "../_3tched-fs" }
