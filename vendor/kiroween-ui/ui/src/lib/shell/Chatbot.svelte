@@ -4,7 +4,7 @@
   // an element the chatbot keys by the nav slot id goes in the Frame's nav row instead.
   import ChatbotRender from './ChatbotRender.svelte';
   import { builtInSkeleton, splitSpec, type Skeleton, type Slot } from './skeleton';
-  import { chatbotView, sealedSurfaces, session } from '../app/connect';
+  import { chatbotState, chatbotView, sealedSurfaces, session } from '../app/connect';
 
   let skeleton = $state<Skeleton>(builtInSkeleton);
   $effect(() => {
@@ -18,7 +18,7 @@
 </script>
 
 <section class="chatbot" aria-label="Chatbot">
-  <ChatbotRender spec={view} {components} label="What the chatbot rendered" />
+  <ChatbotRender spec={view} {components} feeds={$chatbotState} label="What the chatbot rendered" />
 </section>
 
 <style>

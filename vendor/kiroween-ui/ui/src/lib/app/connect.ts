@@ -5,6 +5,7 @@ import { writable } from 'svelte/store';
 import type { Spec } from '@json-render/svelte';
 import { createDoor } from '../door/client';
 import { Session } from './session';
+import type { StateTree } from '../chat/state-stream';
 import { builtInSkeleton, builtInSurfaces, skeletonFrom, surfacesFrom, type Skeleton, type Surface } from '../shell/skeleton';
 
 let connecting: Promise<Session> | null = null;
@@ -13,6 +14,8 @@ let connecting: Promise<Session> | null = null;
 export const session = writable<Session | null>(null);
 /** The chatbot's latest view: the chatbot surface draws it as its own background. */
 export const chatbotView = writable<Spec | null>(null);
+/** The live state the chatbot's view binds to, folded from the chat's data-state chunks only. */
+export const chatbotState = writable<StateTree>({});
 let sealed: Promise<{ skeleton: Skeleton; surfaces: Surface[] }> | null = null;
 
 export function connect(): Promise<Session> {

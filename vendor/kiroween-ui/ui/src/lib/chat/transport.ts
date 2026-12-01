@@ -1,6 +1,7 @@
 import type { ChatTransport, UIMessage, UIMessageChunk } from 'ai';
 import { stripCapabilities } from '../catalog/runnable';
 import type { Receipt } from '../door/types';
+import type { ChatbotStateStream, StateChunk } from './state-stream';
 
 /**
  * AI SDK transport over the door (design §5). A turn is one `chat_response.submit_turn` call as
@@ -24,6 +25,11 @@ export interface TransportOptions {
   /** Resolves when the response turn is committed; rejects on abort. */
   waitForCommit: (responseTurnId: string, signal?: AbortSignal) => Promise<void>;
   responseMode?: 'text' | 'application';
+  /** The chatbot's continuous state turn. While a message turn is open its chunks travel in that
+   * turn's stream (transient, so Chat hands them to `onData`); between turns they go to `onState`.
+   * Either way the chat is the only way live state reaches what it renders. */
+  state?: ChatbotStateStream;
+  onState?: (chunk: StateChunk) => void;
 }
 
 function resultOf(r: Receipt): Record<string, unknown> {
@@ -100,6 +106,23 @@ function streamOf(chunks: UIMessageChunk[]): ReadableStream<UIMessageChunk> {
 export class ChatDeliveryUnconfirmed extends Error {}
 
 export function doorChatTransport(opts: TransportOptions): ChatTransport<UIMessage> {
+  // One state subscription for the chatbot's whole turn; `sink` is the open message turn, if any.
+  let sink: ((c: StateChunk) => void) | null = null;
+  opts.state?.subscribe((c) => (sink ?? opts.onState)?.(c));
+  async function commitWait(responseTurnId: string, abortSignal?: AbortSignal) {
+    try {
+      await opts.waitForCommit(responseTurnId, abortSignal);
+    } catch (error) {
+      if (abortSignal?.aborted) throw error;
+      throw new ChatDeliveryUnconfirmed('Your message was saved. No reply was confirmed before the wait ended.');
+    }
+  }
+  async function committed(responseTurnId: string): Promise<UIMessageChunk[]> {
+    const read = resultOf(await opts.call('chat_response', 'get_turn_response', { turn_id: responseTurnId }));
+    const turn = read.turn as { content?: ResponseContent; response_id?: string } | null | undefined;
+    if (!turn?.content) throw new Error('response turn not committed');
+    return contentToChunks(turn.content, String(turn.response_id ?? responseTurnId));
+  }
   return {
     async sendMessages({ messages, abortSignal }) {
       const last = messages[messages.length - 1];
@@ -115,16 +138,29 @@ export function doorChatTransport(opts: TransportOptions): ChatTransport<UIMessa
       }
       const responseTurnId = String(submitted.response_turn_id ?? '');
       if (!responseTurnId) throw new Error('submit_turn returned no response_turn_id');
-      try {
-        await opts.waitForCommit(responseTurnId, abortSignal);
-      } catch (error) {
-        if (abortSignal?.aborted) throw error;
-        throw new ChatDeliveryUnconfirmed('Your message was saved. No reply was confirmed before the wait ended.');
+      if (!opts.state) {
+        await commitWait(responseTurnId, abortSignal);
+        return streamOf(await committed(responseTurnId));
       }
-      const read = resultOf(await opts.call('chat_response', 'get_turn_response', { turn_id: responseTurnId }));
-      const turn = read.turn as { content?: ResponseContent; response_id?: string } | null | undefined;
-      if (!turn?.content) throw new Error('response turn not committed');
-      return streamOf(contentToChunks(turn.content, String(turn.response_id ?? responseTurnId)));
+      // Live state flows in this turn while it waits for the commit; the committed chunks follow.
+      return new ReadableStream<UIMessageChunk>({
+        async start(controller) {
+          sink = (c) => controller.enqueue(c as UIMessageChunk);
+          try {
+            await commitWait(responseTurnId, abortSignal);
+            const chunks = await committed(responseTurnId);
+            sink = null;
+            for (const c of chunks) controller.enqueue(c);
+            controller.close();
+          } catch (error) {
+            sink = null;
+            controller.error(error);
+          }
+        },
+        cancel() {
+          sink = null;
+        }
+      });
     },
     async reconnectToStream() {
       // Nothing to resume: answers are committed turns, read again from the conversation.

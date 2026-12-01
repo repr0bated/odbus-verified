@@ -15,7 +15,8 @@
   import ChatPanel from '../app/ChatPanel.svelte';
   import ChatbotRender from './ChatbotRender.svelte';
   import { builtInSkeleton, builtInSurfaces, pageSurfaces, splitSpec, type Skeleton, type Slot, type Surface } from './skeleton';
-  import { chatbotView, sealedSurfaces, session } from '../app/connect';
+  import { chatbotState, chatbotView, sealedSurfaces, session } from '../app/connect';
+  import { foldState } from '../chat/state-stream';
 
   let { children }: { children: Snippet } = $props();
 
@@ -60,7 +61,7 @@
   <div class="body">{@render children()}</div>
   <ChatDock bind:size title="Chat" top="var(--frame-top)" bottom="var(--nav-h)">
     {#if $session}
-      <ChatPanel session={$session} onview={(s) => chatbotView.set(s)} />
+      <ChatPanel session={$session} onview={(s) => chatbotView.set(s)} onstate={(c) => chatbotState.update((t) => foldState(t, c))} />
     {:else}
       <p class="placeholder display">Connecting…</p>
     {/if}

@@ -4,14 +4,26 @@
   import { Chat } from '@ai-sdk/svelte';
   import { buildSpecFromParts, getTextFromParts, type Spec } from '@json-render/svelte';
   import { ChatDeliveryUnconfirmed, doorChatTransport } from '../chat/transport';
+  import { chatbotStateStream, isStateChunk, type StateChunk } from '../chat/state-stream';
   import type { Session } from './session';
 
-  let { session, conversationId = '', onview, incoming = null }: { session: Session; conversationId?: string; onview: (spec: Spec) => void; incoming?: { id: number; text: string } | null } = $props();
+  let { session, conversationId = '', onview, onstate = () => {}, incoming = null }: { session: Session; conversationId?: string; onview: (spec: Spec) => void; onstate?: (chunk: StateChunk) => void; incoming?: { id: number; text: string } | null } = $props();
   let lastIncoming = 0;
 
   // svelte-ignore state_referenced_locally
+  // The chatbot is one continuous turn: live state rides in it as transient data-state chunks
+  // (in an open message turn via onData, between turns via onState), so the chat stays one unit.
   const chat = new Chat({
-    transport: doorChatTransport({ call: (p, m, a) => session.call(p, m, a), conversationId: () => conversationId || session.conversation(), waitForCommit: session.waitForCommit })
+    transport: doorChatTransport({
+      call: (p, m, a) => session.call(p, m, a),
+      conversationId: () => conversationId || session.conversation(),
+      waitForCommit: session.waitForCommit,
+      state: chatbotStateStream(session),
+      onState: (c) => onstate(c)
+    }),
+    onData: (part) => {
+      if (isStateChunk(part)) onstate(part);
+    }
   });
   let text = $state('');
 
