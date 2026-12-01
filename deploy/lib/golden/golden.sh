@@ -10,7 +10,8 @@ LC_ALL=C
 export LC_ALL
 umask 022
 SCRIPT_DIR=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)
-APPLY=0 WITH_BUILD=0 VERB=plan MOUNT_POINT=
+APPLY=0 WITH_BUILD=0 VERB=plan MOUNT_POINT= STAGE=
+STAGE_FILE=${GOLDEN_STAGE_FILE:-/etc/op-dbus/env/OP_RELEASE_STAGE}
 JOBS=${GOLDEN_CARGO_JOBS:-}
 die() { printf 'golden: %s\n' "$*" >&2; exit 1; }
 log() { printf 'golden: %s\n' "$*"; }
@@ -86,7 +87,7 @@ atomic_state() {
 }
 usage() {
     cat <<'EOF'
-Usage: golden.sh [--apply|--dry-run] [--with-build] [--jobs N] [--mount PATH] [--force] [--allow-catalog-change] VERB
+Usage: golden.sh [--apply|--dry-run] [--with-build] [--jobs N] [--mount PATH] [--force] [--allow-catalog-change] [--stage development|production] VERB
 Verbs: status plan init build seal cut release rotate rollback catalog-prepare mount-overlay activate activate-fuse deploy project recover
 init verifies the existing writable @opdbus-system-a; it never creates an OS.
 build bind-mounts GOLDEN_SOURCE_REPO (default /srv/git/odbus-verified) at
@@ -100,6 +101,9 @@ plugin version mismatch (--allow-catalog-change) and an already-built commit (--
 seal separately reviews plugin removals and seals/stages inside the build OS.
 cut refuses unless the repo digest equals the execution receipt, then creates a
 unique readonly @upper/<release>/os and retains every old release.
+--stage (activate/deploy) records the release stage the bridge reads from
+/etc/op-dbus/env/OP_RELEASE_STAGE. Human approval of chat mutations is on only
+in production; without the flag the recorded stage is kept (none recorded = development).
 rollback transacts the complete prior owner selection (binaries + UI); recover retries an incomplete restore.
 project journals the boot opblob projection and admin-down FUSE pins onto the current live release.
 Settings: /etc/op-dbus/env/GOLDEN_{HOST_MOUNT,WORK,ROOT,FSID,WORK_UUID,UPPER_UUID,SOURCE_REPO,UI_REPO,UI_SOURCE}.
@@ -118,6 +122,7 @@ parse_args() {
             --allow-catalog-change) ALLOW_CATALOG_CHANGE=1 ;;
             --jobs) [[ $# -ge 2 ]] || die 'missing jobs'; JOBS=$2; shift ;;
             --mount) [[ $# -ge 2 ]] || die 'missing mount'; MOUNT_POINT=$2; shift ;;
+            --stage) [[ $# -ge 2 ]] || die 'missing stage'; STAGE=$2; shift ;;
             -h|--help) usage; exit 0 ;;
             --*) die "unsupported flag: $1" ;;
             *) [[ $selected == 0 ]] || die 'only one verb accepted'; VERB=$1; selected=1 ;;
@@ -126,6 +131,7 @@ parse_args() {
     done
     [[ -n $JOBS ]] || JOBS=$(setting GOLDEN_CARGO_JOBS 2)
     [[ $JOBS =~ ^[1-9][0-9]*$ ]] || die 'jobs must be positive'
+    case $STAGE in ''|development|production) ;; *) die 'stage must be development or production';; esac
     case $VERB in status|plan|init|build|seal|cut|release|rotate|rollback|catalog-prepare|mount-overlay|activate|activate-fuse|deploy|project|recover) ;; *) die "unknown verb: $VERB";; esac
 }
 print_status() {
@@ -302,7 +308,23 @@ do_deploy() {
     if [[ $APPLY != 1 ]]; then do_cut; would 'transact candidate overlay/services/FUSE, then publish boot selection last'; return; fi
     do_cut
     do_catalog_prepare
+    record_stage
     deploy_candidate
+}
+# The release stage is the operator's, given at deployment; the bridge reads it
+# at start (activation restarts it). Root-owned 0600, written atomically.
+print_stage() {
+    local recorded=none
+    [[ ! -f $STAGE_FILE ]] || recorded=$(cat "$STAGE_FILE")
+    log "release stage: recorded=$recorded requested=${STAGE:-keep}"
+}
+record_stage() {
+    [[ -n $STAGE ]] || { print_stage; return 0; }
+    local tmp="$STAGE_FILE.tmp.$$"
+    install -m 600 -o root -g root /dev/null "$tmp"
+    printf '%s\n' "$STAGE" >"$tmp"
+    mv -T -- "$tmp" "$STAGE_FILE"
+    log "release stage recorded: $STAGE"
 }
 . "$SCRIPT_DIR/activate.sh"
 . "$SCRIPT_DIR/build-receipt.sh"
@@ -330,7 +352,7 @@ main() {
         catalog-prepare) do_catalog_prepare ;;
         mount-overlay) do_mount_overlay ;;
         activate|activate-fuse)
-            if [[ $APPLY == 1 ]]; then deploy_candidate; else act_print_plan; fi
+            if [[ $APPLY == 1 ]]; then record_stage; deploy_candidate; else print_stage; act_print_plan; fi
             ;;
         recover) do_recover ;;
         project) do_project ;;

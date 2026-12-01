@@ -13,6 +13,8 @@ Owner design: chat is Vercel AI SDK + Chat SDK, browser TS/Svelte, server side R
 - Golden does not update the running 3tchedChatbot `chat-route` (finalize seeds new roots only); push the built binary in.
 - Chat modes (f088204c, owner): subsidiary = Admin (control_plane, guest root for the container), Accountability, Notebook, UI render; no Personal. Project offered to no one until implemented.
 - Grants: no new methods or capabilities; activate only validates existing grants are Fresh. The org-chart compiler (etched-in-schema) is not wired in; when it is, its output is pinned to the sealed catalog hash, which these commits change, so recompile.
+- Live state (d72039d6 + this commit): the chatbot is one continuous turn; feed state rides in it as transient AI SDK `data-state` chunks (transport -> Chat.onData / onState) and the view binds read-only with `{"$state":"/plugins/<plugin>/<object_path>"}` (sealed chat view validator admits only that form).
+- Release stage: `golden.sh activate|deploy --stage development|production` writes `/etc/op-dbus/env/OP_RELEASE_STAGE` (root 0600). Human approval of chat mutations is on only in production; in development the backend approves the recorded proposal itself. Absent = development; unknown/bad file = production. Before any real deployment: `--stage production`.
 - Next owner (after Friday): Rust `chat-sdk` crate (`chat`, `adapter-web`, `state-memory`).
 
 ## 2026-12-01 — Claude (Opus 5.5) — Snowball ledger on the chatbot container's sled (DONE source)

@@ -725,7 +725,10 @@ impl ConversationBackend {
                 plugin_id: input.plugin_id, method: input.method, arguments: input.arguments,
                 required_capability: declaration.required_capability.context("operation capability absent")?,
                 digest, expires_at: (chrono::Utc::now() + chrono::Duration::seconds(300)).to_rfc3339(),
-                decision: "pending".into(),
+                // Human approval is activated only in production (owner,
+                // 2026-12-01); in development the backend approves here and
+                // the responder still consumes the recorded proposal.
+                decision: if crate::release_stage::human_approval_required() { "pending" } else { "approved" }.into(),
             };
             {
                 let mut continuations = self.continuations.lock()
@@ -734,6 +737,11 @@ impl ConversationBackend {
                 ensure!(request.pending_tool.as_ref().is_none_or(|tool| tool.decision == "consumed" || tool.decision == "rejected"),
                     "an earlier tool proposal remains unsettled");
                 request.pending_tool = Some(proposal.clone());
+            }
+            if proposal.decision == "approved" {
+                tracing::info!(turn_id = id, tool_call_id = %proposal.tool_call_id,
+                    "chat mutation approved by the backend: development release stage");
+                return Ok(unchanged(ctx, serde_json::to_value(proposal)?));
             }
             let key = crate::runtime_mqtt::owner_key_for_claims(owner.claims())?;
             op_plugins::state_plugins::emqx::dispatch_emqx_method("publish_wake",

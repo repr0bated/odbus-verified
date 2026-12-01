@@ -5,8 +5,12 @@
 //! exact export in `json_render_chat_canvas_contract.rs`, and this module
 //! turns it into the sealed `chat_canvas_profile` field and its validator.
 //! It is distinct from `canvas_profile`, the interactive Gemma workspace
-//! profile, and it admits no actions, bindings or state: a chat canvas is a
-//! static composition.
+//! profile, and it admits no actions, events or writable state. The one dynamic
+//! form it admits is a read-only live-state binding: a prop value may be
+//! `{"$state": "/plugins/<plugin_id>/<object_path>"}` (owner, 2026-12-01: a view
+//! served from schema needs state to be accurate). It resolves against the
+//! chatbot's own feed, which holds only what the mount discloses to the
+//! identity, so a binding can show nothing that is not already there.
 use super::ComponentDecl;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -295,7 +299,7 @@ impl ChatCanvasValidator {
                 .or_else(|| pending_props.get(name))
                 .with_context(|| format!("Invalid Canvas component: {name}"))?;
             ensure!(
-                object["props"].is_object() && validator.is_valid(&object["props"]),
+                props_valid(validator, &object["props"])?,
                 "Invalid Canvas component: {name}"
             );
             if let Some(children) = object.get("children") {
@@ -330,6 +334,63 @@ impl ChatCanvasValidator {
         );
         Ok(())
     }
+}
+
+/// Root of every read-only binding: the chatbot's feed tree.
+pub const STATE_BINDING_ROOT: &str = "/plugins/";
+const MAX_STATE_POINTER: usize = 512;
+
+/// Props are valid against the component's sealed schema, where each
+/// read-only binding stands for whatever value the feed holds: schema errors
+/// located exactly at a binding are not the composition's errors.
+fn props_valid(validator: &jsonschema::Validator, props: &Value) -> Result<bool> {
+    if !props.is_object() {
+        return Ok(false);
+    }
+    let mut probe = props.clone();
+    let mut bound = BTreeSet::new();
+    collect_bindings(&mut probe, String::new(), &mut bound)?;
+    if bound.is_empty() {
+        return Ok(validator.is_valid(props));
+    }
+    Ok(validator
+        .iter_errors(&probe)
+        .all(|error| bound.contains(&error.instance_path.to_string())))
+}
+
+fn collect_bindings(value: &mut Value, at: String, bound: &mut BTreeSet<String>) -> Result<()> {
+    match value {
+        Value::Object(map) => {
+            if map.keys().any(|key| key.starts_with('$')) {
+                let pointer = map.get("$state").and_then(Value::as_str);
+                ensure!(
+                    map.len() == 1 && pointer.is_some_and(valid_state_pointer),
+                    "Canvas props may only bind read-only live state ({{\"$state\": \"/plugins/...\"}})"
+                );
+                *value = Value::Null;
+                bound.insert(at);
+                return Ok(());
+            }
+            for (key, child) in map.iter_mut() {
+                let segment = key.replace('~', "~0").replace('/', "~1");
+                collect_bindings(child, format!("{at}/{segment}"), bound)?;
+            }
+        }
+        Value::Array(items) => {
+            for (index, child) in items.iter_mut().enumerate() {
+                collect_bindings(child, format!("{at}/{index}"), bound)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn valid_state_pointer(pointer: &str) -> bool {
+    pointer.len() > STATE_BINDING_ROOT.len()
+        && pointer.len() <= MAX_STATE_POINTER
+        && pointer.starts_with(STATE_BINDING_ROOT)
+        && !pointer.chars().any(char::is_control)
 }
 
 fn valid_id(id: &str) -> Result<()> {
@@ -398,6 +459,36 @@ mod tests {
     #[test]
     fn accepts_a_catalog_composition() {
         validator().validate(&sample()).unwrap();
+    }
+
+    #[test]
+    fn admits_read_only_live_state_bindings_only() {
+        let validator = validator();
+        let (id, prop) = sample()["elements"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .find_map(|(id, element)| {
+                element["props"]
+                    .as_object()
+                    .and_then(|props| props.iter().find(|(_, v)| v.is_string()).map(|(k, _)| (id.clone(), k.clone())))
+            })
+            .expect("sample has a string prop");
+        let mut bound = sample();
+        bound["elements"][&id]["props"][&prop] = json!({"$state": "/plugins/net/~1org~1opdbus~1plugins~1net"});
+        validator.validate(&bound).unwrap();
+        for refused in [
+            json!({"$bindState": "/plugins/net/x"}),
+            json!({"$state": "/secrets/x"}),
+            json!({"$state": "/plugins/"}),
+            json!({"$state": "/plugins/net/x", "$else": 1}),
+            json!({"$cond": {"$state": "/plugins/net/x"}, "$then": "a", "$else": "b"}),
+            json!({"$template": "${/plugins/net/x}"}),
+        ] {
+            let mut spec = sample();
+            spec["elements"][&id]["props"][&prop] = refused.clone();
+            assert!(validator.validate(&spec).is_err(), "{refused}");
+        }
     }
 
     #[test]

@@ -119,6 +119,7 @@ pub(crate) mod runtime_sled_ledger;
 pub(crate) mod runtime_snowball_identity;
 #[path = "chat_mode_policy.rs"]
 pub(crate) mod chat_mode_policy;
+pub(crate) mod release_stage;
 #[path = "exchange_point.rs"]
 pub(crate) mod exchange_point;
 #[cfg(test)]
