@@ -3,6 +3,11 @@
 set -euo pipefail
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
+# Digests (UI tree, catalog, preflight) hash `sort` output; pin the collation so
+# a release hashed from one shell verifies from another (release 384 was hashed
+# under C, then recover ran under en_US.UTF-8 and refused it).
+LC_ALL=C
+export LC_ALL
 umask 022
 SCRIPT_DIR=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)
 APPLY=0 WITH_BUILD=0 VERB=plan MOUNT_POINT=
