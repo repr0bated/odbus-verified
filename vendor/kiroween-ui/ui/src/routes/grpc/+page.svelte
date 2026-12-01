@@ -1,7 +1,7 @@
 <script lang="ts">
-  // The sealed /grpc surface ("gRPC Diagnostics", schema plugin-service): read-only. Lists the
-  // plugins and methods this identity's catalog view exposes (`fuse.get_catalog`) and whether each
-  // is currently granted. Nothing here calls a listed method.
+  // The sealed /grpc surface (schema plugin-service): read-only. Lists the plugins and methods this
+  // identity's catalog view exposes (`fuse.get_catalog`). Grants are the backend's; nothing about
+  // them is shown here, and nothing here calls a listed method.
   import { connect } from '../../lib/app/connect';
   import type { CatalogOperation, Receipt } from '../../lib/door/types';
   import type { Session } from '../../lib/app/session';
@@ -69,10 +69,7 @@
               <summary><strong>{p.plugin_id}</strong> <small>{p.operations.length} methods{p.state ? ` · ${p.state}` : ''}</small></summary>
               <ul>
                 {#each p.operations as o (o.method)}
-                  <li class:granted={o.currently_granted}>
-                    <code>{o.method}</code>
-                    <span>{o.currently_granted ? 'granted' : 'not granted'}</span>
-                  </li>
+                  <li><code>{o.method}</code></li>
                 {/each}
               </ul>
             </details>
@@ -92,7 +89,5 @@
   summary { cursor: pointer; padding: 0.4rem 0.6rem; }
   ul { list-style: none; margin: 0; padding: 0 0.6rem 0.5rem; }
   li { display: flex; justify-content: space-between; gap: 1rem; padding: 0.15rem 0; border-top: 1px dashed var(--ink); }
-  li span { font-weight: 700; color: var(--pop-red); }
-  li.granted span { color: var(--ink); }
   .err { color: var(--pop-red); font-weight: 700; }
 </style>
