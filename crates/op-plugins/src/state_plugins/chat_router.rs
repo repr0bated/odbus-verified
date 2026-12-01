@@ -1222,27 +1222,29 @@ impl ChatRouterPlugin {
                     },
                     UiSurface {
                         path: "/grpc".to_string(),
-                        name: "gRPC Diagnostics".to_string(),
+                        name: "gRPC".to_string(),
                         schema: "plugin-service".to_string(),
-                        purpose: String::new(),
+                        purpose: "read-only: plugins and methods in this identity's catalog view".to_string(),
                     },
+                    // The model picker. The UI only sets the chat mode and the model
+                    // the backend uses; it is also the Shell's top drawer.
                     UiSurface {
                         path: "/models".to_string(),
-                        name: "Routable Models".to_string(),
+                        name: "Models".to_string(),
                         schema: "chat_router.providers".to_string(),
-                        purpose: "vite, svelte-kit, json-render, ai-sdk, chat-sdk".to_string(),
+                        purpose: "set the chat mode and the model the backend uses".to_string(),
                     },
-                    // The default page skeleton the subsidiary UI loads first. The
-                    // purpose is the layout: the canvas fills the window, the model
-                    // and mode picker is a drawer on the top edge, the chat is a
-                    // drawer on the bottom edge, and a nav row sits below the chat.
-                    // Slots marked "render": "chatbot" show only what the chatbot
-                    // renders; a canvas spec element keyed by a slot id goes there.
+                    // The default page skeleton the subsidiary UI loads first. There is
+                    // no canvas: the chatbot fills the window and what it renders is its
+                    // own background, with the conversation over it. The model picker
+                    // (/models) is a drawer on the top edge; the nav row at the bottom
+                    // shows only what the chatbot renders there (a spec element keyed
+                    // by the slot id).
                     UiSurface {
                         path: "/".to_string(),
                         name: "Shell".to_string(),
-                        schema: "json_render.canvas".to_string(),
-                        purpose: r#"{"skeleton":1,"slots":[{"id":"canvas","kind":"canvas","render":"chatbot"},{"id":"picker","kind":"drawer","edge":"top","open":false,"height":0.3,"holds":"model_mode"},{"id":"chat","kind":"drawer","edge":"bottom","open":false,"height":0.4,"holds":"chat"},{"id":"nav","kind":"row","edge":"bottom","below":"chat","render":"chatbot"}]}"#.to_string(),
+                        schema: "json_render.chatbot".to_string(),
+                        purpose: r#"{"skeleton":2,"slots":[{"id":"chatbot","kind":"chatbot","fills":"window","surface":"/chat"},{"id":"picker","kind":"drawer","edge":"top","open":false,"height":0.3,"surface":"/models"},{"id":"nav","kind":"row","edge":"bottom","render":"chatbot"}]}"#.to_string(),
                     },
                 ],
                 structured_output: StructuredOutput {

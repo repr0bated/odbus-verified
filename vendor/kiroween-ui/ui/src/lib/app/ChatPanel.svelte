@@ -1,6 +1,6 @@
 <script lang="ts">
   // The chat, as the AI SDK Chat class over the door transport. Views travel as data-spec parts
-  // and are handed to the canvas; text shows in speech balloons.
+  // and become the chatbot's own background (there is no canvas); text shows in speech balloons.
   import { Chat } from '@ai-sdk/svelte';
   import { buildSpecFromParts, getTextFromParts, type Spec } from '@json-render/svelte';
   import { ChatDeliveryUnconfirmed, doorChatTransport } from '../chat/transport';

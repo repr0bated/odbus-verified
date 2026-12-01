@@ -2,9 +2,10 @@
   export type DockSize = 'min' | 'normal' | 'max';
 </script>
 <script lang="ts">
-  // The chat floats over the canvas in the bottom-right corner, so the canvas stays visible behind
-  // it. Three sizes: minimized (only the pull tab shows), normal (a corner window) and maximized
-  // (most of the window, for long answers). The size stays in memory only.
+  // The collapsible chat box, shared by every surface. It floats in the bottom-right corner over
+  // what the chatbot renders (there is no canvas; that view is the chatbot's own background).
+  // Three sizes: minimized (only the pull tab shows), normal (a corner window) and full screen
+  // (everything below the top bar, toggled by a button). The size stays in memory only.
   import type { Snippet } from 'svelte';
   let {
     size = $bindable<DockSize>('min'),
@@ -45,8 +46,8 @@
       <strong>{title}</strong>
       <span class="controls">
         <button type="button" onclick={minimize} aria-label="Minimize chat" title="Minimize">–</button>
-        <button type="button" onclick={maximize} aria-label={size === 'max' ? 'Restore chat size' : 'Maximize chat'} title={size === 'max' ? 'Restore' : 'Maximize'}>
-          {size === 'max' ? '❐' : '□'}
+        <button type="button" onclick={maximize} aria-pressed={size === 'max'} aria-label={size === 'max' ? 'Exit full screen' : 'Full screen chat'} title={size === 'max' ? 'Exit full screen' : 'Full screen'}>
+          {size === 'max' ? '🗗' : '⛶'}
         </button>
       </span>
     </header>
@@ -66,13 +67,15 @@
     pointer-events: none;
   }
   .dock > * { pointer-events: auto; }
+  /* Full screen: the chat takes everything below the top bar (the model picker stays reachable). */
   .dock[data-size='max'] {
-    left: 50%;
-    right: auto;
-    transform: translateX(-50%);
-    width: min(72rem, calc(100vw - 2rem));
-    top: calc(var(--dock-top) + 0.75rem);
+    left: 0;
+    right: 0;
+    width: auto;
+    top: var(--dock-top);
+    bottom: var(--dock-bottom);
   }
+  .dock[data-size='max'] .tab { display: none; }
   .tab {
     border: 3px solid var(--ink);
     border-bottom: none;
@@ -98,7 +101,7 @@
     animation: rise 220ms cubic-bezier(0.22, 1, 0.36, 1);
   }
   .window[hidden] { display: none; }
-  .dock[data-size='max'] .window { height: auto; flex: 1; min-height: 0; }
+  .dock[data-size='max'] .window { height: auto; flex: 1; min-height: 0; box-shadow: none; }
   .bar {
     display: flex;
     justify-content: space-between;

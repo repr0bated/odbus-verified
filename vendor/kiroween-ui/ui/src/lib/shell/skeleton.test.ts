@@ -1,16 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { builtInSkeleton, skeletonFrom, splitSpec } from './skeleton';
+import { builtInSkeleton, pageSurfaces, skeletonFrom, splitSpec, surfacesFrom } from './skeleton';
+
+const shell = { path: '/', name: 'Shell', schema: 'json_render.chatbot', purpose: JSON.stringify(builtInSkeleton) };
+const chat = { path: '/chat', name: 'Chat', schema: 'chat_router.chat', purpose: 'vite' };
 
 describe('page skeleton', () => {
   it('reads the Shell surface purpose', () => {
-    const surfaces = [{ name: 'Chat', purpose: 'vite' }, { name: 'Shell', purpose: JSON.stringify(builtInSkeleton) }];
-    expect(skeletonFrom(surfaces)).toEqual(builtInSkeleton);
+    expect(skeletonFrom([chat, shell])).toEqual(builtInSkeleton);
   });
-  it('returns null without a Shell surface or with a bad purpose', () => {
-    expect(skeletonFrom([{ name: 'Chat', purpose: 'vite' }])).toBeNull();
-    expect(skeletonFrom([{ name: 'Shell', purpose: 'not json' }])).toBeNull();
+  it('has no canvas: the chatbot fills the window', () => {
+    expect(builtInSkeleton.slots.some((s) => (s as { kind: string }).kind === 'canvas')).toBe(false);
+    expect(builtInSkeleton.slots[0]).toMatchObject({ kind: 'chatbot', fills: 'window' });
   });
-  it('moves the nav element out of the canvas', () => {
+  it('returns null without a Shell surface, with a bad purpose, or with the old version', () => {
+    expect(skeletonFrom([chat])).toBeNull();
+    expect(skeletonFrom([{ ...shell, purpose: 'not json' }])).toBeNull();
+    expect(skeletonFrom([{ ...shell, purpose: JSON.stringify({ skeleton: 1, slots: [] }) }])).toBeNull();
+  });
+  it('lists the sealed surfaces and leaves the Shell out of navigation', () => {
+    const list = surfacesFrom([shell, chat, { path: '/models', name: 'Models' }, 'junk']);
+    expect(list?.map((s) => s.path)).toEqual(['/', '/chat', '/models']);
+    expect(pageSurfaces(list ?? []).map((s) => s.path)).toEqual(['/chat', '/models']);
+    expect(surfacesFrom([])).toBeNull();
+  });
+  it('moves the nav element out of the chatbot view', () => {
     const spec = {
       root: 'page',
       elements: {
@@ -19,12 +32,12 @@ describe('page skeleton', () => {
         nav: { type: 'ButtonGroup', props: {}, children: [] }
       }
     };
-    const { canvas, slots } = splitSpec(spec as never, ['nav']);
+    const { chatbot, slots } = splitSpec(spec as never, ['nav']);
     expect((slots.nav as unknown as { root: string }).root).toBe('nav');
-    expect((canvas as unknown as typeof spec).elements.page.children).toEqual(['hello']);
+    expect((chatbot as unknown as typeof spec).elements.page.children).toEqual(['hello']);
   });
-  it('leaves a spec without slot elements on the canvas', () => {
+  it('leaves a spec without slot elements on the chatbot', () => {
     const spec = { root: 'a', elements: { a: { type: 'Text', props: { text: 'x' } } } };
-    expect(splitSpec(spec as never, ['nav'])).toEqual({ canvas: spec, slots: {} });
+    expect(splitSpec(spec as never, ['nav'])).toEqual({ chatbot: spec, slots: {} });
   });
 });

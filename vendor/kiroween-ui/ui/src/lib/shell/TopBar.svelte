@@ -1,17 +1,27 @@
 <script lang="ts">
-  // The top bar, with the model and chat-mode picker as a pull-down drawer under it. The canvas
-  // scrolls beneath both.
+  // The top bar: links to the sealed ui_surfaces, and the model and chat-mode picker (the /models
+  // surface) as a pull-down drawer under it. The chatbot fills the window beneath both.
   import type { Snippet } from 'svelte';
+  import type { Surface } from './skeleton';
   let {
     open = $bindable(false),
     title = 'Subsidiary',
+    surfaces = [],
+    current = '',
     children
-  }: { open?: boolean; title?: string; children?: Snippet } = $props();
+  }: { open?: boolean; title?: string; surfaces?: Surface[]; current?: string; children?: Snippet } = $props();
   const drawerId = $props.id();
 </script>
 <header class="top">
   <div class="bar">
     <div class="brand"><span class="badge display">Pop!</span><h1 class="display">{title}</h1></div>
+    {#if surfaces.length}
+      <nav class="surfaces" aria-label="Surfaces">
+        {#each surfaces as s (s.path)}
+          <a class="display" href={s.path} aria-current={current === s.path ? 'page' : undefined}>{s.name}</a>
+        {/each}
+      </nav>
+    {/if}
     {#if children}
       <button type="button" class="toggle display" aria-expanded={open} aria-controls={drawerId} onclick={() => (open = !open)}>
         Model and mode <span aria-hidden="true">{open ? '▲ Close' : '▼ Picker'}</span>
@@ -38,6 +48,16 @@
     border-bottom: var(--outline);
   }
   .brand { display: flex; align-items: center; gap: 0.75rem; }
+  .surfaces { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+  .surfaces a {
+    color: var(--ink);
+    background: var(--paper);
+    border: 3px solid var(--ink);
+    box-shadow: 3px 3px 0 var(--ink);
+    padding: 0.2rem 0.7rem;
+    text-decoration: none;
+  }
+  .surfaces a[aria-current='page'] { background: var(--pop-yellow); }
   h1 { margin: 0; font-size: clamp(1.2rem, 2.5vw, 1.8rem); text-shadow: 3px 3px 0 var(--ink); }
   .badge { background: var(--pop-yellow); color: var(--ink); border: 3px solid var(--ink); padding: 0.1rem 0.5rem; transform: rotate(-4deg); }
   .toggle {
