@@ -18,6 +18,8 @@ Owner design: chat is Vercel AI SDK + Chat SDK, browser TS/Svelte, server side R
 - Deployed 2026-12-01: release 395 (8ca054f0), `--stage development`. ed743cba (393) failed activation on "state schema pin mismatch for chat_response" and rolled back; fixed by keeping stored names `canvas`/`canvas_schema_hash` and release-391 pin exceptions (core_persistence.rs).
 - chat-route 8ca054f0 (c4b86db8) installed in 3tchedChatbot; previous kept as `/usr/local/bin/chat-route.prev` (211504c0).
 - Seed: new containers use `@ubuntu-user-20261201b` (UUID 2750da0a, ID 345; 8ca054f0 guest binaries incl. chat-route; manifest `/usr/share/op-dbus/seed-release.json`). Pins in /etc/op-dbus/env, previous kept as `*.pre-20261201` (`@ubuntu-user-20261124`). Existing containers are unchanged snapshots of their seed. `@ubuntu-user-20261201` (ed743cba binaries, writes `view`) is unused and must not be pinned.
+- kiroween is an LXD container (not Incus; the bridge's Incus lookup 404s on it). Updated to release 395 with `~/provisioning/runs/kiroween-update-395.sh`: op-grpc-bridge, op-tunnel-door, UI (old kept as `*.pre-395`). Browser: https://10.0.0.2:20001/ (UI version 1796128413537).
+- op-web-entry (10.0.0.2:8080) was disabled with no deploy re-enabling it (`act_ensure_web_entry` is never called); re-enabled 2026-12-01 but `/` returns 404 there (relays to 3tchedChatbot's door). Not fixed.
 - Next owner (after Friday): Rust `chat-sdk` crate (`chat`, `adapter-web`, `state-memory`).
 
 ## 2026-12-01 — Claude (Opus 5.5) — Snowball ledger on the chatbot container's sled (DONE source)
