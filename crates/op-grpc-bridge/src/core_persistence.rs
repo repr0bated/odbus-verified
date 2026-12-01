@@ -530,6 +530,20 @@ impl PersistentCore {
         const CHAT_ROUTER_PRE_SHELL_BLOB: &str = "7bceb47859738c903d9e148f536edd4e321f5a8b363f71e410b8253d2e355ce8";
         const CHAT_ROUTER_PRE_SHELL_CONTRACT: &str = "74e9cdfe8d5cd6fbf7abfc4a9ce4805e98b053b0e9ea0e5a8b9631e663da9fa1";
         const CHAT_ROUTER_SHELL_CONTRACT: &str = "1da9e67e80b81e0bafcd7fcfe2cb1cf8efdaec6cd7c8c031d3a059d676eb3d39";
+        // Release 391 -> AI SDK chat (2026-12-01). chat_response adds only the
+        // optional `ui_message_chunks` property (nothing removed, changed or
+        // required; stored names stay `canvas`/`canvas_schema_hash`), and
+        // chat_router changes only `ui_surfaces` default/example values. A
+        // tree pinned in release 391 stays valid verbatim; keep its ledger and
+        // state hash until a normal write replaces it. Hashes are from opblob
+        // seal-plugins of release 391 and of this source; the method
+        // reproduces TUNNEL_V1_1_CONTRACT.
+        const CHAT_RESPONSE_R391_BLOB: &str = "506ccd7e41d50a314d104ba43d736b65ad61aff513554704092284bfb567a542";
+        const CHAT_RESPONSE_R391_CONTRACT: &str = "af6b70215346fac27c84b48cdf53d897757a59a52605a2516837236167b97c60";
+        const CHAT_RESPONSE_AI_SDK_CONTRACT: &str = "f19db5da57549ff49a89d1c10ae24c13e74b11664c667ae8930789c1e74016df";
+        const CHAT_ROUTER_R391_BLOB: &str = "c9a0fada74558024009627fa6fce4c009d96d2ad0f0d83215f1f6d22f1700ee7";
+        const CHAT_ROUTER_R391_CONTRACT: &str = "167eacd691e9f3b741fb809b908a942efab457503e064ecd945cdeb9508dbdcd";
+        const CHAT_ROUTER_SURFACES_CONTRACT: &str = "92d561f252cc41460d148f2c79c302a736f6cd85960e88f83112587139d57751";
         let selected = catalog
             .plugin(plugin_id)
             .context("plugin absent from admitted catalog")?;
@@ -541,7 +555,13 @@ impl PersistentCore {
                     && matches!(expected, TUNNEL_V1_BLOB | TUNNEL_V1_CONTRACT))
                 || (persisted_projection && plugin_id == "chat_router"
                     && contract == CHAT_ROUTER_SHELL_CONTRACT
-                    && matches!(expected, CHAT_ROUTER_PRE_SHELL_BLOB | CHAT_ROUTER_PRE_SHELL_CONTRACT)),
+                    && matches!(expected, CHAT_ROUTER_PRE_SHELL_BLOB | CHAT_ROUTER_PRE_SHELL_CONTRACT))
+                || (persisted_projection && plugin_id == "chat_response"
+                    && contract == CHAT_RESPONSE_AI_SDK_CONTRACT
+                    && matches!(expected, CHAT_RESPONSE_R391_BLOB | CHAT_RESPONSE_R391_CONTRACT))
+                || (persisted_projection && plugin_id == "chat_router"
+                    && contract == CHAT_ROUTER_SURFACES_CONTRACT
+                    && matches!(expected, CHAT_ROUTER_R391_BLOB | CHAT_ROUTER_R391_CONTRACT)),
             "state schema pin mismatch for {plugin_id}"
         );
         let current = Catalog::sealed_plugin(&self.catalog_dir, plugin_id)?;

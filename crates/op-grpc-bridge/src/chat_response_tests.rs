@@ -312,7 +312,7 @@ async fn responses_bind_to_the_designated_responder_once_into_the_human_scope() 
         serde_json::json!({
             "turn_id": turn_id, "message": text, "message_type": "success",
             "related_actions": ["workflows.query_workflows"],
-            "view": view(PRIVATE_VIEW),
+            "canvas": view(PRIVATE_VIEW),
         })
     };
 
@@ -330,7 +330,7 @@ async fn responses_bind_to_the_designated_responder_once_into_the_human_scope() 
     assert!(refused.contains("not open"), "{refused}");
     // An invalid view rejects the whole response and leaves the turn open.
     let mut invalid = respond(PRIVATE_MESSAGE);
-    invalid["view"]["elements"]["root"]["type"] = serde_json::json!("Card");
+    invalid["canvas"]["elements"]["root"]["type"] = serde_json::json!("Card");
     let refused = error_of(call(&f, &f.agent, "respond_to_user", invalid).await);
     assert!(refused.contains("view rejected"), "{refused}");
     assert!(f.engine.chat_turns().is_open(turn.turn_id()));
@@ -351,7 +351,7 @@ async fn responses_bind_to_the_designated_responder_once_into_the_human_scope() 
     assert_eq!(committed["conversation_id"], conversation);
     assert_eq!(committed["turn_index"], 1);
     assert_eq!(committed["revision"], 3);
-    assert_eq!(committed["view_schema_hash"], renderer.schema_hash);
+    assert_eq!(committed["canvas_schema_hash"], renderer.schema_hash);
     let response_id = committed["response_id"].as_str().unwrap();
     assert_eq!(
         uuid::Uuid::parse_str(response_id)
@@ -567,7 +567,7 @@ async fn turns_chain_across_turns_and_a_later_session_of_the_same_principal() {
     .await
     .unwrap();
     assert_eq!(clarified["turn_index"], 3);
-    assert!(clarified.get("view_schema_hash").is_none());
+    assert!(clarified.get("canvas_schema_hash").is_none());
 
     // The human answers the clarification with their next message.
     let (_, third) = ask(&f, &f.human, &conversation, "br1", &f.agent)
@@ -742,7 +742,7 @@ async fn list_pending_turns_returns_turns_for_responder() {
             "turn_id": turn_id,
             "message": "All systems operational",
             "message_type": "success",
-            "view": view("status"),
+            "canvas": view("status"),
         }),
     )
     .await

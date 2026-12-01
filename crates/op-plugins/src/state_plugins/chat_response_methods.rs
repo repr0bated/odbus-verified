@@ -98,13 +98,14 @@ pub struct RespondToUserInput {
     pub related_actions: Vec<String>,
     #[serde(default)]
     #[schemars(
-        description = "Optional json-render view spec, validated against the sealed json_render Canvas profile; an invalid view rejects the whole response [PII]",
+        description = "Optional json-render Canvas spec, validated against the sealed json_render Canvas profile; an invalid canvas rejects the whole response [PII]",
         extend("x-opdbus-private" = true)
     )]
+    #[serde(rename = "canvas")]
     pub view: Option<serde_json::Map<String, serde_json::Value>>,
     #[serde(default)]
     #[schemars(
-        description = "Optional AI SDK v7 UIMessageChunk stream of this answer for the @ai-sdk/svelte client; its text must equal `message` and its only data part is `data-spec` carrying `view` [PII]",
+        description = "Optional AI SDK v7 UIMessageChunk stream of this answer for the @ai-sdk/svelte client; its text must equal `message` and its only data part is `data-spec` carrying `canvas` [PII]",
         extend("x-opdbus-private" = true)
     )]
     pub ui_message_chunks: Vec<serde_json::Value>,
@@ -119,7 +120,8 @@ pub struct RespondToUserOutput {
     pub turn_hash: String,
     /// Durable revision of the human's scope after this commit.
     pub revision: u64,
-    /// Sealed json_render schema hash the view was validated against.
+    /// Sealed json_render schema hash the canvas was validated against.
+    #[serde(rename = "canvas_schema_hash")]
     pub view_schema_hash: Option<String>,
 }
 
@@ -798,7 +800,7 @@ pub fn validate_turn(turn: &ChatTurn) -> Result<()> {
         "request_event_hash must be a hexadecimal chain hash"
     );
     match (&turn.view_schema_hash, turn.content.view()) {
-        (Some(hash), Some(_)) => validate_hash("view_schema_hash", hash)?,
+        (Some(hash), Some(_)) => validate_hash("canvas_schema_hash", hash)?,
         (None, None) => {}
         _ => anyhow::bail!("view_schema_hash must be present exactly when a view is"),
     }
@@ -1101,7 +1103,7 @@ mod tests {
 
     #[test]
     fn records_without_chunks_keep_their_hash() {
-        let before = serde_json::json!({"kind":"user_response","message":"m","message_type":"info","related_actions":[],"view":null});
+        let before = serde_json::json!({"kind":"user_response","message":"m","message_type":"info","related_actions":[],"canvas":null});
         let content: ResponseContent = serde_json::from_value(before.clone()).unwrap();
         assert_eq!(serde_json::to_value(&content).unwrap(), before);
     }

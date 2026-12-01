@@ -117,7 +117,7 @@ pub async fn process_pending_turn(backend: &MountedBackend, turn_id: &str) -> Re
                 }
                 stream.finish_step().finish(Some(ai_sdk::FinishReason::Stop));
                 let response = json!({"turn_id": turn_id, "message":message,
-                    "message_type":"info", "related_actions":actions, "view":view,
+                    "message_type":"info", "related_actions":actions, "canvas":view,
                     "ui_message_chunks": stream.to_json()});
                 let bytes = serde_json::to_vec(&response).map_err(|_| failure("response content"))?;
                 if !backend.guard().check_item(&bytes).is_clean() { return Err(failure("credential-bearing response")); }

@@ -9,7 +9,7 @@ describe('contentToChunks', () => {
       root: 'r',
       elements: { r: { type: 'Text', props: { text: 'hi', required_capability: 'secret.cap' }, children: [] } }
     };
-    const chunks = contentToChunks({ kind: 'user_response', message: 'Here you go', message_type: 'success', view }, 'm1');
+    const chunks = contentToChunks({ kind: 'user_response', message: 'Here you go', message_type: 'success', canvas: view }, 'm1');
     const types = chunks.map((c) => c.type);
     expect(types[0]).toBe('start');
     expect(types).toContain('data-spec');
@@ -34,7 +34,7 @@ describe('contentToChunks', () => {
       { type: 'finish-step' },
       { type: 'finish', finishReason: 'stop' }
     ];
-    const chunks = contentToChunks({ kind: 'user_response', message: 'Done', message_type: 'info', view: view, ui_message_chunks }, 'resp-1');
+    const chunks = contentToChunks({ kind: 'user_response', message: 'Done', message_type: 'info', canvas: view, ui_message_chunks }, 'resp-1');
     expect(chunks[0]).toEqual({ type: 'start', messageId: 'resp-1' });
     expect(chunks.filter((c) => c.type === 'start')).toHaveLength(1);
     expect(chunks.map((c) => c.type)).toContain('tool-input-available');

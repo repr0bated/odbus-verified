@@ -13,7 +13,8 @@ type Call = (plugin: string, method: string, args?: unknown) => Promise<Receipt>
 
 /** The committed answer's content, as `chat_response` defines it (ResponseContent). */
 export type ResponseContent =
-  | { kind: 'user_response'; message: string; message_type: string; view?: unknown; related_actions?: unknown[]; ui_message_chunks?: unknown[] }
+  // The stored field is `canvas` (sealed chat_response schema); it carries the chatbot's view.
+  | { kind: 'user_response'; message: string; message_type: string; canvas?: unknown; related_actions?: unknown[]; ui_message_chunks?: unknown[] }
   | { kind: 'clarification'; question: string; options?: unknown[]; context?: string | null; required_fields?: unknown[] }
   | { kind: 'refusal'; reason: string; category: string; alternatives?: unknown[] }
   | { kind: 'human_message'; message: string };
@@ -76,8 +77,8 @@ export function contentToChunks(content: ResponseContent, messageId: string): UI
   switch (content.kind) {
     case 'user_response':
       text(content.message);
-      if (content.view && typeof content.view === 'object') {
-        chunks.push({ type: 'data-spec', data: { type: 'flat', spec: stripCapabilities(content.view) } } as UIMessageChunk);
+      if (content.canvas && typeof content.canvas === 'object') {
+        chunks.push({ type: 'data-spec', data: { type: 'flat', spec: stripCapabilities(content.canvas) } } as UIMessageChunk);
       }
       break;
     case 'clarification':
