@@ -71,7 +71,7 @@ pub(crate) fn assets(app: axum::Router) -> Result<axum::Router> {
     // Static SvelteKit SPA (`fallback: 'index.html'`): every client route
     // boots from index.html; the client router renders the page.
     let index = root.join("index.html");
-    let app = ["/", "/chat", "/demo", "/gallery", "/preview"]
+    let app = ["/", "/chat", "/models", "/grpc", "/demo", "/gallery", "/preview"]
         .into_iter()
         .fold(app, |app, page| app.route_service(page, ServeFile::new(&index)));
     Ok(app.nest_service("/assets", ServeDir::new(root.join("assets"))))
