@@ -789,14 +789,27 @@ impl ConversationBackend {
     }
 
     async fn pending(&self, ctx: &BackendContext<'_>, id: &str) -> Result<PendingContinuation> {
-        validate_uuid("turn_id", id)?;
-        ensure!(self.turns.list_pending_for_responder(&ctx.caller.principal_id)
-            .iter().any(|turn| turn.turn_id() == id),
-            "turn is not pending for this verified responder");
+        // These checks only read in-memory pending state, so a failure proves
+        // nothing ran. Report them as before-effect refusals; as plain backend
+        // errors they surfaced as outcome_unknown and callers retried a turn
+        // that can never be served again (pending turns do not survive expiry
+        // or a bridge restart).
+        let refuse = |reason: &'static str| -> anyhow::Error {
+            tracing::info!(operation_id = %ctx.operation_id, turn_id = id, reason, "pending turn refused before effect");
+            RuntimeError::before_effect(anyhow::anyhow!(reason)).into()
+        };
+        validate_uuid("turn_id", id).map_err(|_| refuse("turn_id is not a canonical UUID"))?;
+        if !self.turns.list_pending_for_responder(&ctx.caller.principal_id)
+            .iter().any(|turn| turn.turn_id() == id)
+        {
+            return Err(refuse("turn is not pending for this verified responder"));
+        }
         let (owner, expires) = self.owners.lock()
             .map_err(|_| anyhow::anyhow!("pending owner lock poisoned"))?
-            .get(id).cloned().context("pending owner authority absent")?;
-        ensure!(expires > chrono::Utc::now(), "pending turn expired");
+            .get(id).cloned().ok_or_else(|| refuse("pending owner authority absent"))?;
+        if expires <= chrono::Utc::now() {
+            return Err(refuse("pending turn expired"));
+        }
         owner.authority.revalidate().await?;
         ctx.caller.authority.revalidate().await?;
         let continuation = self.continuations.lock()
@@ -883,7 +896,12 @@ impl ConversationBackend {
             Ok(output) => output,
             Err(error) => {
                 use crate::chat_router_generation::NativeGenerationError;
-                tracing::warn!(operation_id = %ctx.operation_id, stage = "gateway", "pending native generation failed");
+                // NativeGenerationError renders only a fixed vocabulary (for
+                // example "model provider returned HTTP 400"), never provider
+                // bodies or credentials, so it is safe to log here.
+                let reason = error.downcast_ref::<NativeGenerationError>()
+                    .map_or_else(|| "unclassified".to_string(), ToString::to_string);
+                tracing::warn!(operation_id = %ctx.operation_id, stage = "gateway", %reason, "pending native generation failed");
                 if first_generation && matches!(
                     error.downcast_ref::<NativeGenerationError>(),
                     Some(NativeGenerationError::IdentityAcknowledgmentMissing)

@@ -223,6 +223,11 @@ fn format_anyhow(error: &anyhow::Error) -> String {
     }
 }
 
+/// The bridge proved the call was refused before it ran. For the pending-turn
+/// methods this means the turn is no longer pending (answered, expired after
+/// 15 minutes, or dropped by a bridge restart), so retrying cannot succeed.
+const BEFORE_EFFECT_NEXT_STEP: &str = "The bridge refused this call before it ran; nothing changed. For a pending turn this means it is no longer pending (answered, expired or lost in a bridge restart). Do not retry it; send a new message.";
+
 /// Preserve typed kinds while attaching plugin/method/path and the FUSE/IO cause.
 fn map_invoke_error(plugin: &str, method: &str, path: &str, error: anyhow::Error) -> TypedError {
     let failing_item = format!("mounted operation receipt: {plugin}.{method}");
@@ -231,15 +236,21 @@ fn map_invoke_error(plugin: &str, method: &str, path: &str, error: anyhow::Error
         let message = diagnostic.0["error"].as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| diagnostic.0.to_string());
+        let before_effect = message.contains("method_failed_before_effect");
         let kind = match stage {
             "authorization" | "admission" | "disclosure" => ErrorKind::Denial,
+            _ if before_effect => ErrorKind::Validation,
             _ => ErrorKind::UnknownOutcome,
         };
         let detail = format!("path={path}; stage={stage}; fuse_diagnostic={message}");
         eprintln!(
             "chat-route mounted receipt failure: plugin={plugin} method={method} path={path} stage={stage} error={message}"
         );
-        return TypedError::new(kind, failing_item).with_detail(detail);
+        let mut typed = TypedError::new(kind, failing_item).with_detail(detail);
+        if before_effect {
+            typed.next_step = BEFORE_EFFECT_NEXT_STEP.to_string();
+        }
+        return typed;
     }
 
     let detail = format!("path={path}; {}", format_anyhow(&error));
@@ -303,6 +314,26 @@ mod tests {
         assert!(detail.contains("path=plugins/chat_response/operations/get_pending_turn/call"));
         assert!(detail.contains("stage=authorization"));
         assert!(detail.contains("missing chat_response.respond for guest"));
+    }
+
+    #[test]
+    fn map_invoke_error_treats_before_effect_refusal_as_terminal() {
+        let diagnostic = MountedDiagnostic(json!({
+            "plugin": "chat_response",
+            "method": "get_pending_turn",
+            "stage": "call",
+            "error": "org.freedesktop.DBus.Error.NotSupported: method_failed_before_effect; operation_id=00000000-0000-0000-0000-000000000000",
+            "operation_id": null,
+        }));
+        let error = map_invoke_error(
+            "chat_response",
+            "get_pending_turn",
+            "plugins/chat_response/operations/get_pending_turn/call",
+            anyhow::Error::new(diagnostic),
+        );
+        assert_eq!(error.kind, ErrorKind::Validation);
+        assert_eq!(error.next_step, BEFORE_EFFECT_NEXT_STEP);
+        assert!(error.detail.expect("detail").contains("stage=call"));
     }
 
     #[test]

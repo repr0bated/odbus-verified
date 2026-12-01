@@ -519,7 +519,9 @@ fn runtime_error(error: &RuntimeError, operation: uuid::Uuid) -> LungsError {
         ))
     } else if error.is_denied() {
         LungsError::Refused(format!("method admission refused; operation_id={operation}"))
-    } else if error.failed_before_effect() || error.is_unsupported() {
+    } else if error.failed_before_effect() {
+        LungsError::Unsupported(format!("method_failed_before_effect; operation_id={operation}"))
+    } else if error.is_unsupported() {
         LungsError::Unsupported(format!("method not admitted; operation_id={operation}"))
     } else {
         LungsError::OutcomeUnknown(format!(
