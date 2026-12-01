@@ -31,9 +31,7 @@ struct Cache {
 }
 
 fn host_session() -> Option<String> {
-    ["OP_BRIDGE_LEDGER_SESSION_ID", "OP_IDENTITY_SESSION_ID", "IDENTITY_SLED_HOST_SESSION_ID"]
-        .iter()
-        .find_map(|name| std::env::var(name).ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()))
+    crate::runtime_sled_ledger::ledger_session()
 }
 
 /// Schema-filtered public view of one session's committed sled.

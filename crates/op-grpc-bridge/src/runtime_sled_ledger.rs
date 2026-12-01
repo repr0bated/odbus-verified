@@ -92,12 +92,22 @@ fn ledger_dir(store: &op_cozo_store::CozoGraphShuttle, session: &str) -> anyhow:
     Ok(Some(LedgerLocation { directory: ledger, chain_id }))
 }
 
+/// The container whose identity sled carries the Snowball ledger: the chatbot
+/// container. The container is the identity; its session id (the container's
+/// lifetime) is already selected from its sled by the run script, so no
+/// separate ledger session is configured.
+pub(crate) fn ledger_session() -> Option<String> {
+    std::env::var("OP_CONTROL_PLANE_CHATBOT_SESSION_ID")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
 /// Where the bridge's authoritative Snowball ledger (`core::snowball_ledger`)
-/// lives. `OP_BRIDGE_SNOWBALL_LEDGER_DIR` names it
-/// directly; otherwise it is `snowball/bridge-ledger` on the identity sled of
-/// `OP_BRIDGE_LEDGER_SESSION_ID` (else `OP_IDENTITY_SESSION_ID`, else
-/// `IDENTITY_SLED_HOST_SESSION_ID`) in pool `OP_CONTAINER_POOL`. The sled's
-/// own `session_id` file must name that session. Never falls back to Cozo.
+/// lives. `OP_BRIDGE_SNOWBALL_LEDGER_DIR` names it directly; otherwise it is
+/// `snowball/bridge-ledger` on the chatbot container's identity sled
+/// ([`ledger_session`]) in pool `OP_CONTAINER_POOL`. The sled's own
+/// `session_id` file must name that session. Never falls back to Cozo.
 pub(crate) fn bridge_ledger_dir() -> anyhow::Result<PathBuf> {
     if std::env::var_os("OP_BRIDGE_CORE_DB_PATH").is_some() {
         tracing::warn!("OP_BRIDGE_CORE_DB_PATH is retired and ignored; the bridge ledger is the Snowball ledger on its identity sled");
@@ -105,10 +115,8 @@ pub(crate) fn bridge_ledger_dir() -> anyhow::Result<PathBuf> {
     if let Some(dir) = std::env::var_os("OP_BRIDGE_SNOWBALL_LEDGER_DIR").filter(|dir| !dir.is_empty()) {
         return Ok(PathBuf::from(dir));
     }
-    let session = ["OP_BRIDGE_LEDGER_SESSION_ID", "OP_IDENTITY_SESSION_ID", "IDENTITY_SLED_HOST_SESSION_ID"]
-        .iter()
-        .find_map(|name| std::env::var(name).ok().map(|value| value.trim().to_owned()).filter(|value| !value.is_empty()))
-        .context("the bridge Snowball ledger needs its identity sled: set OP_BRIDGE_LEDGER_SESSION_ID (or OP_BRIDGE_SNOWBALL_LEDGER_DIR)")?;
+    let session = ledger_session()
+        .context("the bridge Snowball ledger lives on the chatbot container's identity sled, but OP_CONTROL_PLANE_CHATBOT_SESSION_ID is unset")?;
     let parsed = uuid::Uuid::parse_str(&session).context("bridge ledger session id is not a UUID")?;
     ensure!(parsed.to_string() == session, "bridge ledger session id is not canonical");
     let pool = std::env::var("OP_CONTAINER_POOL").unwrap_or_else(|_| "3tched-pool".into());

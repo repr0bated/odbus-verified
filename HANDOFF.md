@@ -2,6 +2,11 @@
 
 Older entries, the Active work rows with no open status (ACTIVE, BLOCKED, PAUSED, WAITING, HANDED) last updated before 2026-11-24 (with the notes that were mixed into that table) and the whole former *Handoffs* log are in [`.archive/handoff/HANDOFF-archive-20261126.md`](.archive/handoff/HANDOFF-archive-20261126.md), moved verbatim on 2026-11-26 from dev `a97576d`. Search it before repeating an old investigation.
 
+
+## 2026-12-01 — Claude (Opus 5.5) — Snowball ledger on the chatbot container's sled (DONE source)
+
+Owner: the container is the identity; the session id is the container's lifetime. `bridge_ledger_dir()` (dddecb28) demanded `OP_BRIDGE_LEDGER_SESSION_ID`/`OP_IDENTITY_SESSION_ID`/`IDENTITY_SLED_HOST_SESSION_ID`, none provisioned, so the new bridge would refuse to start. It now uses `runtime_sled_ledger::ledger_session()` = `OP_CONTROL_PLANE_CHATBOT_SESSION_ID` (already selected by the run script from the chatbot container's sled, live value `2a2d9aa8…`), so the ledger lands at `default_identity-2a2d9aa8…/snowball/bridge-ledger`. `runtime_snowball_identity::host_session()` uses the same function. `cargo check -p op-grpc-bridge --lib --bins` passes; tests not run. Not yet deployed.
+Also from this session: golden recover of the Nov 29 384 transaction completed (`rolled-back`, live 381) after `8ae87c75` (LC_ALL=C digests). Release 381 bridge start replays bridge-core for ~74 min; use `GOLDEN_BRIDGE_RESTART_WAIT=5400` until the Snowball ledger is live. Node 22.23.5 installed at `/usr/local/lib/node-v22.23.5` (+ `/usr/local/bin` links) for the kiroween UI build. `/var/lib/op-dbus/kiroween-identity` is a stray host copy, not a sled. Dead fields `peer_ip`/`interface` remain (removal is a schema change). Owner: sleds are RW with immutable fields; containers currently attach them `readonly: "true"`.
 ## 2026-11-30 — Claude (Opus 5.5) — dead pending turns no longer read as outcome_unknown (DONE source)
 
 - Cause: `pending()` failed with untyped errors when a turn was not pending, expired or lost in a bridge restart; the runtime called those `method_outcome_unknown`. The chatdev loop retried dead turn 01a22540 for ~40 h.

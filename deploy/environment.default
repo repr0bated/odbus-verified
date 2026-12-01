@@ -11,9 +11,9 @@ OP_DBUS_STATE_DIR=/var/lib/op-dbus
 # Authoritative bridge ledger: the Snowball ledger on the bridge's identity
 # sled (<pool>/custom/default_identity-<session>/snowball/bridge-ledger). The
 # retired Cozo store at /var/lib/op-dbus/bridge-core is never opened and
-# OP_BRIDGE_CORE_DB_PATH is ignored. Set the sled's session (falls back to
-# OP_IDENTITY_SESSION_ID, then IDENTITY_SLED_HOST_SESSION_ID) or a directory.
-#OP_BRIDGE_LEDGER_SESSION_ID=<identity session uuid>
+# OP_BRIDGE_CORE_DB_PATH is ignored. The ledger is on the chatbot container's
+# identity sled (OP_CONTROL_PLANE_CHATBOT_SESSION_ID, set by the run script);
+# nothing to configure. A directory override exists for tests only.
 #OP_BRIDGE_SNOWBALL_LEDGER_DIR=
 # Records between automatic checkpoints (finalize_session also checkpoints).
 #OP_BRIDGE_LEDGER_CHECKPOINT_EVERY=4096
