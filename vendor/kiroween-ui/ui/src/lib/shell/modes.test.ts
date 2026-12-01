@@ -3,9 +3,14 @@ import { modesFor } from './modes';
 import { gridColumns } from './layout';
 
 describe('mode picker', () => {
-  it('offers only Administrative and UI Render to a subsidiary', () => {
-    expect(modesFor(true)).toEqual(['control_plane', 'ui_render']);
+  it('offers a subsidiary Admin, Accountability, Notebook and UI Render, without Personal', () => {
+    expect(modesFor(true)).toEqual(['control_plane', 'accountability', 'notebook_lm', 'ui_render']);
+    expect(modesFor(true)).not.toContain('personal');
     expect(modesFor(false)).toContain('personal');
+  });
+  it('offers Project to no one until projects are implemented', () => {
+    expect(modesFor(true)).not.toContain('project');
+    expect(modesFor(false)).not.toContain('project');
   });
 });
 
@@ -21,7 +26,7 @@ describe('mode labels', () => {
   it('are human readable', () => {
     expect(modeLabel('control_plane')).toBe('Control plane');
   });
-  it('call a subsidiary control plane Administrative', () => {
-    expect(modeLabel('control_plane', true)).toBe('Administrative');
+  it('call a subsidiary control plane Admin (guest root)', () => {
+    expect(modeLabel('control_plane', true)).toBe('Admin');
   });
 });

@@ -95,14 +95,14 @@ describe('session', () => {
         default: 'control_plane',
         current: { mode: 'ui_render' },
         registry: [
-          { id: 'control_plane', label: 'Administrative', authority_scope: 'container', recording_plugin: 'ctl_plane_chatbot', combines_personal: true },
+          { id: 'control_plane', label: 'Admin', authority_scope: 'container', recording_plugin: 'ctl_plane_chatbot', combines_personal: true },
           { id: 'ui_render', label: 'Render a view', authority_scope: 'identity', recording_plugin: null, combines_personal: false }
         ]
       }
     }));
     const schema = await s.readExchange();
     expect(schema.modes?.allowed).toEqual(['control_plane', 'ui_render']);
-    expect(schema.modes?.registry?.[0].label).toBe('Administrative');
+    expect(schema.modes?.registry?.[0].label).toBe('Admin');
     expect(calls).toEqual([]);
   });
 });

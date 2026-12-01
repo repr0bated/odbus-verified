@@ -4,13 +4,17 @@
 //! (owner, 2026-11-22; `.kiro/specs/identity-chat-interface` Requirement 34,
 //! task 27.1/27.2).
 //!
-//! * A subsidiary identity exposes only its own ControlPlane and UiRender.
-//!   Its ControlPlane is container-scoped administration combined with
-//!   personal memory (root for this container, never host-wide). Default is
+//! * A subsidiary identity exposes Admin (its ControlPlane), Accountability,
+//!   Notebook and UiRender (owner, 2026-12-01). Personal and host control
+//!   plane are left out: its ControlPlane is guest root, container-scoped
+//!   administration combined with personal memory (root for this container,
+//!   never host-wide). Default is
 //!   ControlPlane when it holds `chat.control_plane`, otherwise UiRender; it
 //!   never falls back to an unconfigured Accountability surface or to host
 //!   admin. A missing or inadmissible mode never escalates to system-wide
 //!   admin. Conversation recording in ControlPlane follows `ctl_plane_chatbot`.
+//! * Project is offered to no one until projects are implemented (owner,
+//!   2026-12-01); the resolvers keep its code path for when it returns.
 //! * The configured control-plane chatbot defaults to ControlPlane.
 //! * Every other identity keeps the documented default, Personal.
 //! * Personal content never reaches the sled ledger (and so never the
@@ -108,20 +112,16 @@ pub(crate) fn admissible(mode: ChatMode, grants: &BTreeSet<String>, kind: Sessio
     if kind == SessionKind::Subsidiary {
         return match mode {
             ChatMode::ControlPlane => grants.contains(CONTROL_PLANE_GRANT),
-            ChatMode::UiRender => true,
-            ChatMode::Personal
-            | ChatMode::Project
-            | ChatMode::Accountability
-            | ChatMode::NotebookLm => false,
+            ChatMode::Accountability | ChatMode::NotebookLm | ChatMode::UiRender => true,
+            ChatMode::Personal | ChatMode::Project => false,
         };
     }
     match mode {
         ChatMode::Personal => true,
         ChatMode::ControlPlane => grants.contains(CONTROL_PLANE_GRANT),
-        ChatMode::Project
-        | ChatMode::Accountability
-        | ChatMode::NotebookLm
-        | ChatMode::UiRender => true,
+        // Projects are not implemented yet (owner, 2026-12-01).
+        ChatMode::Project => false,
+        ChatMode::Accountability | ChatMode::NotebookLm | ChatMode::UiRender => true,
     }
 }
 
@@ -263,7 +263,7 @@ pub(crate) fn mode_label(mode: ChatMode, kind: SessionKind) -> &'static str {
     match (mode, kind) {
         (ChatMode::Personal, _) => "Personal",
         (ChatMode::Project, _) => "Project",
-        (ChatMode::ControlPlane, SessionKind::Subsidiary) => "Administrative",
+        (ChatMode::ControlPlane, SessionKind::Subsidiary) => "Admin",
         (ChatMode::ControlPlane, _) => "Control plane",
         (ChatMode::Accountability, _) => "Accountability",
         (ChatMode::NotebookLm, _) => "Notebook",
@@ -386,12 +386,17 @@ mod tests {
     }
 
     #[test]
-    fn subsidiary_has_only_its_administrative_and_render_modes() {
+    fn subsidiary_has_admin_accountability_notebook_and_render() {
         let cp = grants(&[CONTROL_PLANE_GRANT]);
         assert_eq!(
             allowed_modes(&cp, SessionKind::Subsidiary),
-            vec![ChatMode::ControlPlane, ChatMode::UiRender]
+            vec![ChatMode::ControlPlane, ChatMode::Accountability, ChatMode::NotebookLm, ChatMode::UiRender]
         );
+        assert_eq!(
+            allowed_modes(&grants(&[]), SessionKind::Subsidiary),
+            vec![ChatMode::Accountability, ChatMode::NotebookLm, ChatMode::UiRender]
+        );
+        assert_eq!(mode_label(ChatMode::ControlPlane, SessionKind::Subsidiary), "Admin");
         assert_eq!(
             default_mode(&cp, SessionKind::Subsidiary),
             ChatMode::ControlPlane
@@ -417,6 +422,14 @@ mod tests {
             SessionKind::Identity
         ));
         assert!(effective_mode_is_personal(None, SessionKind::Identity));
+    }
+
+    #[test]
+    fn project_is_offered_to_no_one_yet() {
+        let all = grants(&[CONTROL_PLANE_GRANT]);
+        for kind in [SessionKind::Identity, SessionKind::Subsidiary, SessionKind::ControlPlaneChatbot] {
+            assert!(!allowed_modes(&all, kind).contains(&ChatMode::Project), "{kind:?}");
+        }
     }
 
     #[test]
@@ -528,7 +541,7 @@ mod tests {
         assert_eq!(
             admitted_or_fallback(
                 ChatContextSelection {
-                    mode: ChatMode::Accountability,
+                    mode: ChatMode::Project,
                     ..ChatContextSelection::default()
                 },
                 &grants(&[CONTROL_PLANE_GRANT]),
