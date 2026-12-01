@@ -154,20 +154,20 @@ fn validate_output(schema: &PluginSchema, method: &str, output: &serde_json::Val
         .context("chat_response output does not conform to the admitted sealed contract")
 }
 
-/// Validate a Canvas with the sealed pop-art chat Canvas profile (same catalog
+/// Validate a view with the sealed pop-art chat Canvas profile (same catalog
 /// the generator prompt and browser registry share), returning the renderer
 /// schema hash it was validated against.
-async fn validate_canvas(canvas: serde_json::Map<String, serde_json::Value>) -> Result<String> {
+async fn validate_view(view: serde_json::Map<String, serde_json::Value>) -> Result<String> {
     blocking(move || {
         let renderer = read_manifest_pinned_schema_document(&blob_catalog_dir_from_env(), RENDERER)
-            .context("json_render is absent from the sealed catalog; a canvas cannot be validated")?;
+            .context("json_render is absent from the sealed catalog; a view cannot be validated")?;
         method_contract_admission::admit_compiled_state_contract(&renderer, RENDERER)?;
         let validator = ChatCanvasValidator::from_pinned_schema_json(&renderer.blob.schema_json)?;
         validator
-            .validate(&serde_json::Value::Object(canvas))
+            .validate(&serde_json::Value::Object(view))
             .map_err(|error| {
                 anyhow::anyhow!(
-                    "canvas rejected by the sealed pop-art chat Canvas profile: {error}; the response was not committed"
+                    "view rejected by the sealed pop-art chat Canvas profile: {error}; the response was not committed"
                 )
             })?;
         Ok(renderer.schema_hash)
@@ -323,9 +323,9 @@ async fn dispatch_owned(
             let input: RespondToUserInput = serde_json::from_value(args.clone())
                 .context("invalid respond_to_user arguments")?;
             let (turn_id, content) = input.into_content()?;
-            // An invalid canvas rejects the whole response before any claim.
-            let canvas_schema_hash = match content.canvas() {
-                Some(canvas) => Some(validate_canvas(canvas.clone()).await?),
+            // An invalid view rejects the whole response before any claim.
+            let view_schema_hash = match content.view() {
+                Some(view) => Some(validate_view(view.clone()).await?),
                 None => None,
             };
             let (turn, revision) = commit_response(
@@ -336,7 +336,7 @@ async fn dispatch_owned(
                 method,
                 &turn_id,
                 content,
-                canvas_schema_hash,
+                view_schema_hash,
                 request,
             )
             .await?;
@@ -346,7 +346,7 @@ async fn dispatch_owned(
                 turn_index: turn.turn_index,
                 turn_hash: turn.turn_hash,
                 revision,
-                canvas_schema_hash: turn.canvas_schema_hash,
+                view_schema_hash: turn.view_schema_hash,
             })?
         }
         "request_clarification" | "cannot_perform" => {
@@ -574,7 +574,7 @@ async fn commit_response(
     method: &str,
     turn_id: &str,
     content: ResponseContent,
-    canvas_schema_hash: Option<String>,
+    view_schema_hash: Option<String>,
     request: RequestEvent,
 ) -> Result<(ChatTurn, u64)> {
     let claim = engine.chat_turns().claim(turn_id, &caller.principal_id)?;
@@ -589,7 +589,7 @@ async fn commit_response(
         method,
         store.clone(),
         content,
-        canvas_schema_hash,
+        view_schema_hash,
         request,
     )
     .await;
@@ -635,7 +635,7 @@ async fn commit_claimed(
     method: &str,
     store: std::sync::Arc<op_cozo_store::CozoGraphShuttle>,
     content: ResponseContent,
-    canvas_schema_hash: Option<String>,
+    view_schema_hash: Option<String>,
     request: RequestEvent,
 ) -> Result<(ChatTurn, u64)> {
     let boundary = AgentBoundary {
@@ -651,7 +651,7 @@ async fn commit_claimed(
         Some(boundary),
         store,
         content,
-        canvas_schema_hash,
+        view_schema_hash,
         request,
     )
     .await
@@ -714,7 +714,7 @@ async fn commit_turn(
     boundary: Option<AgentBoundary<'_>>,
     store: std::sync::Arc<op_cozo_store::CozoGraphShuttle>,
     content: ResponseContent,
-    canvas_schema_hash: Option<String>,
+    view_schema_hash: Option<String>,
     request: RequestEvent,
 ) -> Result<(ChatTurn, u64)> {
     let owner = pending.owner.clone();
@@ -763,7 +763,7 @@ async fn commit_turn(
                 committed_at: committed_at.clone(),
                 request_event_id: request_id,
                 request_event_hash: request_hash.clone(),
-                canvas_schema_hash: canvas_schema_hash.clone(),
+                view_schema_hash: view_schema_hash.clone(),
                 content: content.clone(),
             })?;
             summary.turn_count = head.turn_count + 1;

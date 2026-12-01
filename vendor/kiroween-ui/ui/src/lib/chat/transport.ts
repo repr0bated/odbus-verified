@@ -12,7 +12,7 @@ type Call = (plugin: string, method: string, args?: unknown) => Promise<Receipt>
 
 /** The committed answer's content, as `chat_response` defines it (ResponseContent). */
 export type ResponseContent =
-  | { kind: 'user_response'; message: string; message_type: string; canvas?: unknown; related_actions?: unknown[] }
+  | { kind: 'user_response'; message: string; message_type: string; view?: unknown; related_actions?: unknown[]; ui_message_chunks?: unknown[] }
   | { kind: 'clarification'; question: string; options?: unknown[]; context?: string | null; required_fields?: unknown[] }
   | { kind: 'refusal'; reason: string; category: string; alternatives?: unknown[] }
   | { kind: 'human_message'; message: string };
@@ -39,8 +39,30 @@ function textOf(m: UIMessage): string {
     .trim();
 }
 
-/** Turn committed content into UI message chunks. Views become `flat` `data-spec` parts. */
+/** The server's own AI SDK stream (chat-route writes it in Rust with the `ai-sdk` crate; the
+ * backend checks it says exactly what the committed answer says). Only the committed response id
+ * is added, and the chatbot's view loses its capabilities as it always does here. */
+function serverChunks(raw: unknown[], messageId: string): UIMessageChunk[] {
+  const chunks: UIMessageChunk[] = [{ type: 'start', messageId }];
+  for (const c of raw) {
+    if (!c || typeof c !== 'object') continue;
+    const chunk = c as { type?: unknown; data?: { type?: unknown; spec?: unknown } };
+    if (chunk.type === 'start') continue;
+    if (chunk.type === 'data-spec' && chunk.data && typeof chunk.data.spec === 'object' && chunk.data.spec) {
+      chunks.push({ ...chunk, data: { ...chunk.data, spec: stripCapabilities(chunk.data.spec as never) } } as UIMessageChunk);
+    } else {
+      chunks.push(chunk as UIMessageChunk);
+    }
+  }
+  return chunks;
+}
+
+/** Turn committed content into UI message chunks: the server's AI SDK stream when it sent one,
+ * otherwise built here. The chatbot's view is a `flat` `data-spec` part. */
 export function contentToChunks(content: ResponseContent, messageId: string): UIMessageChunk[] {
+  if (content.kind === 'user_response' && Array.isArray(content.ui_message_chunks) && content.ui_message_chunks.length) {
+    return serverChunks(content.ui_message_chunks, messageId);
+  }
   const chunks: UIMessageChunk[] = [{ type: 'start', messageId }];
   const text = (t: string, id = 'text-0') => {
     chunks.push({ type: 'text-start', id }, { type: 'text-delta', id, delta: t }, { type: 'text-end', id });
@@ -48,8 +70,8 @@ export function contentToChunks(content: ResponseContent, messageId: string): UI
   switch (content.kind) {
     case 'user_response':
       text(content.message);
-      if (content.canvas && typeof content.canvas === 'object') {
-        chunks.push({ type: 'data-spec', data: { type: 'flat', spec: stripCapabilities(content.canvas) } } as UIMessageChunk);
+      if (content.view && typeof content.view === 'object') {
+        chunks.push({ type: 'data-spec', data: { type: 'flat', spec: stripCapabilities(content.view) } } as UIMessageChunk);
       }
       break;
     case 'clarification':

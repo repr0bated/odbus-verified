@@ -14,6 +14,7 @@ path = "src/bin/chat-route.rs"
 anyhow.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+ai-sdk = { path = "../ai-sdk" }
 base64.workspace = true
 jsonschema = { workspace = true, default-features = false }
 sha2.workspace = true

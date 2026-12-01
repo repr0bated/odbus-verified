@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/ai-sdk",
     "crates/op-services",
     "crates/op-gateway",
     "crates/op-core",

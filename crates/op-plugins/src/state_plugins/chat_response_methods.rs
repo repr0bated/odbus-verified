@@ -26,7 +26,7 @@ pub const MAX_LIST_ITEMS: usize = 64;
 pub const MAX_LIST_ITEM_BYTES: usize = 1024;
 pub const MAX_ACTION_BYTES: usize = 256;
 /// Upper bound before the sealed Canvas profile applies its own (smaller) limits.
-pub const MAX_CANVAS_BYTES: usize = 1024 * 1024;
+pub const MAX_VIEW_BYTES: usize = 1024 * 1024;
 /// Serialized committed turn, content included.
 pub const MAX_TURN_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_CONVERSATION_BYTES: usize = 64 * 1024;
@@ -98,10 +98,16 @@ pub struct RespondToUserInput {
     pub related_actions: Vec<String>,
     #[serde(default)]
     #[schemars(
-        description = "Optional json-render Canvas spec, validated against the sealed json_render Canvas profile; an invalid canvas rejects the whole response [PII]",
+        description = "Optional json-render view spec, validated against the sealed json_render Canvas profile; an invalid view rejects the whole response [PII]",
         extend("x-opdbus-private" = true)
     )]
-    pub canvas: Option<serde_json::Map<String, serde_json::Value>>,
+    pub view: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default)]
+    #[schemars(
+        description = "Optional AI SDK v7 UIMessageChunk stream of this answer for the @ai-sdk/svelte client; its text must equal `message` and its only data part is `data-spec` carrying `view` [PII]",
+        extend("x-opdbus-private" = true)
+    )]
+    pub ui_message_chunks: Vec<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -113,8 +119,8 @@ pub struct RespondToUserOutput {
     pub turn_hash: String,
     /// Durable revision of the human's scope after this commit.
     pub revision: u64,
-    /// Sealed json_render schema hash the canvas was validated against.
-    pub canvas_schema_hash: Option<String>,
+    /// Sealed json_render schema hash the view was validated against.
+    pub view_schema_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -499,24 +505,70 @@ pub fn validate_title(title: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Bounds for the response content. The Canvas itself is checked by the
+/// Upper bound on the AI SDK stream of one answer.
+pub const MAX_UI_MESSAGE_CHUNKS: usize = 512;
+pub const MAX_UI_MESSAGE_CHUNKS_BYTES: usize = 512 * 1024;
+
+/// The AI SDK stream must be a valid `ai` v7 UI message stream that says exactly what the audited
+/// fields say: its text is `message`, and its only data part is `data-spec` carrying `view` in
+/// the client's `{type: "flat", spec}` form. Tool parts may show the calls made. Nothing in the
+/// stream can reach the browser without passing the checks the other fields pass.
+pub fn validate_ui_message_chunks(
+    chunks: &[serde_json::Value],
+    message: &str,
+    view: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Result<()> {
+    if chunks.is_empty() {
+        return Ok(());
+    }
+    ensure!(chunks.len() <= MAX_UI_MESSAGE_CHUNKS, "ui_message_chunks exceeds {MAX_UI_MESSAGE_CHUNKS} chunks");
+    ensure!(
+        serde_json::to_vec(chunks)?.len() <= MAX_UI_MESSAGE_CHUNKS_BYTES,
+        "ui_message_chunks exceeds {MAX_UI_MESSAGE_CHUNKS_BYTES} bytes"
+    );
+    let outcome = ai_sdk::read_ui_message_stream_json("response", chunks)
+        .map_err(|e| anyhow::anyhow!("ui_message_chunks is not a valid AI SDK UI message stream: {e}"))?;
+    ensure!(outcome.message.text() == message, "ui_message_chunks text must equal message");
+    ensure!(outcome.transient.is_empty(), "ui_message_chunks must not carry transient data");
+    let mut specs = 0;
+    for part in &outcome.message.parts {
+        use ai_sdk::UIMessagePart as P;
+        match part {
+            P::Data(data) => {
+                ensure!(data.name == "spec", "ui_message_chunks data part data-{} is not allowed", data.name);
+                let expected = view.map(|c| serde_json::json!({"type": "flat", "spec": c}));
+                ensure!(Some(&data.data) == expected.as_ref(), "ui_message_chunks data-spec must carry exactly the view");
+                specs += 1;
+            }
+            P::Text(_) | P::Reasoning(_) | P::Tool(_) | P::StepStart => {}
+            other => anyhow::bail!("ui_message_chunks part {} is not allowed", other.kind()),
+        }
+    }
+    ensure!(specs <= 1, "ui_message_chunks carries more than one data-spec");
+    ensure!(view.is_none() || specs == 1, "ui_message_chunks must carry the view as data-spec");
+    Ok(())
+}
+
+/// Bounds for the response content. The view itself is checked by the
 /// sealed json_render profile in the bridge, before any commit.
 pub fn validate_content(content: &ResponseContent) -> Result<()> {
     match content {
         ResponseContent::UserResponse {
             message,
             related_actions,
-            canvas,
+            view,
+            ui_message_chunks,
             ..
         } => {
             validate_text("message", message, MAX_MESSAGE_BYTES)?;
             validate_items("related_actions", related_actions, MAX_ACTION_BYTES)?;
-            if let Some(canvas) = canvas {
+            if let Some(view) = view {
                 ensure!(
-                    serde_json::to_vec(canvas)?.len() <= MAX_CANVAS_BYTES,
-                    "canvas exceeds {MAX_CANVAS_BYTES} bytes"
+                    serde_json::to_vec(view)?.len() <= MAX_VIEW_BYTES,
+                    "view exceeds {MAX_VIEW_BYTES} bytes"
                 );
             }
+            validate_ui_message_chunks(ui_message_chunks, message, view.as_ref())?;
         }
         ResponseContent::Clarification {
             question,
@@ -560,7 +612,8 @@ impl RespondToUserInput {
             message: self.message,
             message_type: self.message_type,
             related_actions: self.related_actions,
-            canvas: self.canvas,
+            view: self.view,
+            ui_message_chunks: self.ui_message_chunks,
         };
         validate_uuid("turn_id", &self.turn_id)?;
         validate_content(&content)?;
@@ -596,9 +649,9 @@ impl CannotPerformInput {
 }
 
 impl ResponseContent {
-    pub fn canvas(&self) -> Option<&serde_json::Map<String, serde_json::Value>> {
+    pub fn view(&self) -> Option<&serde_json::Map<String, serde_json::Value>> {
         match self {
-            Self::UserResponse { canvas, .. } => canvas.as_ref(),
+            Self::UserResponse { view, .. } => view.as_ref(),
             _ => None,
         }
     }
@@ -684,7 +737,7 @@ pub struct NewTurn {
     pub committed_at: String,
     pub request_event_id: u64,
     pub request_event_hash: String,
-    pub canvas_schema_hash: Option<String>,
+    pub view_schema_hash: Option<String>,
     pub content: ResponseContent,
 }
 
@@ -714,7 +767,7 @@ pub fn build_turn(input: NewTurn) -> Result<ChatTurn> {
         content_hash,
         request_event_id: input.request_event_id,
         request_event_hash: input.request_event_hash,
-        canvas_schema_hash: input.canvas_schema_hash,
+        view_schema_hash: input.view_schema_hash,
         content: input.content,
     };
     validate_turn(&turn)?;
@@ -744,10 +797,10 @@ pub fn validate_turn(turn: &ChatTurn) -> Result<()> {
                 .all(|b| b.is_ascii_hexdigit()),
         "request_event_hash must be a hexadecimal chain hash"
     );
-    match (&turn.canvas_schema_hash, turn.content.canvas()) {
-        (Some(hash), Some(_)) => validate_hash("canvas_schema_hash", hash)?,
+    match (&turn.view_schema_hash, turn.content.view()) {
+        (Some(hash), Some(_)) => validate_hash("view_schema_hash", hash)?,
         (None, None) => {}
-        _ => anyhow::bail!("canvas_schema_hash must be present exactly when a canvas is"),
+        _ => anyhow::bail!("view_schema_hash must be present exactly when a view is"),
     }
     validate_content(&turn.content)?;
     // A human message is authored by the human whose scope holds it; a
@@ -859,7 +912,8 @@ mod tests {
             message: text.into(),
             message_type: MessageType::Info,
             related_actions: vec!["workflows.query_workflows".into()],
-            canvas: None,
+            view: None,
+            ui_message_chunks: vec![],
         }
     }
 
@@ -882,7 +936,7 @@ mod tests {
             committed_at: "2026-09-28T10:00:02.000Z".into(),
             request_event_id: 42,
             request_event_hash: "ef".repeat(32),
-            canvas_schema_hash: None,
+            view_schema_hash: None,
             content,
         })
         .unwrap();
@@ -930,18 +984,19 @@ mod tests {
     }
 
     #[test]
-    fn content_hash_is_independent_of_canvas_key_order() {
+    fn content_hash_is_independent_of_view_key_order() {
         let mut ordered = serde_json::Map::new();
         ordered.insert("root".into(), serde_json::json!("root"));
         ordered.insert("elements".into(), serde_json::json!({"b": 1, "a": 2}));
         let mut reversed = serde_json::Map::new();
         reversed.insert("elements".into(), serde_json::json!({"a": 2, "b": 1}));
         reversed.insert("root".into(), serde_json::json!("root"));
-        let with = |canvas| ResponseContent::UserResponse {
+        let with = |view| ResponseContent::UserResponse {
             message: "m".into(),
             message_type: MessageType::Success,
             related_actions: vec![],
-            canvas: Some(canvas),
+            view: Some(view),
+            ui_message_chunks: vec![],
         };
         assert_eq!(
             content_hash(&with(ordered)).unwrap(),
@@ -1004,10 +1059,50 @@ mod tests {
     }
 
     #[test]
-    fn canvas_schema_hash_must_accompany_exactly_a_canvas() {
+    fn view_schema_hash_must_accompany_exactly_a_view() {
         let mut conversation = conversation();
         let mut turn = next_turn(&mut conversation, "session-a", message("plain"));
-        turn.canvas_schema_hash = Some("aa".repeat(32));
+        turn.view_schema_hash = Some("aa".repeat(32));
         assert!(validate_turn(&turn).is_err());
+    }
+
+    #[test]
+    fn ui_message_chunks_must_say_what_the_audited_fields_say() {
+        use serde_json::json;
+        let mut view = serde_json::Map::new();
+        view.insert("root".into(), json!("r"));
+        view.insert("elements".into(), json!({}));
+        let text = |t: &str| vec![
+            json!({"type":"text-start","id":"t"}),
+            json!({"type":"text-delta","id":"t","delta":t}),
+            json!({"type":"text-end","id":"t"}),
+        ];
+        assert!(validate_ui_message_chunks(&[], "anything", None).is_ok());
+        assert!(validate_ui_message_chunks(&text("hi"), "hi", None).is_ok());
+        assert!(validate_ui_message_chunks(&text("hi"), "other", None).is_err());
+        let mut with_spec = text("hi");
+        with_spec.push(json!({"type":"data-spec","data":{"type":"flat","spec":view.clone()}}));
+        assert!(validate_ui_message_chunks(&with_spec, "hi", Some(&view)).is_ok());
+        assert!(validate_ui_message_chunks(&with_spec, "hi", None).is_err());
+        assert!(validate_ui_message_chunks(&text("hi"), "hi", Some(&view)).is_err());
+        let mut other = text("hi");
+        other.push(json!({"type":"data-script","data":"x"}));
+        assert!(validate_ui_message_chunks(&other, "hi", None).is_err());
+        let mut tools = vec![
+            json!({"type":"tool-input-available","toolCallId":"c","toolName":"fuse.get_catalog","input":{},"dynamic":true}),
+            json!({"type":"tool-output-available","toolCallId":"c","output":{"ok":true}}),
+        ];
+        tools.extend(text("hi"));
+        assert!(validate_ui_message_chunks(&tools, "hi", None).is_ok());
+        assert!(validate_ui_message_chunks(&[json!({"type":"text-delta","id":"x","delta":"hi"})], "hi", None).is_err());
+        let source = vec![json!({"type":"source-url","sourceId":"s","url":"https://example.com"})];
+        assert!(validate_ui_message_chunks(&source, "", None).is_err());
+    }
+
+    #[test]
+    fn records_without_chunks_keep_their_hash() {
+        let before = serde_json::json!({"kind":"user_response","message":"m","message_type":"info","related_actions":[],"view":null});
+        let content: ResponseContent = serde_json::from_value(before.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&content).unwrap(), before);
     }
 }

@@ -123,6 +123,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai-sdk"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "alloc-no-stdlib"
 version = "2.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6014,6 +6023,7 @@ name = "op-chat-interface"
 version = "0.1.0"
 dependencies = [
  "_3tched-fs",
+ "ai-sdk",
  "anyhow",
  "base64 0.21.7",
  "jsonschema",
@@ -6726,6 +6736,7 @@ name = "op-plugins"
 version = "1.0.0"
 dependencies = [
  "_3tched-fs",
+ "ai-sdk",
  "anyhow",
  "async-trait",
  "base64 0.21.7",

@@ -322,7 +322,7 @@ impl ConversationBackend {
                     claim.release();
                     return Err(error.into());
                 }
-                let canvas_hash = match canvas_hash(ctx, &content) {
+                let view_hash = match view_hash(ctx, &content) {
                     Ok(hash) => hash,
                     Err(error) => {
                         claim.release();
@@ -336,7 +336,7 @@ impl ConversationBackend {
                         claim.turn().clone(),
                         &ctx.caller.principal_id,
                         content,
-                        canvas_hash,
+                        view_hash,
                     )
                     .await
                 {
@@ -383,7 +383,7 @@ impl ConversationBackend {
                         turn_index: turn.turn_index,
                         turn_hash: turn.turn_hash,
                         revision,
-                        canvas_schema_hash: turn.canvas_schema_hash,
+                        view_schema_hash: turn.view_schema_hash,
                     })?
                 } else {
                     serde_json::to_value(ResponseCommitOutput {
@@ -944,16 +944,16 @@ impl ConversationBackend {
             "generation receipt is missing, mismatched or unconfirmed");
         ctx.runtime.core().verify_operation_result(&operation.to_string(),
             &ctx.caller.principal_id, &ctx.caller.session_id, &serde_json::to_value(&generated)?)?;
-        let ModelAction::Message { message, canvas } = serde_json::from_str(&generated.content)?
+        let ModelAction::Message { message, view } = serde_json::from_str(&generated.content)?
             else { anyhow::bail!("generation did not propose a final message"); };
-        let ResponseContent::UserResponse { message: actual, message_type, related_actions, canvas: actual_canvas } = content
+        let ResponseContent::UserResponse { message: actual, message_type, related_actions, view: actual_view, .. } = content
             else { anyhow::bail!("generation evidence is not a user response"); };
-        ensure!(&message == actual && &canvas == actual_canvas,
+        ensure!(&message == actual && &view == actual_view,
             "response differs from completed generation");
         ensure!(*message_type == MessageType::Info,
             "model prose cannot set authoritative operation status");
-        ensure!(continuation.request.response_mode != "application" || canvas.is_some(),
-            "application response omitted its sealed Canvas");
+        ensure!(continuation.request.response_mode != "application" || view.is_some(),
+            "application response omitted its sealed view");
         ensure!(related_actions == &continuation.actions,
             "response action evidence does not equal this turn's recorded operations");
         for action in related_actions {
@@ -1017,7 +1017,7 @@ impl ConversationBackend {
         pending: PendingTurn,
         author: &str,
         content: ResponseContent,
-        canvas_schema_hash: Option<String>,
+        view_schema_hash: Option<String>,
     ) -> Result<(ChatTurn, ChatResponseSnapshot)> {
         let store = self.store.clone();
         let author = author.to_owned();
@@ -1045,7 +1045,7 @@ impl ConversationBackend {
                         committed_at: committed_at.clone(),
                         request_event_id: event_id,
                         request_event_hash: event_hash.clone(),
-                        canvas_schema_hash: canvas_schema_hash.clone(),
+                        view_schema_hash: view_schema_hash.clone(),
                         content: content.clone(),
                     })?;
                     summary.turn_count = head
@@ -1092,13 +1092,13 @@ enum ModelAction {
     Message {
         message: String,
         #[serde(default)]
-        canvas: Option<serde_json::Map<String, Value>>,
+        view: Option<serde_json::Map<String, Value>>,
     },
 }
 
 
-fn canvas_hash(ctx: &BackendContext<'_>, content: &ResponseContent) -> Result<Option<String>> {
-    let Some(canvas) = content.canvas() else {
+fn view_hash(ctx: &BackendContext<'_>, content: &ResponseContent) -> Result<Option<String>> {
+    let Some(view) = content.view() else {
         return Ok(None);
     };
     let renderer = pinned_renderer(ctx)?;
@@ -1109,8 +1109,8 @@ fn canvas_hash(ctx: &BackendContext<'_>, content: &ResponseContent) -> Result<Op
             .context("sealed renderer bytes are absent")?,
     )?;
     validator
-        .validate(&Value::Object(canvas.clone()))
-        .map_err(|error| anyhow::anyhow!("canvas rejected by sealed renderer: {error}"))?;
+        .validate(&Value::Object(view.clone()))
+        .map_err(|error| anyhow::anyhow!("view rejected by sealed renderer: {error}"))?;
     Ok(Some(renderer.schema_hash))
 }
 fn pinned_renderer(ctx: &BackendContext<'_>) -> Result<crate::catalog::PluginEntry> {

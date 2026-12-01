@@ -4,12 +4,12 @@ import { contentToChunks, doorChatTransport } from './transport';
 import type { Receipt } from '../door/types';
 
 describe('contentToChunks', () => {
-  it('turns a committed canvas into a flat data-spec part that json-render rebuilds', () => {
-    const canvas = {
+  it('turns a committed view into a flat data-spec part that json-render rebuilds', () => {
+    const view = {
       root: 'r',
       elements: { r: { type: 'Text', props: { text: 'hi', required_capability: 'secret.cap' }, children: [] } }
     };
-    const chunks = contentToChunks({ kind: 'user_response', message: 'Here you go', message_type: 'success', canvas }, 'm1');
+    const chunks = contentToChunks({ kind: 'user_response', message: 'Here you go', message_type: 'success', view }, 'm1');
     const types = chunks.map((c) => c.type);
     expect(types[0]).toBe('start');
     expect(types).toContain('data-spec');
@@ -18,6 +18,34 @@ describe('contentToChunks', () => {
     const spec = buildSpecFromParts([{ type: 'data-spec', data: dataPart.data } as never], false);
     expect(spec?.root).toBe('r');
     expect(JSON.stringify(spec)).not.toContain('required_capability');
+  });
+
+  it('passes the server AI SDK stream through, keeping tool parts and stripping the view', async () => {
+    const view = { root: 'r', elements: { r: { type: 'Text', props: { text: 'hi', required_capability: 'x' }, children: [] } } };
+    const ui_message_chunks = [
+      { type: 'start' },
+      { type: 'start-step' },
+      { type: 'tool-input-available', toolCallId: 'c1', toolName: 'fuse.get_catalog', input: {}, dynamic: true },
+      { type: 'tool-output-available', toolCallId: 'c1', output: { operation_id: 'op' }, dynamic: true },
+      { type: 'text-start', id: 't' },
+      { type: 'text-delta', id: 't', delta: 'Done' },
+      { type: 'text-end', id: 't' },
+      { type: 'data-spec', data: { type: 'flat', spec: view } },
+      { type: 'finish-step' },
+      { type: 'finish', finishReason: 'stop' }
+    ];
+    const chunks = contentToChunks({ kind: 'user_response', message: 'Done', message_type: 'info', view: view, ui_message_chunks }, 'resp-1');
+    expect(chunks[0]).toEqual({ type: 'start', messageId: 'resp-1' });
+    expect(chunks.filter((c) => c.type === 'start')).toHaveLength(1);
+    expect(chunks.map((c) => c.type)).toContain('tool-input-available');
+    expect(JSON.stringify(chunks)).not.toContain('required_capability');
+    // The real AI SDK client folds them into one assistant message.
+    const { readUIMessageStream } = await import('ai');
+    const stream = new ReadableStream({ start(c) { for (const x of chunks) c.enqueue(x as never); c.close(); } });
+    let last: { id: string; parts: { type: string }[] } | undefined;
+    for await (const m of readUIMessageStream({ stream: stream as never })) last = m as never;
+    expect(last?.id).toBe('resp-1');
+    expect(last?.parts.map((p) => p.type)).toEqual(['step-start', 'dynamic-tool', 'text', 'data-spec']);
   });
 
   it('shows a refusal as text without naming a capability', () => {

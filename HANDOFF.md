@@ -3,6 +3,16 @@
 Older entries, the Active work rows with no open status (ACTIVE, BLOCKED, PAUSED, WAITING, HANDED) last updated before 2026-11-24 (with the notes that were mixed into that table) and the whole former *Handoffs* log are in [`.archive/handoff/HANDOFF-archive-20261126.md`](.archive/handoff/HANDOFF-archive-20261126.md), moved verbatim on 2026-11-26 from dev `a97576d`. Search it before repeating an old investigation.
 
 
+## 2026-12-01 — Claude (Opus 5.5) — Rust AI SDK chat stream; chatbot is the canvas (CLAIMED, in progress)
+
+Owner design: chat is Vercel AI SDK + Chat SDK, browser TS/Svelte, server side Rust. No Rust port existed (only `op-chat` `UIMessagePart` and the deleted `AiPart`/ChatLink); upstream TS is at `/srv/git/kiroween/.kiro/state/ref/{ai,chat}` (ai 7.0.179, chat 4.45.0).
+- New `crates/ai-sdk`: port of `ai` v7 `ui-message-stream` (all `UIMessageChunk` types, writer, `processUIMessageStream` reader, SSE framing). 12 tests.
+- Sealed `chat_response`: `respond_to_user` / `UserResponse` gain `ui_message_chunks` (validated by `ai-sdk`: text must equal `message`, only `data-spec` = the view, tool parts allowed). Field `canvas` renamed `view` (`view_schema_hash`); owner: no stored data, no migration. json_render's `chat_canvas_profile` / `3tched-chat-canvas-v1` keep their names for now (follow-up).
+- `chat-route` writes the turn as an AI SDK stream (steps, dynamic tool parts with receipt summaries, text, `data-spec`). The browser transport passes it to `@ai-sdk/svelte` `Chat` unchanged.
+- UI (c57ad242, 534e93ad): no canvas, the chatbot's render is the background; shared top bar, pull-down model picker, collapsible chat box with full-screen toggle; /chat /models /grpc from sealed ui_surfaces.
+- Golden does not update the running 3tchedChatbot `chat-route` (finalize seeds new roots only); push the built binary in.
+- Next owner (after Friday): Rust `chat-sdk` crate (`chat`, `adapter-web`, `state-memory`).
+
 ## 2026-12-01 — Claude (Opus 5.5) — Snowball ledger on the chatbot container's sled (DONE source)
 
 Owner: the container is the identity; the session id is the container's lifetime. `bridge_ledger_dir()` (dddecb28) demanded `OP_BRIDGE_LEDGER_SESSION_ID`/`OP_IDENTITY_SESSION_ID`/`IDENTITY_SLED_HOST_SESSION_ID`, none provisioned, so the new bridge would refuse to start. It now uses `runtime_sled_ledger::ledger_session()` = `OP_CONTROL_PLANE_CHATBOT_SESSION_ID` (already selected by the run script from the chatbot container's sled, live value `2a2d9aa8…`), so the ledger lands at `default_identity-2a2d9aa8…/snowball/bridge-ledger`. `runtime_snowball_identity::host_session()` uses the same function. `cargo check -p op-grpc-bridge --lib --bins` passes; tests not run. Not yet deployed.

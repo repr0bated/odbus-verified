@@ -66,7 +66,7 @@ pub enum RefusalCategory {
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ResponseContent {
-    /// `respond_to_user`: the answer, optionally with a validated Canvas.
+    /// `respond_to_user`: the answer, optionally with a validated view.
     UserResponse {
         #[schemars(
             description = "The message shown to the user [PII]",
@@ -80,10 +80,18 @@ pub enum ResponseContent {
         related_actions: Vec<String>,
         #[serde(default)]
         #[schemars(
-            description = "json-render Canvas spec validated against the sealed json_render Canvas profile [PII]",
+            description = "json-render view spec validated against the sealed json_render Canvas profile [PII]",
             extend("x-opdbus-private" = true)
         )]
-        canvas: Option<serde_json::Map<String, serde_json::Value>>,
+        view: Option<serde_json::Map<String, serde_json::Value>>,
+        /// The same answer as an AI SDK (`ai` v7) UI message stream, for the `@ai-sdk/svelte`
+        /// client. Absent from older records, so their content hash is unchanged.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(
+            description = "AI SDK v7 UIMessageChunk stream for this answer: its text must equal `message`, its only data part is `data-spec` carrying `view` [PII]",
+            extend("x-opdbus-private" = true)
+        )]
+        ui_message_chunks: Vec<serde_json::Value>,
     },
     /// `request_clarification`: the agent needs more from the user.
     Clarification {
@@ -222,10 +230,10 @@ pub struct ChatTurn {
     )]
     pub request_event_hash: String,
     #[schemars(
-        description = "Sealed json_render schema hash the canvas was validated against",
+        description = "Sealed json_render schema hash the view was validated against",
         extend("readOnly" = true)
     )]
-    pub canvas_schema_hash: Option<String>,
+    pub view_schema_hash: Option<String>,
     #[schemars(
         description = "The authored turn content [PII]",
         extend("readOnly" = true),
@@ -785,16 +793,16 @@ mod tests {
             crate::state_plugins::common::oscal::validate_subid(&schema.subids["__schema__"])
                 .is_ok()
         );
-        // The respond output carries canvas_schema_hash; the others do not.
+        // The respond output carries view_schema_hash; the others do not.
         let respond = serde_json::to_value(schema.methods["respond_to_user"].returns.as_ref())
             .unwrap()
             .to_string();
-        assert!(respond.contains("canvas_schema_hash"));
+        assert!(respond.contains("view_schema_hash"));
         for method in ["request_clarification", "cannot_perform"] {
             let returns = serde_json::to_value(schema.methods[method].returns.as_ref())
                 .unwrap()
                 .to_string();
-            assert!(!returns.contains("canvas_schema_hash"), "{method}");
+            assert!(!returns.contains("view_schema_hash"), "{method}");
             for field in ["response_id", "conversation_id", "turn_index", "turn_hash"] {
                 assert!(returns.contains(field), "{method} returns {field}");
             }
@@ -806,7 +814,7 @@ mod tests {
         let schema = ChatResponsePlugin::new().schema().unwrap();
         let expectations: [(&str, &[&str]); 4] = [
             ("start_conversation", &["title"]),
-            ("respond_to_user", &["message", "canvas"]),
+            ("respond_to_user", &["message", "view"]),
             (
                 "request_clarification",
                 &["question", "context", "options", "required_fields"],
@@ -830,7 +838,7 @@ mod tests {
         for field in [
             "content",
             "message",
-            "canvas",
+            "view",
             "question",
             "context",
             "options",
@@ -858,7 +866,7 @@ mod tests {
         let signal = serde_json::to_value(schemars::schema_for!(ResponseCommittedSignal)).unwrap();
         assert!(marked_properties(&signal).is_empty());
         for content in [
-            "message", "question", "reason", "canvas", "title", "content",
+            "message", "question", "reason", "view", "title", "content",
         ] {
             assert!(
                 signal["properties"].get(content).is_none(),
