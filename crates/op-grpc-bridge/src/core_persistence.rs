@@ -544,6 +544,16 @@ impl PersistentCore {
         const CHAT_ROUTER_R391_BLOB: &str = "c9a0fada74558024009627fa6fce4c009d96d2ad0f0d83215f1f6d22f1700ee7";
         const CHAT_ROUTER_R391_CONTRACT: &str = "167eacd691e9f3b741fb809b908a942efab457503e064ecd945cdeb9508dbdcd";
         const CHAT_ROUTER_SURFACES_CONTRACT: &str = "92d561f252cc41460d148f2c79c302a736f6cd85960e88f83112587139d57751";
+        // Release 395 -> picker purpose (2026-12-01). chat_router changes only
+        // `ui_surfaces` default/example values: the Models purpose declares the
+        // picker properties and a Compliance surface is added; every field
+        // type is unchanged (sealed-schema diff against live 395). A tree
+        // pinned in release 395 stays valid verbatim; keep its ledger and state
+        // hash until a normal write replaces it. Hashes from opblob seal-plugins
+        // of the live 395 blob and of this source (op_blob state_contract_hash).
+        const CHAT_ROUTER_R395_BLOB: &str = "22f57717d1fc8f1577f8102280654937d65c489265f9087f224a9008e4ad24ec";
+        const CHAT_ROUTER_R395_CONTRACT: &str = "1b9e242f6af09500a5bbb4bdad6d2de9c77474eb5b9eea34b7c4f9079389f3aa";
+        const CHAT_ROUTER_PICKER_CONTRACT: &str = "bd0dbfa73d6aff3d46bef947cafa99a5a8ba3d333583d7557d81d7e100a1175b";
         let selected = catalog
             .plugin(plugin_id)
             .context("plugin absent from admitted catalog")?;
@@ -561,7 +571,10 @@ impl PersistentCore {
                     && matches!(expected, CHAT_RESPONSE_R391_BLOB | CHAT_RESPONSE_R391_CONTRACT))
                 || (persisted_projection && plugin_id == "chat_router"
                     && contract == CHAT_ROUTER_SURFACES_CONTRACT
-                    && matches!(expected, CHAT_ROUTER_R391_BLOB | CHAT_ROUTER_R391_CONTRACT)),
+                    && matches!(expected, CHAT_ROUTER_R391_BLOB | CHAT_ROUTER_R391_CONTRACT))
+                || (persisted_projection && plugin_id == "chat_router"
+                    && contract == CHAT_ROUTER_PICKER_CONTRACT
+                    && matches!(expected, CHAT_ROUTER_R395_BLOB | CHAT_ROUTER_R395_CONTRACT)),
             "state schema pin mismatch for {plugin_id}"
         );
         let current = Catalog::sealed_plugin(&self.catalog_dir, plugin_id)?;

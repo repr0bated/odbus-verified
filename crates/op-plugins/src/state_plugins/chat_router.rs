@@ -1227,12 +1227,27 @@ impl ChatRouterPlugin {
                         purpose: "read-only: plugins and methods in this identity's catalog view".to_string(),
                     },
                     // The model picker. The UI only sets the chat mode and the model
-                    // the backend uses; it is also the Shell's top drawer.
+                    // the backend uses; it is also the Shell's top drawer. Its purpose
+                    // declares the picker's properties: each is read (`plugin.method#/
+                    // pointer`) and set (`plugin.method`) through the mount with the
+                    // sealed methods named here; `allowed` is computed by the backend
+                    // with the same policy that admits the selection.
                     UiSurface {
                         path: "/models".to_string(),
                         name: "Models".to_string(),
                         schema: "chat_router.providers".to_string(),
-                        purpose: "set the chat mode and the model the backend uses".to_string(),
+                        purpose: r#"{"picker":1,"text":"set the chat mode and the model the backend uses","properties":[{"name":"mode","read":"project.get_context#/mode","allowed":"project.get_context#/allowed_modes","set":"project.select_context"},{"name":"project","read":"project.get_context#/project_id","set":"project.select_context"},{"name":"provider","read":"chat_router.GetState#/state/selected_provider","set":"chat_router.SetSelection"},{"name":"model","read":"chat_router.GetState#/state/selected_model","set":"chat_router.SetSelection"}]}"#.to_string(),
+                    },
+                    // The compliance data management app (compliance corpus manager):
+                    // its own Vite/Svelte build, served by the door at /compliance with
+                    // its API at /compliance/api (Cozo behind a loopback proxy). Only
+                    // the control-plane chatbot's door serves it today (documented
+                    // 3tchedChatbot anomaly).
+                    UiSurface {
+                        path: "/compliance".to_string(),
+                        name: "Compliance".to_string(),
+                        schema: "oscal_subid_registry".to_string(),
+                        purpose: r#"{"app":1,"text":"discover, collect and normalize compliance materials into versioned, source-traceable datasets","stack":"vite, svelte, cozo","api":"/compliance/api","served_by":"door"}"#.to_string(),
                     },
                     // The default page skeleton the subsidiary UI loads first. There is
                     // no canvas: the chatbot fills the window and what it renders is its

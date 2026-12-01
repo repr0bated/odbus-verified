@@ -241,6 +241,11 @@ impl Projects {
                     )
                     .await?
                 };
+                // The Models surface (picker) offers exactly what admission allows.
+                let context = ResolvedChatContext {
+                    allowed_modes: crate::chat_mode_policy::allowed_modes(&grants, kind),
+                    ..context
+                };
                 return Ok(serde_json::to_value(context)?);
             }
             "select_context" => {

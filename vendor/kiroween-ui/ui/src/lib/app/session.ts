@@ -1,6 +1,7 @@
 import { FeedReducer, type FeedState, type Frame } from '../state/reducer';
 import type { SealedComponent } from '../catalog/sealed-catalog';
 import type { Door, Receipt } from '../door/types';
+import { atPointer, pickerFrom, propertyRef, type Picker } from '../shell/skeleton';
 
 /**
  * One browser session against the door (design §3, §4, §5). No polling, no timers:
@@ -44,32 +45,6 @@ export type ExchangeSchema = {
 // admission refusals.
 const MAX_CONCURRENT_DOOR_CALLS = 3;
 
-async function submitSelection(selection: Selection): Promise<Receipt> {
-  const response = await fetch('/exchange/v1', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'omit',
-    body: JSON.stringify(selection)
-  });
-  const receipt = await response.json() as Receipt;
-  if (receipt.success === undefined) {
-    throw new Error(typeof receipt.error === 'string' ? receipt.error : 'Exchange Point returned no receipt');
-  }
-  return receipt;
-}
-
-async function fetchExchangeSchema(): Promise<ExchangeSchema> {
-  const response = await fetch('/exchange/v1', {
-    method: 'GET',
-    credentials: 'omit'
-  });
-  const body = await response.json() as ExchangeSchema;
-  if (!response.ok || body.error) {
-    throw new Error(typeof body.error === 'string' ? body.error : 'Exchange Point schema unavailable');
-  }
-  return body;
-}
-
 function inner(r: Receipt): Record<string, unknown> {
   const x = (r.result ?? {}) as Record<string, unknown>;
   return (x.result as Record<string, unknown>) ?? x;
@@ -94,8 +69,10 @@ export class Session {
   constructor(
     private door: Door,
     private subscribeFeed: Subscribe,
-    private exchange: (selection: Selection) => Promise<Receipt> = submitSelection,
-    private readSchema: () => Promise<ExchangeSchema> = fetchExchangeSchema
+    // Test hooks only. By default the picker reads and sets the properties the sealed Models
+    // surface declares, through the mount like every other call.
+    private exchange?: (selection: Selection) => Promise<Receipt>,
+    private readSchema?: () => Promise<ExchangeSchema>
   ) {}
 
   get feeds(): FeedState {
@@ -215,14 +192,58 @@ export class Session {
     return this.call('model_registry', 'native_list_providers', {});
   }
   setSelection(provider_id: string, model_id: string) {
-    return this.exchange({ provider_id, model_id });
+    return this.exchange ? this.exchange({ provider_id, model_id }) : this.setProperty('provider', { provider_id, model_id });
   }
   getContext() {
     return this.call('project', 'get_context', {});
   }
-  /** Modes offered for this session, from the exchange-point schema. */
-  readExchange() {
-    return this.readSchema();
+  /** Modes offered for this session: the sealed Models surface's picker properties, each read
+   * through the mount from the method it names (the backend computes `allowed`). */
+  readExchange(): Promise<ExchangeSchema> {
+    return this.readSchema ? this.readSchema() : this.readPicker();
+  }
+  private async picker(): Promise<Picker> {
+    const picker = pickerFrom(await this.listUiSurfaces());
+    if (!picker) throw new Error('the sealed Models surface declares no picker');
+    return picker;
+  }
+  private async readPicker(): Promise<ExchangeSchema> {
+    const picker = await this.picker();
+    const results = new Map<string, Promise<Record<string, unknown>>>();
+    const read = async (ref?: string): Promise<unknown> => {
+      if (!ref) return undefined;
+      const at = propertyRef(ref);
+      if (!at) throw new Error(`bad picker property reference: ${ref}`);
+      const key = `${at.plugin}.${at.method}`;
+      if (!results.has(key)) {
+        results.set(key, this.call(at.plugin, at.method, {}).then((receipt) => {
+          const body = inner(receipt);
+          if (receipt.success === false) {
+            throw new Error(typeof body.error === 'string' && body.error ? body.error : (receipt.outcome ?? 'refused'));
+          }
+          return body;
+        }));
+      }
+      return atPointer(await results.get(key)!, at.pointer);
+    };
+    const property = (name: string) => picker.properties.find((p) => p.name === name);
+    const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
+    const [allowed, mode, project] = await Promise.all([
+      read(property('mode')?.allowed), read(property('mode')?.read), read(property('project')?.read)
+    ]);
+    return {
+      success: true,
+      modes: {
+        allowed: Array.isArray(allowed) ? allowed.filter((m): m is string => typeof m === 'string') : [],
+        current: { mode: text(mode), project_id: text(project) }
+      }
+    };
+  }
+  private async setProperty(name: string, input: Record<string, unknown>): Promise<Receipt> {
+    const setter = (await this.picker()).properties.find((p) => p.name === name)?.set;
+    const at = setter ? propertyRef(setter) : null;
+    if (!at) throw new Error(`the sealed Models surface declares no setter for ${name}`);
+    return this.call(at.plugin, at.method, input);
   }
   resolveContext(mode: string) {
     return this.call('project', 'resolve_context', { mode });
@@ -231,6 +252,7 @@ export class Session {
     return this.call('project', 'list', {});
   }
   selectContext(mode: string, project_id?: string) {
-    return this.exchange(project_id ? { mode, project_id } : { mode });
+    const selection = project_id ? { mode, project_id } : { mode };
+    return this.exchange ? this.exchange(selection) : this.setProperty('mode', selection);
   }
 }

@@ -2,7 +2,7 @@
   // The top bar: links to the sealed ui_surfaces, and the model and chat-mode picker (the /models
   // surface) as a pull-down drawer under it. The chatbot fills the window beneath both.
   import type { Snippet } from 'svelte';
-  import type { Surface } from './skeleton';
+  import { servedByDoor, type Surface } from './skeleton';
   let {
     open = $bindable(false),
     title = 'Subsidiary',
@@ -18,7 +18,7 @@
     {#if surfaces.length}
       <nav class="surfaces" aria-label="Surfaces">
         {#each surfaces as s (s.path)}
-          <a class="display" href={s.path} aria-current={current === s.path ? 'page' : undefined}>{s.name}</a>
+          <a class="display" href={s.path} data-sveltekit-reload={servedByDoor(s) ? true : undefined} aria-current={current === s.path ? 'page' : undefined}>{s.name}</a>
         {/each}
       </nav>
     {/if}

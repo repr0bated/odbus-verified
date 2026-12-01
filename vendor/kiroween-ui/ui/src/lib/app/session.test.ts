@@ -106,3 +106,48 @@ describe('session', () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe('picker through the mount', () => {
+  const purpose = JSON.stringify({
+    picker: 1,
+    properties: [
+      { name: 'mode', read: 'project.get_context#/mode', allowed: 'project.get_context#/allowed_modes', set: 'project.select_context' },
+      { name: 'project', read: 'project.get_context#/project_id', set: 'project.select_context' },
+      { name: 'provider', read: 'chat_router.GetState#/state/selected_provider', set: 'chat_router.SetSelection' }
+    ]
+  });
+  function mountDoor() {
+    const calls: Array<[string, unknown]> = [];
+    const door: Door = {
+      async callMethod(plugin, method, args): Promise<Receipt> {
+        calls.push([`${plugin}.${method}`, args]);
+        if (method === 'ListUiSurfaces') return { success: true, result: { ui_surfaces: [{ path: '/models', name: 'Models', schema: 'chat_router.providers', purpose }] } };
+        if (method === 'get_context') return { success: true, result: { mode: 'ui_render', project_id: null, allowed_modes: ['control_plane', 'ui_render'] } };
+        return { success: true, outcome: 'completed', result: { mode: 'control_plane' } };
+      }
+    };
+    return { door, calls };
+  }
+  it('reads modes from the sealed Models properties, one call per method', async () => {
+    const { door, calls } = mountDoor();
+    const s = new Session(door, async function* () {});
+    const schema = await s.readExchange();
+    expect(schema.modes?.allowed).toEqual(['control_plane', 'ui_render']);
+    expect(schema.modes?.current).toEqual({ mode: 'ui_render', project_id: undefined });
+    expect(calls.map(([c]) => c)).toEqual(['chat_router.ListUiSurfaces', 'project.get_context']);
+  });
+  it('sets mode and model with the declared setters', async () => {
+    const { door, calls } = mountDoor();
+    const s = new Session(door, async function* () {});
+    await s.selectContext('project', 'p1');
+    await s.setSelection('prov', 'mod');
+    expect(calls.filter(([c]) => c !== 'chat_router.ListUiSurfaces')).toEqual([
+      ['project.select_context', { mode: 'project', project_id: 'p1' }],
+      ['chat_router.SetSelection', { provider_id: 'prov', model_id: 'mod' }]
+    ]);
+  });
+  it('fails plainly when the Models surface declares no picker', async () => {
+    const door: Door = { async callMethod() { return { success: true, result: { ui_surfaces: [] } }; } };
+    await expect(new Session(door, async function* () {}).readExchange()).rejects.toThrow('declares no picker');
+  });
+});
