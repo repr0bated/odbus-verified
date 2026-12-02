@@ -1,4 +1,4 @@
 #!/bin/sh
 # https://<label>.perspective.3tched.com/ (no port) -> the same label entry as :8080 (owner 2026-12-01).
 exec 2>&1
-exec socat TCP-LISTEN:443,bind=10.0.0.2,reuseaddr,fork TCP:100.96.0.5:8080
+exec socat TCP-LISTEN:443,bind=10.0.0.2,reuseaddr,fork TCP:100.96.0.9:8080
