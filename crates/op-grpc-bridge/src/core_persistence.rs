@@ -560,6 +560,15 @@ impl PersistentCore {
         const PROJECT_R395_BLOB: &str = "fa704f1ec2acd629d3ce43ba1642b1e6d65e360d00e3c7dbeb790034ea761258";
         const PROJECT_R395_CONTRACT: &str = "75b5d838aac2eb2e3ce5850e50ba469f1f7c03c1ba0a4c7122bd35811e87187a";
         const PROJECT_PICKER_CONTRACT: &str = "b7ba3b8af9c305d5af1306ba88d6b346dba4a8fcb0316280d55a3e6c1d5baa2a";
+        // Release 399 -> picker allowed lists (2026-12-02). chat_router changes
+        // only the Models surface `purpose` in the `ui_surfaces` default and
+        // example (adds `allowed` for provider and model); every field type is
+        // unchanged (sealed-schema diff of live 399 `24189cff…` against
+        // `a6aacc6e…`; no other plugin's contract changed). A tree pinned in
+        // 399, or still pinned in 395, stays valid verbatim until a normal
+        // write replaces it.
+        const CHAT_ROUTER_R399_BLOB: &str = "24189cff333c4b56c93f038796649e6f03591aaae87489cb134287d7a09093ca";
+        const CHAT_ROUTER_PICKER_ALLOWED_CONTRACT: &str = "16aa98e37cd7151bc1fb8d397c8c74d8d1106867ece436fc0183da29bd94c83b";
         let selected = catalog
             .plugin(plugin_id)
             .context("plugin absent from admitted catalog")?;
@@ -581,6 +590,10 @@ impl PersistentCore {
                 || (persisted_projection && plugin_id == "chat_router"
                     && contract == CHAT_ROUTER_PICKER_CONTRACT
                     && matches!(expected, CHAT_ROUTER_R395_BLOB | CHAT_ROUTER_R395_CONTRACT))
+                || (persisted_projection && plugin_id == "chat_router"
+                    && contract == CHAT_ROUTER_PICKER_ALLOWED_CONTRACT
+                    && matches!(expected, CHAT_ROUTER_R399_BLOB | CHAT_ROUTER_PICKER_CONTRACT
+                        | CHAT_ROUTER_R395_BLOB | CHAT_ROUTER_R395_CONTRACT))
                 || (persisted_projection && plugin_id == "project"
                     && contract == PROJECT_PICKER_CONTRACT
                     && matches!(expected, PROJECT_R395_BLOB | PROJECT_R395_CONTRACT)),
