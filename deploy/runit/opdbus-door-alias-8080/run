@@ -1,0 +1,5 @@
+#!/bin/sh
+# 10.0.0.2:8080 is the alias for every container: *.perspective.3tched.com -> 10.0.0.2.
+# TLS passes through untouched so the bridge reads the <label> SNI (owner 2026-12-01).
+exec 2>&1
+exec socat TCP-LISTEN:8080,bind=10.0.0.2,reuseaddr,fork TCP:100.96.0.5:8080

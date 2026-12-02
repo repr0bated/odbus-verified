@@ -31,3 +31,13 @@ Cloudflare (API): route 10.0.0.2/32 -> antix1-mesh. Both Mesh device profiles'
 include 10.0.0.0/24 narrowed to 10.0.0.0/31 (10.0.0.2 is this node's primary
 address, a required exclusion). /etc/resolv.conf is no longer immutable; WARP
 manages it (127.0.2.2); containers keep their own sealed NextDNS.
+
+## Door alias 10.0.0.2:8080 (owner, 2026-12-01)
+
+Every container's UI is `https://<label>.perspective.3tched.com:8080/`,
+`<label>` = session_id AES-encrypted under /etc/op-dbus/secrets/browser-label.key.
+`*.perspective.3tched.com` resolves to 10.0.0.2, so 10.0.0.2:8080 is the alias
+for all of them: runit `opdbus-door-alias-8080` passes TLS through (SNI intact)
+to the bridge's label entry (OP_BROWSER_INGRESS_LISTEN, still 100.96.0.5:8080).
+The plain-HTTP relay `op-web-entry` is down (/etc/sv/op-web-entry/down).
+Next bridge restart: set OP_BROWSER_INGRESS_LISTEN=10.0.0.2:8080 and drop the alias.
