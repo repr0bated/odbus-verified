@@ -299,3 +299,7 @@ debug = false
 # next reader does not have to know that. Symbols stay for useful backtraces.
 debug = false
 strip = "none"
+# Owner (2026-12-01): a single-user development deploy values build time over
+# peak optimization and byte-reproducibility. Incremental release builds
+# recompile only what changed inside the large crates (op-plugins, the bridge).
+incremental = true
