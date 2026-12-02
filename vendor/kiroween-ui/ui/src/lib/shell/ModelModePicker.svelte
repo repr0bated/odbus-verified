@@ -3,7 +3,7 @@
   import type { ExchangeMode, Session } from '../app/session';
   import type { Receipt } from '../door/types';
   // The registry supplies credential classes and exact selectable runtime profiles.
-  // The exchange point takes one selection and returns its committed receipt.
+  // A pick is one call to the setter the sealed Models surface declares; it returns its receipt.
   // Nothing is retried: a failed pick shows its outcome and the user picks again.
   let { session = null, subsidiary = true }: { session?: Session | null; subsidiary?: boolean } = $props();
   type Provider = {
@@ -33,6 +33,7 @@
   let modelsLoading = $state(false);
   let selectedProviderFromState = $state('');
   let selectedModelFromState = $state('');
+  let selectionRead = $state(false);
   let note = $state('');
   let modeNote = $state('');
   let modesLoading = $state(false);
@@ -90,12 +91,18 @@
       if (session === s && provider === entry.id) modelsLoading = false;
     }
   }
+  // GetState names the provider family ("opencode") and the model; a profile reference is
+  // "<family>.<alias>". Wait for both the choices and the selection before picking one.
+  const family = (reference?: string | null) => reference?.split('.')[0] ?? '';
   function syncInitialProvider(s: Session) {
-    if (provider || choices.length === 0) return;
-    const match = choices.find((c) =>
-      (selectedProviderFromState && (c.id === selectedProviderFromState || c.nativeProviderId === selectedProviderFromState)) ||
-      (selectedModelFromState && c.profile?.model === selectedModelFromState)
-    ) ?? choices.find((c) => Boolean(c.profile));
+    if (provider || choices.length === 0 || !selectionRead) return;
+    const wanted = selectedProviderFromState;
+    const wantedModel = selectedModelFromState;
+    const match =
+      choices.find((c) => wantedModel && c.profile?.model === wantedModel && family(c.nativeProviderId) === wanted) ??
+      choices.find((c) => wanted && (c.id === wanted || c.nativeProviderId === wanted)) ??
+      choices.find((c) => wantedModel && c.profile?.model === wantedModel) ??
+      choices.find((c) => Boolean(c.profile));
     if (!match) return;
     provider = match.id;
     void loadProviderModels(s, match, selectedModelFromState || match.profile?.model);
@@ -158,15 +165,21 @@
       projectId = String(selected.project_id ?? '');
       selectedProviderFromState = String(schema.selection?.provider ?? '');
       selectedModelFromState = String(schema.selection?.model ?? '');
+      selectionRead = true;
       syncInitialProvider(s);
       if (allowedModes.includes('project')) {
+        const receipt = await s.listProjects();
         if (session === s && !failed(receipt)) {
           projects = ((unwrap(receipt).projects as Project[] | undefined) ?? []).filter((project) => project.status === 'ready');
         }
       }
       if (allowedModes.length === 0) modeNote = 'No chat modes are available.';
     } catch (e) {
-      if (session === s) modeNote = `Could not read the current chat mode: ${(e as Error).message}`;
+      if (session === s) {
+        modeNote = `Could not read the current chat mode: ${(e as Error).message}`;
+        selectionRead = true;
+        syncInitialProvider(s);
+      }
     } finally {
       if (session === s) modesLoading = false;
     }

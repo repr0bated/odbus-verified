@@ -113,7 +113,8 @@ describe('picker through the mount', () => {
     properties: [
       { name: 'mode', read: 'project.get_context#/mode', allowed: 'project.get_context#/allowed_modes', set: 'project.select_context' },
       { name: 'project', read: 'project.get_context#/project_id', set: 'project.select_context' },
-      { name: 'provider', read: 'chat_router.GetState#/state/selected_provider', set: 'chat_router.SetSelection' }
+      { name: 'provider', read: 'chat_router.GetState#/state/selected_provider', set: 'chat_router.SetSelection' },
+      { name: 'model', read: 'chat_router.GetState#/state/selected_model', set: 'chat_router.SetSelection' }
     ]
   });
   function mountDoor() {
@@ -123,18 +124,20 @@ describe('picker through the mount', () => {
         calls.push([`${plugin}.${method}`, args]);
         if (method === 'ListUiSurfaces') return { success: true, result: { ui_surfaces: [{ path: '/models', name: 'Models', schema: 'chat_router.providers', purpose }] } };
         if (method === 'get_context') return { success: true, result: { mode: 'ui_render', project_id: null, allowed_modes: ['control_plane', 'ui_render'] } };
+        if (method === 'GetState') return { success: true, result: { state: { selected_provider: 'opencode', selected_model: 'big-pickle' } } };
         return { success: true, outcome: 'completed', result: { mode: 'control_plane' } };
       }
     };
     return { door, calls };
   }
-  it('reads modes from the sealed Models properties, one call per method', async () => {
+  it('reads modes and the current selection from the sealed Models properties, one call per method', async () => {
     const { door, calls } = mountDoor();
     const s = new Session(door, async function* () {});
     const schema = await s.readExchange();
     expect(schema.modes?.allowed).toEqual(['control_plane', 'ui_render']);
     expect(schema.modes?.current).toEqual({ mode: 'ui_render', project_id: undefined });
-    expect(calls.map(([c]) => c)).toEqual(['chat_router.ListUiSurfaces', 'project.get_context']);
+    expect(schema.selection).toEqual({ provider: 'opencode', model: 'big-pickle' });
+    expect(calls.map(([c]) => c)).toEqual(['chat_router.ListUiSurfaces', 'project.get_context', 'chat_router.GetState']);
   });
   it('sets mode and model with the declared setters', async () => {
     const { door, calls } = mountDoor();
