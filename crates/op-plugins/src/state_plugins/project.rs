@@ -386,9 +386,17 @@ pub struct ResolvedChatContext {
     /// `ctl_plane_chatbot` when this mode records reasoning episodes there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording_plugin: Option<String>,
-    /// `get_context` only: the modes this session may select, from the same
-    /// policy as admission, so the Models surface (picker) offers exactly
-    /// what the backend admits. Empty, and omitted, everywhere else.
+}
+
+/// `get_context` output: the resolved context plus the modes this session may
+/// select, from the same policy as admission, so the Models surface (picker)
+/// offers exactly what the backend admits. A separate type: ResolvedChatContext
+/// is also part of pinned schemas (chat_response, stored selections), which
+/// must not change.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GetContextOutput {
+    #[serde(flatten)]
+    pub context: ResolvedChatContext,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_modes: Vec<ChatMode>,
 }
@@ -545,7 +553,7 @@ pub fn project_schema() -> PluginSchema {
     method!(
         "get_context",
         GetContextInput,
-        ResolvedChatContext,
+        GetContextOutput,
         Read,
         "chat.context"
     );

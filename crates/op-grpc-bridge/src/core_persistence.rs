@@ -554,6 +554,12 @@ impl PersistentCore {
         const CHAT_ROUTER_R395_BLOB: &str = "22f57717d1fc8f1577f8102280654937d65c489265f9087f224a9008e4ad24ec";
         const CHAT_ROUTER_R395_CONTRACT: &str = "1b9e242f6af09500a5bbb4bdad6d2de9c77474eb5b9eea34b7c4f9079389f3aa";
         const CHAT_ROUTER_PICKER_CONTRACT: &str = "bd0dbfa73d6aff3d46bef947cafa99a5a8ba3d333583d7557d81d7e100a1175b";
+        // Same change, project: only `get_context` returns GetContextOutput
+        // (ResolvedChatContext plus allowed_modes); no state field changes
+        // (sealed-schema diff against live 395). Accept a tree pinned in 395.
+        const PROJECT_R395_BLOB: &str = "fa704f1ec2acd629d3ce43ba1642b1e6d65e360d00e3c7dbeb790034ea761258";
+        const PROJECT_R395_CONTRACT: &str = "75b5d838aac2eb2e3ce5850e50ba469f1f7c03c1ba0a4c7122bd35811e87187a";
+        const PROJECT_PICKER_CONTRACT: &str = "b7ba3b8af9c305d5af1306ba88d6b346dba4a8fcb0316280d55a3e6c1d5baa2a";
         let selected = catalog
             .plugin(plugin_id)
             .context("plugin absent from admitted catalog")?;
@@ -574,7 +580,10 @@ impl PersistentCore {
                     && matches!(expected, CHAT_ROUTER_R391_BLOB | CHAT_ROUTER_R391_CONTRACT))
                 || (persisted_projection && plugin_id == "chat_router"
                     && contract == CHAT_ROUTER_PICKER_CONTRACT
-                    && matches!(expected, CHAT_ROUTER_R395_BLOB | CHAT_ROUTER_R395_CONTRACT)),
+                    && matches!(expected, CHAT_ROUTER_R395_BLOB | CHAT_ROUTER_R395_CONTRACT))
+                || (persisted_projection && plugin_id == "project"
+                    && contract == PROJECT_PICKER_CONTRACT
+                    && matches!(expected, PROJECT_R395_BLOB | PROJECT_R395_CONTRACT)),
             "state schema pin mismatch for {plugin_id}"
         );
         let current = Catalog::sealed_plugin(&self.catalog_dir, plugin_id)?;
