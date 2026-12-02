@@ -15,20 +15,19 @@
 - `ovsbr0-warp-port` (CloudflareWARP enslaved to ovsbr0 with L2 encap flows)
   is unchanged and compatible: inbound WARP reaches LOCAL, the kernel routes.
 
-## Cloudflare Mesh node: cf-mesh (owner, 2026-12-01)
+## Cloudflare Mesh node (owner, 2026-12-01)
 
-- runit `cf-mesh`: netns `cf-mesh`, veth `cfm-br` (ovsbr0 port) / `cfm0`
-  10.100.0.3/24, gateway ovs-gw 10.100.0.1; a second warp-svc via
-  `/usr/local/sbin/mesh-exec` (install: `deploy/runit/cf-mesh/install-host.sh`),
-  state in /var/lib/cloudflare-mesh, IPC /run/cloudflare-mesh. The host WARP
-  client is separate and untouched.
-- NAT: inside the netns, Mesh traffic out cfm0 is masqueraded to .3 (no host
-  routes needed); on the host, nft table `cfmesh-host` masquerades the
-  netns' internet egress.
-- Cloudflare (API, account Zero Trust): WARP connector `antix1-mesh`
-  (id in /etc/cloudflare-mesh/connector-id; token /etc/cloudflare-mesh/
-  node.token, 0600), Mesh IP 100.96.0.8; route 10.0.0.2/32 (the host's door
-  address on ovsbr0) -> antix1-mesh (owner: "should be 10.0.0.2"). The Mesh
-  profiles already include 10.0.0.0/24; inside the netns, rule priority 100
-  sends 10.0.0.2 to ovs-gw ahead of WARP's tunnel rule (32765).
-- Operate: `mesh-exec status|connect|disconnect`; re-enroll: `mesh-exec enroll`.
+The host's own WARP is the Mesh node: WARP connector `antix1-mesh` (id in
+/etc/cloudflare-mesh/connector-id, token /etc/cloudflare-mesh/node.token 0600;
+enroll: `warp-cli --accept-tos connector new "$(cat .../node.token)"`).
+No second bridge or netns (owner: all on ovsbr0). CloudflareWARP stays a
+kernel L3 device, NOT an OVS port (owner: "needs to be internal port"): the
+host routes between it and ovsbr0's internal port, which holds 10.0.0.2.
+`ovsbr0-warp-port` (which enslaved the tun with encap flows) is disabled with
+/etc/sv/ovsbr0-warp-port/down: enslaving fed Ethernet frames into the tun and
+failed WARP's connectivity check.
+
+Cloudflare (API): route 10.0.0.2/32 -> antix1-mesh. Both Mesh device profiles'
+include 10.0.0.0/24 narrowed to 10.0.0.0/31 (10.0.0.2 is this node's primary
+address, a required exclusion). /etc/resolv.conf is no longer immutable; WARP
+manages it (127.0.2.2); containers keep their own sealed NextDNS.

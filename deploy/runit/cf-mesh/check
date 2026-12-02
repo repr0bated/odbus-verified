@@ -1,2 +1,0 @@
-#!/bin/sh
-/usr/local/sbin/mesh-exec status 2>/dev/null | grep -q 'Status update: Connected'
