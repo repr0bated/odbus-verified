@@ -143,6 +143,7 @@ pub(crate) mod runtime_network;
 pub(crate) mod runtime_platform;
 #[path = "runtime_workspace.rs"]
 pub(crate) mod runtime_workspace;
+pub(crate) mod schema_integer_arguments;
 #[path = "sealed_schema_reader.rs"]
 pub(crate) mod sealed_schema_reader;
 pub mod server;

@@ -222,25 +222,25 @@ impl ChatRuntime {
                 serde_json::to_value(backend::list_providers(&env, self.registry.clone()).await?)?
             }
             "list_models" => serde_json::to_value(
-                backend::list_models(&env, self.registry.clone(), decode(args)?).await?,
+                backend::list_models(&env, self.registry.clone(), decode_args(args)?).await?,
             )?,
             "refresh" => serde_json::to_value(
                 backend::refresh(
                     &env,
                     &backend::HttpLister,
                     self.registry.clone(),
-                    decode(args)?,
+                    decode_args(args)?,
                 )
                 .await
                 .map_err(RuntimeError::unknown)?,
             )?,
             "set_model_profile" => serde_json::to_value(
-                backend::set_model_profile(&env, self.registry.clone(), decode(args)?)
+                backend::set_model_profile(&env, self.registry.clone(), decode_args(args)?)
                     .await
                     .map_err(RuntimeError::unknown)?,
             )?,
             "maintain_credentials" => serde_json::to_value(
-                backend::maintain_credentials(&env, decode(args)?)
+                backend::maintain_credentials(&env, decode_args(args)?)
                     .await
                     .map_err(RuntimeError::unknown)?,
             )?,
@@ -286,13 +286,13 @@ impl ChatRuntime {
     ) -> Result<BackendOutcome, RuntimeError> {
         if method == "Chat" {
             return self
-                .complete(ctx, decode(args)?)
+                .complete(ctx, decode_args(args)?)
                 .await
                 .and_then(|output| Ok(unchanged(ctx, serde_json::to_value(output)?)))
                 .map_err(RuntimeError::from);
         }
         if method == "judge" {
-            let input: op_agents::judgment::SystemOneInput = decode(args)?;
+            let input: op_agents::judgment::SystemOneInput = decode_args(args)?;
             input.validate()?;
             let _guard = ChatRouterRuntimeClient::selection_guard().await;
             let checkpoint = ctx.checkpoint.context("judgment requires an approved execution-role checkpoint")?;
@@ -306,7 +306,7 @@ impl ChatRuntime {
             return Ok(unchanged(ctx, serde_json::to_value(result)?));
         }
         if method == "complete_text" {
-            let input: op_agents::inference::CompleteTextInput = decode(args)?;
+            let input: op_agents::inference::CompleteTextInput = decode_args(args)?;
             input.validate()?;
             let checkpoint = ctx.checkpoint.context("text completion requires an approved execution-role checkpoint")?;
             if !matches!(checkpoint.class, crate::runtime::CallClass::Ordinary) {
@@ -385,7 +385,7 @@ impl ChatRuntime {
         }
         let secrets = config_secrets(ctx.schema)?;
         if method == "SetSelection" && let Some(alias) = subsidiary_agent_alias(ctx).await? {
-            let input: chat_router::SetSelectionInput = decode(args)?;
+            let input: chat_router::SetSelectionInput = decode_args(args)?;
             let client = native_client(ctx, &alias).await?;
             let selected = client.set_subsidiary_selection(&input.provider_id, &input.model_id, &secrets)
                 .await.map_err(RuntimeError::unknown)?;
@@ -479,7 +479,7 @@ impl ChatRuntime {
                 );
             }
             "SetSelection" => {
-                let input: chat_router::SetSelectionInput = decode(args)?;
+                let input: chat_router::SetSelectionInput = decode_args(args)?;
                 let selected = client
                     .set_selection(&input.provider_id, &input.model_id)
                     .await
@@ -495,7 +495,7 @@ impl ChatRuntime {
                 );
             }
             "resolve_catalog_model_binding" | "apply_catalog_model_binding" => {
-                let input: chat_router::ResolveCatalogModelBindingInput = decode(args)?;
+                let input: chat_router::ResolveCatalogModelBindingInput = decode_args(args)?;
                 let prior_context = if method == "apply_catalog_model_binding" {
                     let context = ctx
                         .runtime
@@ -711,7 +711,7 @@ impl ChatRuntime {
         args: &Value,
     ) -> Result<BackendOutcome> {
         if method == "execute" {
-            let input: op_plugins::state_plugins::persona::ExecuteInput = decode(args)?;
+            let input: op_plugins::state_plugins::persona::ExecuteInput = decode_args(args)?;
             let declaration = op_plugins::state_plugins::cognitive_agents::catalog_agent_method(
                 &input.agent_type,
                 &input.operation,
@@ -913,6 +913,14 @@ pub(super) async fn blocking<T: Send + 'static>(
 }
 pub(super) fn decode<T: DeserializeOwned>(args: &Value) -> Result<T> {
     serde_json::from_value(args.clone()).context("invalid admitted chat arguments")
+}
+/// The method's own arguments into its typed input. Every caller parses before it does
+/// anything, so a parse failure is a refusal before effect, not an unknown outcome.
+fn decode_args<T: DeserializeOwned>(args: &Value) -> Result<T> {
+    serde_json::from_value(args.clone()).map_err(|error| {
+        RuntimeError::before_effect(anyhow::Error::new(error).context("invalid admitted chat arguments"))
+            .into()
+    })
 }
 pub(super) fn private_scope(caller: &VerifiedCaller) -> StateScope {
     StateScope::Private {

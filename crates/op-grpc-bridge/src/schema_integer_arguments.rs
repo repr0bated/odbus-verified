@@ -6,6 +6,21 @@ use serde_json::Value;
 pub(crate) fn normalize_declared_integers(schema: &Value, input: &mut Value) -> Result<()> {
     visit(schema, schema, input, 0)
 }
+/// Arguments that crossed a protobuf `Value` (the browser door) carry every number as a
+/// double, so a declared integer such as `limit: 500` arrives as `500.0` and no typed input
+/// accepts it. Give declared integer fields their integer shape back before any digest,
+/// validation or typed decode sees the arguments. A value that cannot be an exact integer is
+/// left as sent, and the method's input contract refuses it.
+pub(crate) fn restore_declared_integers(declaration: &op_state_store::MethodDecl, args: Value) -> Value {
+    let Ok(schema) = serde_json::to_value(&declaration.args) else {
+        return args;
+    };
+    let mut restored = args.clone();
+    match normalize_declared_integers(&schema, &mut restored) {
+        Ok(()) => restored,
+        Err(_) => args,
+    }
+}
 
 fn visit(root: &Value, schema: &Value, input: &mut Value, depth: usize) -> Result<()> {
     ensure!(
@@ -138,6 +153,39 @@ mod tests {
         assert_eq!(null, json!({"limit":null}));
     }
 
+    #[test]
+    fn restored_arguments_decode_into_typed_integer_inputs() {
+        // model_registry.list_models as sealed: `limit` is ["integer","null"], format uint32.
+        let declaration = op_state_store::MethodDecl {
+            name: "list_models".into(),
+            args: simd_json::serde::to_owned_value(json!({"type":"object","properties":{
+                "provider_id":{"type":["string","null"]},
+                "limit":{"type":["integer","null"],"format":"uint32","minimum":0}}}))
+            .unwrap(),
+            returns: None,
+            side_effect: op_state_store::SideEffect::Read,
+            idempotent: true,
+            required_capability: None,
+            subid: "obs.service.model-registry.models.list@v1".into(),
+        };
+        #[derive(serde::Deserialize)]
+        struct Input {
+            provider_id: Option<String>,
+            limit: Option<u32>,
+        }
+        let sent = json!({"provider_id":"openrouter","limit":500.0});
+        assert!(serde_json::from_value::<Input>(sent.clone()).is_err());
+        let restored = restore_declared_integers(&declaration, sent);
+        assert_eq!(restored, json!({"provider_id":"openrouter","limit":500}));
+        let input: Input = serde_json::from_value(restored).unwrap();
+        assert_eq!((input.provider_id.as_deref(), input.limit), (Some("openrouter"), Some(500)));
+        // Not an exact integer: left as sent for the input contract to refuse.
+        let fractional = json!({"limit":1.5});
+        assert_eq!(restore_declared_integers(&declaration, fractional.clone()), fractional);
+        // Already integral arguments are unchanged, so restoring twice is a no-op.
+        let exact = json!({"limit":500});
+        assert_eq!(restore_declared_integers(&declaration, exact.clone()), exact);
+    }
     #[test]
     fn integer_boundaries_are_checked_and_native_u64_is_never_rounded() {
         let schema = json!({"type":"integer"});
