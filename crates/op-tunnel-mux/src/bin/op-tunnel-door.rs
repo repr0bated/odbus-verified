@@ -1,9 +1,10 @@
 //! `op-tunnel-door [--socket PATH | --lungs-socket PATH] [--door ADDR] [--waiters N]`
 //!
 //! `--lungs-socket` is the browser path: the host pushes each browser TCP
-//! socket over the identity's lungs connection and this door splices it raw
-//! to `127.0.0.1:8443`. `--waiters` applies only to the legacy `--socket`
-//! framed path, kept for unrelated control-plane tunnel traffic.
+//! socket over the identity's lungs connection (`ReceiveBrowser`) and this
+//! door splices it raw to `127.0.0.1:8443`. Nothing waits for browsers.
+//! `--socket` is the control-plane door (`10.0.0.2:8090`) of the chatbot
+//! container only; `--waiters` applies to it alone and never to browsers.
 
 use std::path::Path;
 use std::time::Duration;

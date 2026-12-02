@@ -26,7 +26,6 @@ mod browser;
 mod identity;
 #[path = "runtime_lungs_shared.rs"]
 mod shared;
-pub(crate) use identity::BrowserWaiterIdentity;
 pub(crate) use browser::{BrowserReceivers, DEFAULT_ALIAS_PORT};
 use identity::{LungsIdentity, ProcessIdentity};
 

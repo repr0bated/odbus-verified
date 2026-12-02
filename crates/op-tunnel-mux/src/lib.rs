@@ -38,21 +38,17 @@ pub use proto::{frame, Frame, Target};
 
 const CHUNK: usize = 16 * 1024;
 
-mod browser;
+/// Browser sockets: the host pushes each one over the identity's lungs
+/// connection (`ReceiveBrowser`). There is no browser waiter here.
 pub mod browser_fd;
-pub use browser::{BrowserMux, BrowserStatus, ListenerMeta, Selector, WaiterIdentity, WaiterProof, serve_browser, serve_browser_listener};
 
-#[cfg(test)]
-mod browser_tests;
-
-struct Waiter<K> {
-    proof: Option<Arc<WaiterProof<K>>>,
+struct Waiter {
     tx: oneshot::Sender<TcpStream>,
 }
 
 #[derive(Clone)]
 struct AcceptQueue<K> {
-    inner: Arc<Mutex<HashMap<K, Vec<Waiter<K>>>>>,
+    inner: Arc<Mutex<HashMap<K, Vec<Waiter>>>>,
 }
 
 impl<K> Default for AcceptQueue<K> {
@@ -60,29 +56,8 @@ impl<K> Default for AcceptQueue<K> {
 }
 
 impl<K: Hash + Eq> AcceptQueue<K> {
-    async fn push(&self, key: K, waiter: Waiter<K>) {
+    async fn push(&self, key: K, waiter: Waiter) {
         self.inner.lock().await.entry(key).or_default().push(waiter);
-    }
-
-    async fn deliver_to(&self, key: &K, mut stream: TcpStream) -> Result<(), &'static str> {
-        let mut queue = self.inner.lock().await;
-        if let Some(waiters) = queue.get_mut(key) {
-            waiters.retain(|w| !w.tx.is_closed());
-            while let Some(waiter) = waiters.pop() {
-                if !waiter.proof.is_some_and(|p| (p.revalidate)()) {
-                    continue;
-                }
-                match waiter.tx.send(stream) {
-                    Ok(()) => {
-                        if waiters.is_empty() { queue.remove(key); }
-                        return Ok(());
-                    }
-                    Err(returned) => stream = returned,
-                }
-            }
-            queue.remove(key);
-        }
-        Err("no live waiter for selected door")
     }
 
     /// Deliver an inbound TCP connection to the one waiting container.
@@ -332,7 +307,7 @@ impl Tunnel for Mux {
         let uid = peer_uid(&request)?;
         let inbound = request.into_inner();
         let (tx, rx) = oneshot::channel();
-        self.accepts.push(uid, Waiter { proof: None, tx }).await;
+        self.accepts.push(uid, Waiter { tx }).await;
         let tcp = rx.await.map_err(|_| Status::cancelled("inbound splice cancelled"))?;
         self.splices.start(Some(uid), inbound, tcp)
     }

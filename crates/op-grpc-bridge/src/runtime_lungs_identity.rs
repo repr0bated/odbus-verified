@@ -165,43 +165,6 @@ pub(super) struct LungsIdentity {
     bound: tokio::sync::Notify,
 }
 
-/// Browser Accept connections use the same kernel and committed-volume proof as lungs,
-/// but never publish a D-Bus binding or select the configured host identity.
-pub(crate) struct BrowserWaiterIdentity {
-    host: Arc<ProcessIdentity>,
-    catalog_dir: PathBuf,
-    state_dir: String,
-    identity_store: Arc<op_cozo_store::CozoGraphShuttle>,
-}
-
-impl BrowserWaiterIdentity {
-    pub(crate) fn new(catalog_dir: PathBuf, state_dir: String,
-        identity_store: Arc<op_cozo_store::CozoGraphShuttle>) -> Result<Self> {
-        Ok(Self { host: Arc::new(ProcessIdentity::current()?), catalog_dir, state_dir, identity_store })
-    }
-}
-
-#[async_trait::async_trait]
-impl op_tunnel_mux::WaiterIdentity<String> for BrowserWaiterIdentity {
-    async fn identify(&self, stream: &tokio::net::UnixStream) -> Result<op_tunnel_mux::WaiterProof<String>> {
-        let peer = LungsIdentity::capture(stream, self.host.clone(), self.catalog_dir.clone(),
-            self.state_dir.clone(), self.identity_store.clone())?;
-        let binding = tokio::time::timeout(NEGOTIATION_TIMEOUT, peer.current_binding(true))
-            .await.context("browser peer identification timed out")??;
-        let container = require_browser_container(binding)?;
-        peer.revalidate_peer()?;
-        Ok(op_tunnel_mux::WaiterProof { key: container.session_id,
-            revalidate: Box::new(move || peer.revalidate_peer().is_ok() && container.init.revalidate().is_ok()) })
-    }
-}
-
-fn require_browser_container(binding: Binding) -> Result<ContainerBinding> {
-    match binding {
-        Binding::Host => anyhow::bail!("host process has no container binding"),
-        Binding::Container(container) => Ok(container),
-    }
-}
-
 fn host_binding(cmdline: &[u8]) -> Result<Binding> {
     ensure!(!is_incus_forkproxy(cmdline), "host process has no container binding");
     Ok(Binding::Host)
@@ -522,18 +485,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn browser_waiter_refuses_host_peers() {
-        assert!(host_binding(b"/usr/bin/host-client\0").and_then(require_browser_container).is_err());
-    }
-
-    #[test]
-    fn browser_waiter_refuses_host_forkproxy() {
+    fn host_forkproxy_has_no_container_binding() {
         assert!(host_binding(b"/usr/bin/lxd\0forkproxy\0").is_err());
-    }
-
-    #[test]
-    fn browser_waiter_refuses_unmatched_container_peer() {
-        assert!(committed_binding(None).and_then(require_browser_container).is_err());
     }
 
     #[test]
