@@ -1216,3 +1216,17 @@ pub(super) fn doorbell(ctx: &BackendContext<'_>, plugin: &str) -> Result<Value> 
         json!({"owner_key": key, "topic": op_plugins::state_plugins::emqx::wake_topic(&key)?, "listener": "wss://10.0.0.2:8090/mqtt", "password_prefixes": ["sid1:", "oia1:"], "knowledge_paths": knowledge_paths}),
     )
 }
+#[cfg(test)]
+mod argument_decode_tests {
+    use super::*;
+    #[test]
+    fn argument_parse_failure_is_a_refusal_before_effect() {
+        let error = decode_args::<registry::ListModelsInput>(&json!({"limit": "five hundred"}))
+            .expect_err("a string limit cannot decode");
+        let error = RuntimeError::from(error);
+        assert!(!error.outcome_unknown());
+        assert!(format!("{error:?}").contains("BeforeEffect"), "{error:?}");
+        let parsed: registry::ListModelsInput = decode_args(&json!({"limit": 500})).unwrap();
+        assert_eq!(parsed.limit, Some(500));
+    }
+}
