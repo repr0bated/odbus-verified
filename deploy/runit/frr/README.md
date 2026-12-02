@@ -39,5 +39,7 @@ Every container's UI is `https://<label>.perspective.3tched.com:8080/`,
 `*.perspective.3tched.com` resolves to 10.0.0.2, so 10.0.0.2:8080 is the alias
 for all of them: runit `opdbus-door-alias-8080` passes TLS through (SNI intact)
 to the bridge's label entry (OP_BROWSER_INGRESS_LISTEN, still 100.96.0.5:8080).
+`opdbus-door-alias-443` does the same on 10.0.0.2:443, so
+`https://<label>.perspective.3tched.com/` needs no port (owner).
 The plain-HTTP relay `op-web-entry` is down (/etc/sv/op-web-entry/down).
 Next bridge restart: set OP_BROWSER_INGRESS_LISTEN=10.0.0.2:8080 and drop the alias.
