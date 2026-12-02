@@ -14,3 +14,19 @@
   Include split-tunnel mode, so 10.100.0.0/24 needs no exclusion.
 - `ovsbr0-warp-port` (CloudflareWARP enslaved to ovsbr0 with L2 encap flows)
   is unchanged and compatible: inbound WARP reaches LOCAL, the kernel routes.
+
+## Cloudflare Mesh node: cf-mesh (owner, 2026-12-01)
+
+- runit `cf-mesh`: netns `cf-mesh`, veth `cfm-br` (ovsbr0 port) / `cfm0`
+  10.100.0.3/24, gateway ovs-gw 10.100.0.1; a second warp-svc via
+  `/usr/local/sbin/mesh-exec` (install: `deploy/runit/cf-mesh/install-host.sh`),
+  state in /var/lib/cloudflare-mesh, IPC /run/cloudflare-mesh. The host WARP
+  client is separate and untouched.
+- NAT: inside the netns, Mesh traffic out cfm0 is masqueraded to .3 (no host
+  routes needed); on the host, nft table `cfmesh-host` masquerades the
+  netns' internet egress.
+- Cloudflare (API, account Zero Trust): WARP connector `antix1-mesh`
+  (id in /etc/cloudflare-mesh/connector-id; token /etc/cloudflare-mesh/
+  node.token, 0600), Mesh IP 100.96.0.8; route 10.100.0.0/24 -> antix1-mesh;
+  10.100.0.0/24 added to the include list of both Mesh device profiles.
+- Operate: `mesh-exec status|connect|disconnect`; re-enroll: `mesh-exec enroll`.

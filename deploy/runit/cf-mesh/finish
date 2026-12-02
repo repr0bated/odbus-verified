@@ -1,0 +1,3 @@
+#!/bin/sh
+# Keep the netns and ports; the next run reuses them.
+exit 0
