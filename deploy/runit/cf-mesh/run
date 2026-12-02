@@ -21,6 +21,11 @@ ip -n $NS link set lo up
 ip -n $NS link set cfm0 up
 ip -n $NS addr replace $ADDR dev cfm0
 ip -n $NS route replace default via $GW
+# The host's door address 10.0.0.2 (Mesh route 10.0.0.2/32 -> this node) is
+# also in the Mesh profiles' 10.0.0.0/24 include, so WARP would send it back
+# into the tunnel: reach it through ovs-gw ahead of WARP's rule (32765).
+ip -n $NS route replace 10.0.0.2/32 via $GW dev cfm0
+ip -n $NS rule show | grep -q 'to 10.0.0.2 lookup main' || ip -n $NS rule add to 10.0.0.2/32 lookup main priority 100
 ip netns exec $NS sysctl -qw net.ipv4.ip_forward=1
 ip netns exec $NS nft -f - <<NFT
 table ip cfmesh

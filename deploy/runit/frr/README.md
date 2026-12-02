@@ -27,6 +27,8 @@
   netns' internet egress.
 - Cloudflare (API, account Zero Trust): WARP connector `antix1-mesh`
   (id in /etc/cloudflare-mesh/connector-id; token /etc/cloudflare-mesh/
-  node.token, 0600), Mesh IP 100.96.0.8; route 10.100.0.0/24 -> antix1-mesh;
-  10.100.0.0/24 added to the include list of both Mesh device profiles.
+  node.token, 0600), Mesh IP 100.96.0.8; route 10.0.0.2/32 (the host's door
+  address on ovsbr0) -> antix1-mesh (owner: "should be 10.0.0.2"). The Mesh
+  profiles already include 10.0.0.0/24; inside the netns, rule priority 100
+  sends 10.0.0.2 to ovs-gw ahead of WARP's tunnel rule (32765).
 - Operate: `mesh-exec status|connect|disconnect`; re-enroll: `mesh-exec enroll`.
