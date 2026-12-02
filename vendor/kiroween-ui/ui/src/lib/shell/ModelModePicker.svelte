@@ -17,7 +17,8 @@
     error?: string | null;
   };
   type NativeProfile = { reference: string; model: string; oauth: boolean; selectable: boolean };
-  type Choice = { id: string; name: string; profile?: NativeProfile; unavailable?: string };
+  type ModelItem = { model_id: string; name?: string | null; available?: boolean };
+  type Choice = { id: string; name: string; nativeProviderId?: string | null; profile?: NativeProfile; unavailable?: string };
   type Project = { project_id: string; title: string; status: string };
   const fallbackModes = $derived(modesFor(subsidiary));
   let allowedModes = $state<ChatMode[]>([]);
@@ -28,6 +29,10 @@
   let choices = $state<Choice[]>([]);
   let provider = $state('');
   let model = $state('');
+  let models = $state<ModelItem[]>([]);
+  let modelsLoading = $state(false);
+  let selectedProviderFromState = $state('');
+  let selectedModelFromState = $state('');
   let note = $state('');
   let modeNote = $state('');
   let modesLoading = $state(false);
@@ -47,10 +52,58 @@
     void load(s);
     void loadModes(s);
   });
+  async function loadProviderModels(s: Session, entry: Choice, preferredModel?: string) {
+    modelsLoading = true;
+    models = [];
+    note = '';
+    try {
+      const raw = (await s.listAllowedModels(entry.id)) as ModelItem[];
+      if (session !== s || provider !== entry.id) return;
+      const seen = new Set<string>();
+      const list: ModelItem[] = [];
+      for (const item of raw) {
+        if (!item?.model_id || item.available === false || seen.has(item.model_id)) continue;
+        seen.add(item.model_id);
+        list.push(item);
+      }
+      if (entry.profile?.model && entry.profile.model !== '<unset>' && !seen.has(entry.profile.model)) {
+        list.unshift({ model_id: entry.profile.model, name: entry.profile.model, available: true });
+      }
+      models = list;
+      if (preferredModel && list.some((m) => m.model_id === preferredModel)) {
+        model = preferredModel;
+      } else if (entry.profile?.model && list.some((m) => m.model_id === entry.profile!.model)) {
+        model = entry.profile.model;
+      } else {
+        model = list[0]?.model_id ?? '';
+      }
+    } catch (e) {
+      if (session === s && provider === entry.id) {
+        if (entry.profile?.model && entry.profile.model !== '<unset>') {
+          models = [{ model_id: entry.profile.model, name: entry.profile.model, available: true }];
+          model = entry.profile.model;
+        } else {
+          note = `Could not load models: ${(e as Error).message}`;
+        }
+      }
+    } finally {
+      if (session === s && provider === entry.id) modelsLoading = false;
+    }
+  }
+  function syncInitialProvider(s: Session) {
+    if (provider || choices.length === 0) return;
+    const match = choices.find((c) =>
+      (selectedProviderFromState && (c.id === selectedProviderFromState || c.nativeProviderId === selectedProviderFromState)) ||
+      (selectedModelFromState && c.profile?.model === selectedModelFromState)
+    ) ?? choices.find((c) => Boolean(c.profile));
+    if (!match) return;
+    provider = match.id;
+    void loadProviderModels(s, match, selectedModelFromState || match.profile?.model);
+  }
   async function load(s: Session) {
     try {
-      const [definitions, inventory] = await Promise.all([
-        s.listProviders(), s.listNativeProfiles()
+      const [providersRaw, inventory] = await Promise.all([
+        s.listAllowedProviders(), s.listNativeProfiles()
       ]);
       if (session !== s) return;
       const read = (receipt: Receipt) => {
@@ -58,13 +111,13 @@
         if (error) throw new Error(error);
         return unwrap(receipt);
       };
-      const providers = (read(definitions).providers as Provider[] | undefined) ?? [];
+      const providers = providersRaw as Provider[];
       const profiles = (read(inventory).providers as NativeProfile[] | undefined) ?? [];
       choices = providers.flatMap((entry) => {
         if (!entry.configured || !entry.enabled || entry.credential === 'off') return [];
         const profile = profiles.find((item) =>
           item.reference === entry.native_provider_id && item.selectable &&
-          item.oauth === (entry.credential === 'oauth') && item.model && item.model !== '<unset>'
+          item.oauth === (entry.credential === 'oauth')
         );
         const catalogSize = entry.available_models ?? 0;
         const providerHttpError = entry.error?.match(/^HTTP (\d{3})$/)?.[1];
@@ -73,9 +126,10 @@
           : entry.credential === 'oauth' ? 'No selectable OAuth profile.'
           : providerHttpError ? `The provider returned HTTP ${providerHttpError} during model discovery.`
           : `${catalogSize} catalogued models. No selectable threetched profile.`;
-        return [{ id: entry.provider_id, name: entry.name ?? entry.provider_id, profile, unavailable }];
+        return [{ id: entry.provider_id, name: entry.name ?? entry.provider_id, nativeProviderId: entry.native_provider_id, profile, unavailable }];
       });
       if (choices.length === 0) note = 'No provider has a selectable model configured.';
+      else syncInitialProvider(s);
     } catch (e) {
       note = `Could not read the options: ${(e as Error).message}`;
     }
@@ -102,8 +156,10 @@
       const selected = schema.modes?.current ?? {};
       current = String(selected.mode ?? '');
       projectId = String(selected.project_id ?? '');
+      selectedProviderFromState = String(schema.selection?.provider ?? '');
+      selectedModelFromState = String(schema.selection?.model ?? '');
+      syncInitialProvider(s);
       if (allowedModes.includes('project')) {
-        const receipt = await s.listProjects();
         if (session === s && !failed(receipt)) {
           projects = ((unwrap(receipt).projects as Project[] | undefined) ?? []).filter((project) => project.status === 'ready');
         }
@@ -132,8 +188,13 @@
       modeNote = `Mode not changed: ${(e as Error).message}`;
     }
   }
+  function onProviderChange() {
+    model = '';
+    const entry = choices.find((c) => c.id === provider);
+    if (session && entry) void loadProviderModels(session, entry);
+  }
   async function pickModel() {
-    if (!session || !choice?.profile || model !== choice.profile.model) return;
+    if (!session || !choice?.profile || !model) return;
     try {
       const r = await session.setSelection(choice.profile.reference, model);
       const bad = failed(r);
@@ -168,21 +229,23 @@
   <fieldset class="group">
     <legend class="display">Ordinary chat model</legend>
     <label>Provider
-      <select bind:value={provider} disabled={!session || choices.length === 0} onchange={() => (model = '')}>
+      <select bind:value={provider} disabled={!session || choices.length === 0} onchange={onProviderChange}>
         <option value="" disabled>Choose a provider</option>
         {#each choices as entry (entry.id)}<option value={entry.id}>{entry.name}</option>{/each}
       </select>
     </label>
     <label>Model
-      <select bind:value={model} disabled={!choice?.profile}>
-        <option value="" disabled>Choose a model</option>
-        {#if choice?.profile}<option value={choice.profile.model}>{choice.profile.model}</option>{/if}
+      <select bind:value={model} disabled={!choice || modelsLoading || models.length === 0}>
+        <option value="" disabled>{modelsLoading ? 'Loading models…' : 'Choose a model'}</option>
+        {#each models as item (item.model_id)}
+          <option value={item.model_id}>{item.name && item.name !== item.model_id ? `${item.name} (${item.model_id})` : item.model_id}</option>
+        {/each}
       </select>
     </label>
     {#if choice?.unavailable}
       <p class="note" role="status">{choice.unavailable}</p>
     {/if}
-    <button type="button" class="set display" disabled={!session || !provider || !model} onclick={pickModel}>Set model</button>
+    <button type="button" class="set display" disabled={!session || !choice?.profile || !model} onclick={pickModel}>Set model</button>
   </fieldset>
   {#if !session}<p class="note">Not connected yet.</p>{:else if note}<p class="note" role="status">{note}</p>{/if}
 </div>

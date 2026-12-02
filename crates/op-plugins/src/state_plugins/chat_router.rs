@@ -1236,7 +1236,7 @@ impl ChatRouterPlugin {
                         path: "/models".to_string(),
                         name: "Models".to_string(),
                         schema: "chat_router.providers".to_string(),
-                        purpose: r#"{"picker":1,"text":"set the chat mode and the model the backend uses","properties":[{"name":"mode","read":"project.get_context#/mode","allowed":"project.get_context#/allowed_modes","set":"project.select_context"},{"name":"project","read":"project.get_context#/project_id","set":"project.select_context"},{"name":"provider","read":"chat_router.GetState#/state/selected_provider","set":"chat_router.SetSelection"},{"name":"model","read":"chat_router.GetState#/state/selected_model","set":"chat_router.SetSelection"}]}"#.to_string(),
+                        purpose: r#"{"picker":1,"text":"set the chat mode and the model the backend uses","properties":[{"name":"mode","read":"project.get_context#/mode","allowed":"project.get_context#/allowed_modes","set":"project.select_context"},{"name":"project","read":"project.get_context#/project_id","set":"project.select_context"},{"name":"provider","read":"chat_router.GetState#/state/selected_provider","allowed":"model_registry.list_providers#/providers","set":"chat_router.SetSelection"},{"name":"model","read":"chat_router.GetState#/state/selected_model","allowed":"model_registry.list_models#/models","set":"chat_router.SetSelection"}]}"#.to_string(),
                     },
                     // The compliance data management app (compliance corpus manager):
                     // its own Vite/Svelte build, served by the door at /compliance with

@@ -1809,8 +1809,8 @@ impl ChatRouterRuntimeClient {
         })
     }
 
-    /// Change only a subsidiary agent's reference to an existing enabled profile.
-    /// The shared profile's model and credential are never written.
+    /// Change a subsidiary agent's provider reference and model on an existing
+    /// selectable profile. Credentials are never written.
     pub(crate) async fn set_subsidiary_selection(
         &self,
         reference: &str,
@@ -1818,24 +1818,28 @@ impl ChatRouterRuntimeClient {
         secrets: &dyn ConfigSecretPolicy,
     ) -> anyhow::Result<RuntimeSelection> {
         anyhow::ensure!(is_subsidiary_agent(&self.agent_alias), "subsidiary agent is not provisioned");
+        let model = model.trim();
+        anyhow::ensure!(!model.is_empty() && model != "<unset>", "model_id must be non-empty");
         let profiles = self.native_providers_inventory(secrets).await?;
-        anyhow::ensure!(
-            profiles.iter().any(|profile| profile.selectable && profile.reference == reference
-                && profile.model == model && model != "<unset>"),
-            "selection must name an existing selectable profile and its configured model"
-        );
+        let profile = profiles
+            .iter()
+            .find(|profile| profile.selectable && profile.reference == reference)
+            .ok_or_else(|| anyhow!("selection must name an existing selectable profile"))?;
         let provider_path = self.agent_provider_path()?;
         let model_path = provider_model_path(reference)?;
-        let (current, _) = self.runtime_defaults().await?;
-        if current != reference {
-            let patch = json!([
-                { "op": "test", "path": config_pointer(&provider_path), "value": current },
-                { "op": "test", "path": config_pointer(&model_path), "value": model },
-                { "op": "replace", "path": config_pointer(&provider_path), "value": reference }
-            ]);
+        let (current_provider, _) = self.runtime_defaults().await?;
+        if current_provider != reference || profile.model != model {
+            let patch = selection_patch(
+                &provider_path,
+                &model_path,
+                &current_provider,
+                &profile.model,
+                reference,
+                model,
+            );
             let _: Value = self.send_config_json(
                 self.http()?.patch(format!("{}/api/config", self.endpoint)).json(&patch),
-                "update subsidiary agent provider",
+                "update subsidiary agent selection",
             ).await?;
         }
         let observed = self.current_exact_selection().await?;

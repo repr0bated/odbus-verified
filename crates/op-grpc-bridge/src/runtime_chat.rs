@@ -394,7 +394,15 @@ impl ChatRuntime {
                 "selected_model": selected.model,
             })));
         }
-        let client = native_client(ctx, "dashboard").await?;
+        let agent_alias = if method == "GetState" {
+            match subsidiary_agent_alias(ctx).await? {
+                Some(alias) => alias,
+                None => "dashboard".to_owned(),
+            }
+        } else {
+            "dashboard".to_owned()
+        };
+        let client = native_client(ctx, &agent_alias).await?;
         match crate::chat_router_config_dispatch::dispatch_config_read(
             &client, method, args, &secrets,
         )

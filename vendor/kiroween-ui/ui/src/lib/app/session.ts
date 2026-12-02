@@ -37,6 +37,10 @@ export type ExchangeSchema = {
     current?: { mode?: string; project_id?: string; authority_scope?: string; recording_plugin?: string };
     registry?: ExchangeMode[];
   };
+  selection?: {
+    provider?: string;
+    model?: string;
+  };
 };
 
 // The mounted door has four bounded execution workers. Keep one free for an
@@ -185,11 +189,44 @@ export class Session {
     return inner(await this.call('chat_router', 'ListUiSurfaces', {})).ui_surfaces;
   }
   // ---- model and mode (requirement 4) ----
+  private cachedPicker: Promise<Picker> | null = null;
+  private picker(): Promise<Picker> {
+    this.cachedPicker ??= (async () => {
+      const picker = pickerFrom(await this.listUiSurfaces());
+      if (!picker) throw new Error('the sealed Models surface declares no picker');
+      return picker;
+    })();
+    this.cachedPicker.catch(() => (this.cachedPicker = null));
+    return this.cachedPicker;
+  }
+  private async callAllowed(name: string, args: Record<string, unknown> = {}, fallback?: [string, string, string]): Promise<unknown> {
+    const ref = (await this.picker()).properties.find((p) => p.name === name)?.allowed;
+    const at = ref ? propertyRef(ref) : fallback ? { plugin: fallback[0], method: fallback[1], pointer: fallback[2] } : null;
+    if (!at) throw new Error(`the sealed Models surface declares no allowed source for ${name}`);
+    const receipt = await this.call(at.plugin, at.method, args);
+    const body = inner(receipt);
+    if (receipt.success === false) {
+      throw new Error(typeof body.error === 'string' && body.error ? body.error : (receipt.outcome ?? 'refused'));
+    }
+    return atPointer(body, at.pointer);
+  }
   listProviders() {
     return this.call('model_registry', 'list_providers', {});
   }
   listNativeProfiles() {
     return this.call('model_registry', 'native_list_providers', {});
+  }
+  async listAllowedProviders(): Promise<unknown[]> {
+    const list = await this.callAllowed('provider', {}, ['model_registry', 'list_providers', '/providers']);
+    return Array.isArray(list) ? list : [];
+  }
+  async listAllowedModels(providerId: string): Promise<unknown[]> {
+    const list = await this.callAllowed(
+      'model',
+      { provider_id: providerId, limit: 500 },
+      ['model_registry', 'list_models', '/models']
+    );
+    return Array.isArray(list) ? list : [];
   }
   setSelection(provider_id: string, model_id: string) {
     return this.exchange ? this.exchange({ provider_id, model_id }) : this.setProperty('provider', { provider_id, model_id });
@@ -197,15 +234,10 @@ export class Session {
   getContext() {
     return this.call('project', 'get_context', {});
   }
-  /** Modes offered for this session: the sealed Models surface's picker properties, each read
-   * through the mount from the method it names (the backend computes `allowed`). */
+  /** Modes and current model selection offered for this session: the sealed Models surface's
+   * picker properties, each read through the mount from the method it names. */
   readExchange(): Promise<ExchangeSchema> {
     return this.readSchema ? this.readSchema() : this.readPicker();
-  }
-  private async picker(): Promise<Picker> {
-    const picker = pickerFrom(await this.listUiSurfaces());
-    if (!picker) throw new Error('the sealed Models surface declares no picker');
-    return picker;
   }
   private async readPicker(): Promise<ExchangeSchema> {
     const picker = await this.picker();
@@ -228,14 +260,22 @@ export class Session {
     };
     const property = (name: string) => picker.properties.find((p) => p.name === name);
     const text = (v: unknown) => (typeof v === 'string' ? v : undefined);
-    const [allowed, mode, project] = await Promise.all([
-      read(property('mode')?.allowed), read(property('mode')?.read), read(property('project')?.read)
+    const [allowed, mode, project, selectedProvider, selectedModel] = await Promise.all([
+      read(property('mode')?.allowed),
+      read(property('mode')?.read),
+      read(property('project')?.read),
+      read(property('provider')?.read).catch(() => undefined),
+      read(property('model')?.read).catch(() => undefined)
     ]);
     return {
       success: true,
       modes: {
         allowed: Array.isArray(allowed) ? allowed.filter((m): m is string => typeof m === 'string') : [],
         current: { mode: text(mode), project_id: text(project) }
+      },
+      selection: {
+        provider: text(selectedProvider),
+        model: text(selectedModel)
       }
     };
   }
