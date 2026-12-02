@@ -25,17 +25,12 @@ then `ln -s /etc/sv/<name> /etc/service/<name>`.
 
 ## User browser doors
 
-`OP_BROWSER_DOOR` selects the host IP, not a shared port. A provisioned user opens
-`https://<host>:<assigned-port>/`; the port selects that identity's waiting
-door. The container terminates TLS and serves its own UI. Nothing on the host
-parses the ClientHello, and the port does not authorize the user.
-
-Browser waiters use `/run/opdbus/tunnel-browser/browser.sock`, separate from
-the MCP tunnel. No waiter for the selected identity means refusal, not a
-fallback to the chatbot. `zcall tunnel status` reports aggregate browser counts.
-Use the `browser` door argument when closing browser splices; omitting it
-continues to select the control-plane door. A guest needs its own running TLS
-UI listener and `op-tunnel-door`; exposing the socket alone does not install a UI.
+Browsers use one shared entry, `https://<label>.perspective.3tched.com:8080/`. The SNI
+label (the identity's encrypted `session_id`) names the identity; the host pushes the
+accepted socket over that identity's lungs connection (`ReceiveBrowser`) and the
+container ends TLS at its own `127.0.0.1:8443`. There are no assigned browser ports,
+no browser waiters and no `tunnel-browser/browser.sock` path (removed 2026-12-02).
+An unknown label or a missing SNI gets no bytes. `OP_BROWSER_DOOR` is unset.
 
 The bridge can replay a tunnel 1.0 observation under the sealed 1.1 contract
 without rewriting the ledger. Once a 1.1 observation is committed, a 1.0

@@ -222,14 +222,15 @@ one as `/agent/user/OP_UI_LISTEN`. Passing `OP_UI_LISTEN` to
 `30-provision-container.sh` writes both. The container is the
 identity and is already authenticated; the browser is never authenticated again.
 
-### Browser port assignment and existing guests
+### Browser delivery and existing guests
 
-The browser port lives in the host-owned `browser_port` file on the committed
-identity volume. The guest must see `/agent/user` read-only. A separate durable
-reservation under `/var/lib/op-dbus/browser-ports` prevents port recycling;
-preserve it on backup/restore. It is **not** a routing table. Removing an
-identity from the committed records removes its route even if its reservation
-survives. Provisioning selects a free TCP port on `10.0.0.2` in 20000–29999.
+There is no per-identity browser port (removed 2026-12-02, `ui-networking-authoritative`).
+Every browser enters at the shared ingress (`/etc/op-dbus/env/OP_BROWSER_INGRESS_LISTEN`,
+`100.96.0.9:8080`); the host decrypts the identity's `session_id` from the SNI label of
+`<label>.perspective.3tched.com` and pushes the untouched socket over that identity's
+lungs connection (`ReceiveBrowser`). `browser-port.py` only publishes the guest-local
+`OP_UI_LISTEN` on the committed identity volume and removes any old `browser_port`.
+The old reservations under `/var/lib/op-dbus/browser-ports` are no longer read.
 
 For existing Incus guests, confirm the instance has only its own `sled` at
 `/agent/user`, no control device, and a TLS listener owned by that guest.
