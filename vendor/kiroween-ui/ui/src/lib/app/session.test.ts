@@ -149,6 +149,29 @@ describe('picker through the mount', () => {
       ['chat_router.SetSelection', { provider_id: 'prov', model_id: 'mod' }]
     ]);
   });
+  it('lists every model of a provider by following the after cursor, sending no float limit', async () => {
+    const calls: Array<[string, unknown]> = [];
+    const page1 = [{ model_id: 'a' }, { model_id: 'b' }];
+    const page2 = [{ model_id: 'c' }];
+    const purposeWithModels = JSON.stringify({
+      picker: 1,
+      properties: [{ name: 'model', read: 'chat_router.GetState#/state/selected_model', allowed: 'model_registry.list_models#/models', set: 'chat_router.SetSelection' }]
+    });
+    const door: Door = {
+      async callMethod(plugin, method, args): Promise<Receipt> {
+        calls.push([`${plugin}.${method}`, args]);
+        if (method === 'ListUiSurfaces') return { success: true, result: { ui_surfaces: [{ path: '/models', name: 'Models', schema: 'chat_router.providers', purpose: purposeWithModels }] } };
+        const after = (args as { after?: { model_id: string } }).after;
+        return { success: true, result: after ? { models: page2, more: false } : { models: page1, more: true } };
+      }
+    };
+    const s = new Session(door, async function* () {});
+    expect(await s.listAllowedModels('openrouter')).toEqual([...page1, ...page2]);
+    expect(calls.filter(([c]) => c === 'model_registry.list_models').map(([, a]) => a)).toEqual([
+      { provider_id: 'openrouter' },
+      { provider_id: 'openrouter', after: { provider_id: 'openrouter', model_id: 'b' } }
+    ]);
+  });
   it('fails plainly when the Models surface declares no picker', async () => {
     const door: Door = { async callMethod() { return { success: true, result: { ui_surfaces: [] } }; } };
     await expect(new Session(door, async function* () {}).readExchange()).rejects.toThrow('declares no picker');

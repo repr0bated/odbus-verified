@@ -80,11 +80,11 @@
       }
     } catch (e) {
       if (session === s && provider === entry.id) {
+        // Say so: offering only the profile's default without a note looks like a one-model provider.
+        note = `Could not load this provider's models: ${(e as Error).message}`;
         if (entry.profile?.model && entry.profile.model !== '<unset>') {
           models = [{ model_id: entry.profile.model, name: entry.profile.model, available: true }];
           model = entry.profile.model;
-        } else {
-          note = `Could not load models: ${(e as Error).message}`;
         }
       }
     } finally {
