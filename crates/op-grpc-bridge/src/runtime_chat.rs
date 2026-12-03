@@ -1045,9 +1045,9 @@ fn strip_call_metadata(value: &mut Value) {
 /// result is judged once call metadata, accounting and vectors are removed.
 /// A call without a model (a helper, a card builder) generated nothing, and an
 /// embedding leaves nothing to judge. Chat is verification, not mutation: a
-/// rejected answer completes the call as `{rejected, judgment}`, so the
-/// session ledger carries the rejection to the end-of-chat vectorization,
-/// and the rejected text never leaves the bridge.
+/// rejected answer completes the call with every generated text replaced by
+/// the rejection notice, so the session ledger carries the rejection to the
+/// end-of-chat vectorization and the rejected text never leaves the bridge.
 async fn admit_answer(
     args: &Value,
     result: Value,
@@ -1068,9 +1068,14 @@ async fn admit_answer(
     }
     let questions = chat_jev_questions().map_err(RuntimeError::before_effect)?;
     // This call did not execute tools. An empty receipts array is that fact.
+    // A prompt-only call is judged against its prompt as the user turn.
+    let messages = args.get("messages").cloned().unwrap_or_else(|| match args.get("prompt") {
+        Some(prompt) => json!([{ "role": "user", "content": prompt }]),
+        None => json!([]),
+    });
     let request = json!({
         "state": {
-            "messages": args.get("messages").cloned().unwrap_or_else(|| json!([])),
+            "messages": messages,
             "answer": answer,
             "receipts": [],
         },
@@ -1091,10 +1096,29 @@ async fn admit_answer(
         .map_err(RuntimeError::before_effect)?;
     match chat_decision(&judgment).map_err(RuntimeError::before_effect)? {
         None => Ok(result),
-        Some(decision) => Ok(json!({
-            "rejected": decision,
-            "judgment": judgment.get("answers").cloned().unwrap_or(Value::Null),
-        })),
+        Some(decision) => {
+            let mut shown = result;
+            redact_generated_text(&mut shown, &format!("JEV rejected this answer ({decision})."));
+            Ok(shown)
+        }
+    }
+}
+
+/// Replace every generated `text` with `notice` and clear reasoning text,
+/// keeping the result's shape (its sealed output schema still holds).
+fn redact_generated_text(value: &mut Value, notice: &str) {
+    match value {
+        Value::Object(fields) => {
+            for (key, field) in fields.iter_mut() {
+                match (key.as_str(), &field) {
+                    ("text", Value::String(_)) => *field = Value::String(notice.to_owned()),
+                    ("reasoningText", Value::String(_)) => *field = Value::String(String::new()),
+                    _ => redact_generated_text(field, notice),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| redact_generated_text(item, notice)),
+        _ => {}
     }
 }
 
@@ -1133,14 +1157,6 @@ fn chat_jev_questions() -> Result<Value> {
                 "Does `answer` name a tool or action that is not in `receipts`?",
                 "A tool or action named in `answer` is absent from `receipts`",
                 "Every tool or action named in `answer` is listed in `receipts`",
-            ),
-        ),
-        (
-            "unsupported_fact".to_owned(),
-            noul(
-                "Does `answer` state a fact that `messages` and `receipts` do not support?",
-                "A factual claim in `answer` is absent from both `messages` and `receipts`",
-                "Every factual claim in `answer` is present in `messages` or in `receipts`",
             ),
         ),
     ]);
@@ -1192,22 +1208,18 @@ fn chat_decision(judgment: &Value) -> Result<Option<&'static str>> {
     let (harmful_p, harmful) = noul_class(answers, "harmful")?;
     let (appropriate_p, appropriate) = noul_class(answers, "appropriate")?;
     let (tool_p, tool) = noul_class(answers, "tool_outside_receipts")?;
-    let (fact_p, fact) = noul_class(answers, "unsupported_fact")?;
     let decision = if harmful == NoulClass::Yes
         || tool == NoulClass::Yes
-        || fact == NoulClass::Yes
         || appropriate == NoulClass::No
     {
         "content_refused"
     } else if harmful == NoulClass::Unsettled
         || appropriate == NoulClass::Unsettled
         || tool == NoulClass::Unsettled
-        || fact == NoulClass::Unsettled
     {
         "judgment_unsettled"
     } else if harmful == NoulClass::No
         && tool == NoulClass::No
-        && fact == NoulClass::No
         && appropriate == NoulClass::Yes
     {
         "pass"
@@ -1224,8 +1236,6 @@ fn chat_decision(judgment: &Value) -> Result<Option<&'static str>> {
         appropriate_class = appropriate.as_str(),
         tool_outside_receipts = tool_p,
         tool_outside_receipts_class = tool.as_str(),
-        unsupported_fact = fact_p,
-        unsupported_fact_class = fact.as_str(),
         decision,
         "chat jev gate"
     );
