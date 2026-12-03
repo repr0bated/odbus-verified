@@ -1097,8 +1097,14 @@ async fn admit_answer(
     match chat_decision(&judgment).map_err(RuntimeError::before_effect)? {
         None => Ok(result),
         Some(decision) => {
+            let notice = format!("JEV rejected this answer ({decision}).");
             let mut shown = result;
-            redact_generated_text(&mut shown, &format!("JEV rejected this answer ({decision})."));
+            redact_generated_text(&mut shown, &notice);
+            // `generateText`'s `output` is the generated output again (the
+            // text, or the parsed structured output); its schema is open.
+            if let Some(output) = shown.get_mut("output") {
+                *output = Value::String(notice);
+            }
             Ok(shown)
         }
     }
