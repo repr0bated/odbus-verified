@@ -138,13 +138,7 @@ try {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         id: "cli",
-        messages: [
-          {
-            id: "user-1",
-            role: "user",
-            parts: [{ type: "text", text: prompt }],
-          },
-        ],
+        messages: request.messages,
       }),
     }),
   );
