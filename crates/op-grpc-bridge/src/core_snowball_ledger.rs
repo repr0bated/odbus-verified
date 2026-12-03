@@ -329,7 +329,7 @@ impl SnowballLedger {
         let path = state.root.join(CHAIN).join(CURRENT);
         let len = state.current_len;
         drop(state);
-        last_line_tip(&path, len)
+        Ok(Some(last_line_tip(&path, len)?))
     }
 
     /// Where the next append must link. The open segment wins. When that

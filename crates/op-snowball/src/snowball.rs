@@ -382,17 +382,8 @@ impl StreamingSnowball {
         drop(cached_counter);
 
         debug!("Added block {} with hash {}", block_num, hash);
-
-        // Manual writers do not acquire the snapshot scheduler's lock.
-        let should_snapshot = self.snapshot_interval != SnapshotInterval::Manual && {
-            let last = self.last_snapshot_time.read().await;
-            self.snapshot_interval.should_snapshot(last.elapsed())
-        };
-
-        if should_snapshot {
-            self.create_snapshot().await?;
-        }
-
+        // Appends do not snapshot. A snapshot after this write would fail
+        // closed and report an error for a block that is already durable.
         Ok(hash)
     }
 
