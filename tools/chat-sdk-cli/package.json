@@ -6,7 +6,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "esbuild index.mjs --bundle --platform=node --format=esm --outfile=dist/index.mjs --alias:@vercel/oidc=./oidc-stub.mjs"
+    "build": "esbuild index.mjs --bundle --platform=node --format=esm --outfile=dist/index.mjs --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\""
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.94",
