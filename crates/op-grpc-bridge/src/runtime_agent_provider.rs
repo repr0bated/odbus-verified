@@ -54,6 +54,15 @@ impl ChatRouterRuntimeClient {
         let client=SYSTEM_ONE_HTTP.as_ref().map_err(|_|anyhow!("direct provider HTTPS client unavailable"))?;
         let mut request=client.post(&endpoint).header(reqwest::header::ACCEPT,"application/json");
         request=match(auth,key){(ProviderAuth::Bearer,Some(key))=>request.bearer_auth(key),(ProviderAuth::None,None)=>request,_=>anyhow::bail!("direct text protocol authentication is unsupported")};
+        // opencode Go refuses a request without `x-opencode-session`
+        // (MissingSessionID). Send one opaque tag per caller trace; no identity.
+        if reqwest::Url::parse(&endpoint).ok().and_then(|url| url.host_str().map(|host|
+            host == "opencode.ai" || host.ends_with(".opencode.ai"))).unwrap_or(false) {
+            use sha2::Digest as _;
+            let seed = self.trace_id.as_deref().unwrap_or(&self.agent_alias);
+            let tag = format!("{:x}", sha2::Sha256::digest(seed.as_bytes()));
+            request = request.header("x-opencode-session", &tag[..32]);
+        }
         match route.wire_api.as_deref(){
             Some("chat_completions")=>{
                 #[derive(Serialize)]
