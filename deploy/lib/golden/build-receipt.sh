@@ -104,6 +104,48 @@ verify_release_inputs() {
     # GUI is part of the same release contract as the sealed catalog.
     verify_ui_stage "$base"
 }
+# fstab binds /var/lib/golden-build/target onto $WORK/opt/op-build/target.
+# A snapshot of the OS subvolume does not include that mount, so the receipt
+# hashes (taken through the bind) do not match the files the snapshot keeps.
+# Copy the receipt executables onto the underlying directory. The host bind
+# stays mounted: umount runs in a private mount namespace.
+# Release 408 (52915565) did this by hand before the successful cut:
+#   sudo unshare --mount --propagation private \
+#     umount /mnt/@opdbus-system-a/opt/op-build/target
+# then copied each execution-receipt artifact from
+# /var/lib/golden-build/target/x86_64-unknown-linux-gnu/release onto that
+# underlying directory, checking the receipt sha256 before the rename.
+stage_mounted_target_artifacts() {
+    local parent=$WORK/opt/op-build/target
+    local release=$WORK$NATIVE_ARTIFACT_DIR
+    local receipt=$WORK/opt/op-build/execution-receipt.json
+    mountpoint -q -- "$parent" || return 0
+    [[ -f $receipt && ! -L $receipt ]] || die 'execution receipt required before snapshot'
+    local stage name sha got
+    stage=$(mktemp -d "$WORK/opt/op-build/.snapshot-artifacts.XXXXXX")
+    while IFS=$'\t' read -r name sha; do
+        [[ $name =~ ^[A-Za-z0-9_-]+$ && $sha =~ ^[0-9a-f]{64}$ ]] || die "invalid artifact pin: $name"
+        [[ -f $release/$name && ! -L $release/$name ]] || die "receipt artifact absent: $name"
+        cp -a -- "$release/$name" "$stage/$name"
+        got=$(sha256sum "$stage/$name" | cut -d' ' -f1)
+        [[ $got == "$sha" ]] || die "artifact changed before snapshot stage: $name"
+    done < <(jq -r '.artifacts|to_entries[]|[.key,.value]|@tsv' "$receipt")
+    unshare --mount --propagation private bash -c '
+        set -euo pipefail
+        parent=$1 release=$2 stage=$3
+        umount -- "$parent"
+        mkdir -p -- "$release"
+        shopt -s nullglob
+        for path in "$stage"/*; do
+            name=${path##*/}
+            cp -a -- "$path" "$release/.$name.tmp"
+            mv -T -- "$release/.$name.tmp" "$release/$name"
+        done
+        sync -f "$release"
+    ' bash "$parent" "$release" "$stage" || die 'could not copy receipt artifacts under the target bind'
+    rm -rf -- "$stage"
+    log "copied receipt artifacts onto the directory under the target bind"
+}
 # Bind $SOURCE_REPO at $WORK/opt/op-build.src. A retained copy found there is
 # renamed once (kept, never deleted); any other mount there is refused.
 source_bind_enter() {

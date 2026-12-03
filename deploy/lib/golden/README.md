@@ -121,6 +121,15 @@ that exact catalog under `/usr/share/op-dbus/plugin-blobs`. Cut rechecks
 source/artifacts/catalog/UI both before and after snapshot creation. Missing
 legacy receipts remain unavailable evidence, not fabricated provenance.
 
+`/etc/fstab` bind-mounts `/var/lib/golden-build/target` onto
+`$WORK/opt/op-build/target`. The OS snapshot does not include that mount, so
+cut copies the receipt executables onto the underlying directory in a private
+mount namespace (`stage_mounted_target_artifacts`) and leaves the host bind
+up. Release 408 (`52915565`) needed that copy by hand. The failed cut left
+`/mnt/@upper/golden-release-20261203T142633Z.i4z33W`, which is not in
+`golden-state.json`. `@upper` already holds older release directories besides
+live and rollback.
+
 `transaction.sh` saves original boot state, activation ledger, executable pins
 and both FUSE conf/identity pins before owner effects. It stages the overlay
 before service changes and publishes boot selection last. Any failure attempts

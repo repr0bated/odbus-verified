@@ -249,6 +249,7 @@ do_build() {
 do_cut() {
     if [[ $APPLY != 1 ]]; then
         [[ $WITH_BUILD != 1 ]] || plan_build
+        would "if $WORK/opt/op-build/target is a mount, copy receipt executables onto the underlying directory"
         would "readonly snapshot $WORK into new $ROOT/golden-release-<stamp>.XXXXXX/os (includes staged GUI)"
         would "stage $CANDIDATE_STATE only; boot selection stays unchanged until complete deployment"
         return
@@ -258,6 +259,7 @@ do_cut() {
     [[ $WITH_BUILD != 1 ]] || do_build
     assert_no_cargo
     verify_release_inputs "$WORK" "$SOURCE_REPO"
+    stage_mounted_target_artifacts
     local directory commit digest record previous=null
     commit=$(jq -er .source_commit "$WORK/opt/op-build/execution-receipt.json")
     digest=$(jq -er .source_digest "$WORK/opt/op-build/execution-receipt.json")
