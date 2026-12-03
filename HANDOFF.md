@@ -3,6 +3,10 @@
 Older entries, the Active work rows with no open status (ACTIVE, BLOCKED, PAUSED, WAITING, HANDED) last updated before 2026-11-24 (with the notes that were mixed into that table) and the whole former *Handoffs* log are in [`.archive/handoff/HANDOFF-archive-20261126.md`](.archive/handoff/HANDOFF-archive-20261126.md), moved verbatim on 2026-11-26 from dev `a97576d`. Search it before repeating an old investigation.
 
 
+## 2026-12-03 — Cursor Grok — gateway chat frame is /ws/chat, not the SDK message
+
+The SDK message stays `{ role, id, parts }` with no top-level `type`. Both `schema.json` files are that same object. The `type` the gateway requires is the WebSocket frame. `chat_router_generation.rs` `ws_url` sets `/ws/chat`, and lines 434–439 send `{"type":"message","content": prompt}` only after `verify_selection` and `before_prompt.check`. `acknowledge` accepts only `AdmissionState::Prepared`. `Lungs.prepare_native_generation` (`runtime_lungs.rs` 56–79) requires the connection already host-root-bound to the forwarded SID1. `commit_native_generation` rechecks the pidfd-backed Lungs identity. A Node dial of `/ws/chat` does not prepare that route, so the CLI must not open it. `POST /v1/chat/completions` remains the 405. Not sealed.
+
 ## 2026-12-03 — Cursor Grok — JEV questions are four Nouls on SDK messages
 
 Loaded TypeSafe skill `typesafe-ai` from `skills/typesafe-ai/SKILL.md`. Applied it to the sdk-plugins spec only. Chat stays the AI SDK message `{ role, id, parts }`. A message has no top-level `type`. `type` is the part and chunk wire field. `user_message` is deprecated and is not JEV state. State is `{ messages, chunks, receipts }`. One call asks `harmful`, `appropriate`, `tool_outside_receipts`, and `unsupported_fact`. The tracker holds the table: yes above 0.7, no below 0.3, 0.3–0.7 unsettled. A failed JEV call is `jev_call_failed`, not an answer. A content refusal is `content_refused` and does not return chunks or write the text into the chat. Unsettled is `judgment_unsettled`. The only Rust on this path is the tracker. No Score, no Box. Not sealed.
