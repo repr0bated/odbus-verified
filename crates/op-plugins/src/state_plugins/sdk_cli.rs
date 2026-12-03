@@ -274,6 +274,10 @@ impl SlotError {
 }
 
 fn committed_chat_contract(kind: &SdkCliKind) -> Result<(Value, Value)> {
+    // `methods.chat.input` is the committed schema.json. A message item is a
+    // UI message: `role`, `id`, and `parts`. It has no top-level `type`.
+    // `parts[]` requires `type` and may carry `text`. There is no second
+    // Rust struct for that object.
     let document: Value = serde_json::from_str(kind.schema_json)
         .with_context(|| format!("{} schema.json is not JSON", kind.plugin_name))?;
     let input = document
