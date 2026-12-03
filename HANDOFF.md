@@ -5,7 +5,9 @@ Older entries, the Active work rows with no open status (ACTIVE, BLOCKED, PAUSED
 
 ## 2026-12-03 — Cursor Grok — sdk chat input is a UI message
 
-`cargo check -p op-plugins -p op-grpc-bridge --lib` exited 0 (`Finished dev profile` in 1.25s, pre-existing warnings) on `299ed199`. Message items are `role`, `id`, and `parts`. Method subids are `exp.service.ai-sdk.chat@v1` and `exp.service.chat-sdk.chat@v1`. Gateway stays `http://127.0.0.1:844/v1` (`/etc/sv/threetched-gateway/run` sets `PORT=844`). A real `ai-sdk-cli` message exited 1 with empty stdout: POST `/v1/chat/completions` got HTTP 405, `Allow: GET, HEAD`. `chat-sdk-cli` was not given that payload. Not sealed, not deployed.
+`cargo check -p op-plugins -p op-grpc-bridge --lib` exited 0 (`Finished dev profile` in 1.25s, pre-existing warnings) on `299ed199`. Message items are `role`, `id`, and `parts`. Method subids are `exp.service.ai-sdk.chat@v1` and `exp.service.chat-sdk.chat@v1`. The gateway process port is 844 (`/etc/sv/threetched-gateway/run`). The CLI still posts `http://127.0.0.1:844/v1/chat/completions` and that call exited 1 with empty stdout (HTTP 405, `Allow: GET, HEAD`). `chat-sdk-cli` was not given that payload. Not sealed, not deployed.
+
+**Open blocker:** port 844 is not an OpenAI `/v1` server. `chat_router_runtime.rs` `DEFAULT_ENDPOINT` is `http://127.0.0.1:844`, and the bridge never requests `/v1/chat/completions`. It uses `/api/config*`, `/api/events`, `/health`, and `POST {endpoint}/a2a/{agent_alias}` (`message/send`, line 1937). `chat_under_guard` (lines 1916–1931) refuses a provider or a non-empty model that differs from chat_router's selection. Do not rerun the CLI against `/v1/chat/completions`. The next change waits on an endpoint choice: add an OpenAI-compatible route on the gateway, post to `/a2a/<alias>` (still subject to that guard), or another path. Not chosen.
 
 ## 2026-12-03 — Cursor Grok — ai_sdk and chat_sdk stay out of every seal
 
