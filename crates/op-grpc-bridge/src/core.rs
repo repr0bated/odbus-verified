@@ -31,6 +31,42 @@ pub(crate) use orchestration::{OrchestrationWriter, OwnerDefinition, DefinitionA
 use orchestration::OrchestrationDelta;
 pub use operations::MethodOperation;
 
+/// Result of `op-grpc-bridge acknowledge-omitted`.
+///
+/// `first_event_id` and `last_event_id` are inclusive. Every id in that range
+/// stays on the sled and is absent from derived state.
+#[derive(Debug, serde::Serialize)]
+pub struct AcknowledgedOmission {
+    pub acknowledged: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_event_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_event_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkpoint_event_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dropped_count: Option<u64>,
+}
+
+/// Write a checkpoint past the unapplied tail and record those event ids.
+///
+/// Stop `op-grpc-bridge` first. This process takes the ledger owner lock and
+/// refuses when the bridge still holds it. Pass `dir`, or leave it empty to
+/// use `OP_BRIDGE_SNOWBALL_LEDGER_DIR` / the chatbot identity sled. The tail
+/// is not folded. Derived state stays the previous checkpoint, or empty when
+/// there was no checkpoint.
+pub fn acknowledge_omitted_ledger(dir: Option<&std::path::Path>) -> anyhow::Result<AcknowledgedOmission> {
+    let owned;
+    let root = match dir {
+        Some(dir) => dir,
+        None => {
+            owned = crate::runtime_sled_ledger::bridge_ledger_dir()?;
+            owned.as_path()
+        }
+    };
+    persistence::acknowledge_omitted(root)
+}
+
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------

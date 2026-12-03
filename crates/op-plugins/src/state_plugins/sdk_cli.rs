@@ -57,14 +57,25 @@ struct Captured {
     output: Value,
 }
 
+#[derive(Clone, Copy)]
+pub enum StdoutShape {
+    /// A JSON array, returned as `{ chunks }`.
+    ChunkArray,
+    /// One JSON object, returned as the method result.
+    JsonObject,
+}
+
 pub struct SdkCliKind {
     pub plugin_name: &'static str,
     pub env_var: &'static str,
     pub fallback_relative: &'static str,
     /// Committed `tools/<cli>/schema.json`. The CLI imports the same file.
     pub schema_json: &'static str,
-    /// OSCAL method subid. Set by `ai_sdk` and `chat_sdk` from the registry constants.
+    /// OSCAL method subid for the one method this plugin exposes.
     pub chat_subid: &'static str,
+    /// The only method name. `chat` for the SDK plugins, `judge` for `jev`.
+    pub method: &'static str,
+    pub stdout: StdoutShape,
 }
 
 pub struct CaptureSlot {
@@ -222,18 +233,32 @@ impl StatePlugin for SdkCliPlugin {
     }
 }
 
-pub async fn dispatch(method: &str, value: &Value, source: &SdkCliState, env_var: &str) -> Result<Value> {
-    ensure!(method == "chat", "sdk cli plugin only dispatches chat");
+pub async fn dispatch(
+    method: &str,
+    value: &Value,
+    source: &SdkCliState,
+    kind: &'static SdkCliKind,
+) -> Result<Value> {
+    ensure!(
+        method == kind.method,
+        "{} only dispatches {}",
+        kind.plugin_name,
+        kind.method
+    );
     let method = method.to_owned();
     let value = value.clone();
     let source = source.clone();
-    let env_var = env_var.to_owned();
     let cancelled = Arc::new(AtomicBool::new(false));
     let cancel_on_drop = CancelOnDrop(cancelled.clone());
     let result = tokio::task::spawn_blocking(move || -> Result<Value> {
         let _cancel = &cancel_on_drop;
-        ensure!(method == "chat", "sdk cli plugin only dispatches chat");
-        let script = dispatch_script(&source, &env_var)?;
+        ensure!(
+            method == kind.method,
+            "{} only dispatches {}",
+            kind.plugin_name,
+            kind.method
+        );
+        let script = dispatch_script(&source, kind.env_var)?;
         let request = serde_json::to_string(&value).context("encode sdk cli request")?;
         let mut command = prepared_command(&source.node, &script, &request)?;
         let output = run_command(&mut command, &cancelled)?;
@@ -242,9 +267,23 @@ pub async fn dispatch(method: &str, value: &Value, source: &SdkCliState, env_var
             "sdk cli exited with {}; inspect the method receipt before retrying",
             output.exit
         );
-        let chunks: Vec<Value> =
-            serde_json::from_str(output.stdout.trim()).context("sdk cli stdout is not a JSON array")?;
-        Ok(serde_json::json!({ "chunks": chunks }))
+        match kind.stdout {
+            StdoutShape::ChunkArray => {
+                let chunks: Vec<Value> = serde_json::from_str(output.stdout.trim())
+                    .context("sdk cli stdout is not a JSON array")?;
+                Ok(serde_json::json!({ "chunks": chunks }))
+            }
+            StdoutShape::JsonObject => {
+                let object: Value = serde_json::from_str(output.stdout.trim())
+                    .context("sdk cli stdout is not a JSON object")?;
+                ensure!(
+                    object.get("model").and_then(Value::as_str).is_some_and(|model| !model.is_empty())
+                        && object.get("answers").and_then(Value::as_object).is_some(),
+                    "sdk cli object is missing model or answers"
+                );
+                Ok(object)
+            }
+        }
     })
     .await
     .context("sdk cli execution worker failed")??;
@@ -283,13 +322,13 @@ fn committed_chat_contract(kind: &SdkCliKind) -> Result<(Value, Value)> {
     let document: Value = serde_json::from_str(kind.schema_json)
         .with_context(|| format!("{} schema.json is not JSON", kind.plugin_name))?;
     let input = document
-        .pointer("/methods/chat/input")
+        .pointer(&format!("/methods/{}/input", kind.method))
         .cloned()
-        .context("schema.json is missing methods.chat.input")?;
+        .with_context(|| format!("schema.json is missing methods.{}.input", kind.method))?;
     let output = document
-        .pointer("/methods/chat/output")
+        .pointer(&format!("/methods/{}/output", kind.method))
         .cloned()
-        .context("schema.json is missing methods.chat.output")?;
+        .with_context(|| format!("schema.json is missing methods.{}.output", kind.method))?;
     for contract in [&input, &output] {
         op_blob::descriptor::validate_json_schema_field_aliases(contract)
             .map_err(anyhow::Error::msg)
@@ -349,8 +388,8 @@ fn capture_present(kind: &SdkCliKind, node: &Path, script: &Path) -> Result<Capt
         .with_context(|| format!("{} --schema did not print JSON", kind.plugin_name))?;
     let (input, output_schema) = committed_chat_contract(kind)?;
     ensure!(
-        document.pointer("/methods/chat/input") == Some(&input)
-            && document.pointer("/methods/chat/output") == Some(&output_schema),
+        document.pointer(&format!("/methods/{}/input", kind.method)) == Some(&input)
+            && document.pointer(&format!("/methods/{}/output", kind.method)) == Some(&output_schema),
         "{} --schema does not match its committed schema.json",
         kind.plugin_name
     );
@@ -431,7 +470,7 @@ fn schema_from_capture(kind: &SdkCliKind, captured: &Captured) -> Result<PluginS
     let mut schema = super::schemars_adapter::plugin_schema_from_json(
         kind.plugin_name,
         VERSION,
-        "One chat method backed by a pinned Node CLI",
+        &format!("One {} method backed by a pinned Node CLI", kind.method),
         &root,
     );
     schema.category = "software".into();
@@ -451,18 +490,21 @@ fn schema_from_capture(kind: &SdkCliKind, captured: &Captured) -> Result<PluginS
     // the bundle and must still match a later seal field-for-field.
     let state = simd_json::serde::to_owned_value(&captured.state)?;
     schema.example = Some(state);
-    let capability = command_policy(kind.plugin_name, "chat");
+    let capability = command_policy(kind.plugin_name, kind.method);
     schema.capabilities.insert(
         capability.clone(),
         CapabilityDecl {
             id: capability.clone(),
-            description: format!("Execute {}.chat through the pinned Node CLI.", kind.plugin_name),
+            description: format!(
+                "Execute {}.{} through the pinned Node CLI.",
+                kind.plugin_name, kind.method
+            ),
         },
     );
     schema.methods.insert(
-        "chat".to_owned(),
+        kind.method.to_owned(),
         MethodDecl {
-            name: "chat".to_owned(),
+            name: kind.method.to_owned(),
             args: simd_json::serde::to_owned_value(&captured.input)?,
             returns: Some(simd_json::serde::to_owned_value(&captured.output)?),
             side_effect: SideEffect::Mutation,

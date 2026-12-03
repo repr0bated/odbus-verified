@@ -742,8 +742,9 @@ fn seal_plugins(dir: &Path) -> Result<(), String> {
     // stages Node and the bundle also starts the real capture.
     op_plugins::state_plugins::ai_sdk::omit_from_seal();
     op_plugins::state_plugins::chat_sdk::omit_from_seal();
+    op_plugins::state_plugins::jev::omit_from_seal();
     eprintln!(
-        "opblob: withholding ai_sdk and chat_sdk. Not sealed on the host or in Golden until Node and the bundled CLI are staged."
+        "opblob: withholding ai_sdk, chat_sdk, and jev. Not sealed on the host or in Golden until Node and the CLIs are staged."
     );
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

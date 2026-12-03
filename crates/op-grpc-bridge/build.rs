@@ -50,6 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for relative in [
         "tools/ai-sdk-cli/schema.json",
         "tools/chat-sdk-cli/schema.json",
+        "tools/jev-cli/schema.json",
     ] {
         println!(
             "cargo:rerun-if-changed={}",
@@ -58,6 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     op_plugins::state_plugins::ai_sdk::prepare_build_contract()?;
     op_plugins::state_plugins::chat_sdk::prepare_build_contract()?;
+    op_plugins::state_plugins::jev::prepare_build_contract()?;
     op_plugins::state_plugins::threetched::prepare_schema_capture()?;
     let registry = op_plugins::DefaultPluginRegistry::new(std::sync::Arc::new(
         op_state_store::MemoryStore::new(),

@@ -299,7 +299,19 @@ pub async fn run_from_env() -> anyhow::Result<()> {
     })
     .await;
     let shutdown = match drained {
-        Ok(result) => result,
+        Ok(result) => {
+            if result.is_ok() {
+                match runtime.core().checkpoint_ledger() {
+                    Ok(last_event_id) => {
+                        tracing::info!(last_event_id, "bridge ledger checkpoint at shutdown")
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "bridge ledger checkpoint at shutdown deferred")
+                    }
+                }
+            }
+            result
+        }
         Err(error) => {
             workers.abort_all();
             Err(anyhow::Error::from(error).context(

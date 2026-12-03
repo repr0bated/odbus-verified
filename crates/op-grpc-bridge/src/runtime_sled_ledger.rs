@@ -14,7 +14,8 @@
 //! personal/soul-excluded vectorization input derived from the same calls.
 //! `finalize_session` is the vectorization point: after the vectors are linked
 //! and this ledger is cleared, the bridge seals its authoritative tail behind
-//! a hash-bound checkpoint so the next start replays only what follows. Both
+//! a hash-bound checkpoint. The next start loads that checkpoint. It does not
+//! replay the ledger. Both
 //! appends and finalization run inside Runtime's admitted method path.
 //!
 //! Ordering (owner, 2026-11-22): call -> execution tracker -> sled, as ONE
@@ -311,8 +312,8 @@ pub(crate) async fn dispatch(ctx: &BackendContext<'_>, args: &Value) -> Result<B
     }).await.map_err(|error| RuntimeError::unknown(error.into()))?
         .map_err(RuntimeError::unknown)?;
     // Vectorization point: checkpoint the authoritative ledger (bound by hash
-    // to its tip) and seal its tail. Vectors are already linked; a deferred
-    // checkpoint only lengthens the next replay, never loses authority.
+    // to its tip) and seal its tail. Vectors are already linked. A deferred
+    // checkpoint leaves the tail on the sled; startup does not replay it.
     let core = ctx.runtime.core().clone();
     match tokio::task::spawn_blocking(move || core.checkpoint_ledger()).await {
         Ok(Ok(last_event_id)) => tracing::info!(last_event_id, "bridge ledger checkpoint at vectorization"),

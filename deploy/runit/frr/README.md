@@ -9,28 +9,30 @@
 - BGP AS 65001, router-id 10.100.0.1, peer 10.100.0.2 (AS 65002, not yet
   present), advertises `100.64.0.0/10` (`no bgp network import-check`: the
   Mesh range lives in WARP's table, not main).
-- Cloudflare side (dashboard only; local policy forbids mode switch): enroll
-  as a Mesh node; Networks > Routes for the CIDRs behind ovsbr0. WARP runs in
-  Include split-tunnel mode, so 10.100.0.0/24 needs no exclusion.
-- `ovsbr0-warp-port` (CloudflareWARP enslaved to ovsbr0 with L2 encap flows)
-  is unchanged and compatible: inbound WARP reaches LOCAL, the kernel routes.
 
-## Cloudflare Mesh node (owner, 2026-12-01)
+## Cloudflare Mesh node (owner, 2026-12-03)
 
-The host's own WARP is the Mesh node: WARP connector `antix1-mesh` (id in
-/etc/cloudflare-mesh/connector-id, token /etc/cloudflare-mesh/node.token 0600;
-enroll: `warp-cli --accept-tos connector new "$(cat .../node.token)"`).
-No second bridge or netns (owner: all on ovsbr0). CloudflareWARP stays a
-kernel L3 device, NOT an OVS port (owner: "needs to be internal port"): the
-host routes between it and ovsbr0's internal port, which holds 10.0.0.2.
-`ovsbr0-warp-port` (which enslaved the tun with encap flows) is disabled with
-/etc/sv/ovsbr0-warp-port/down: enslaving fed Ethernet frames into the tun and
-failed WARP's connectivity check.
+The host's own WARP is Mesh connector `antix1-mesh` (token/id under
+`/etc/cloudflare-mesh/`). CloudflareWARP stays a kernel L3 tun, **not** an
+OVS port. `ovsbr0-warp-port` still exists under `/etc/sv/ovsbr0-warp-port` but
+is disabled with a `down` file: enslaving the tun fed Ethernet frames into a
+device that expects bare IP and broke WARP's connectivity check.
 
-Cloudflare (API): route 10.0.0.2/32 -> antix1-mesh. Both Mesh device profiles'
-include 10.0.0.0/24 narrowed to 10.0.0.0/31 (10.0.0.2 is this node's primary
-address, a required exclusion). /etc/resolv.conf is no longer immutable; WARP
-manages it (127.0.2.2); containers keep their own sealed NextDNS.
+Host door VIP `10.0.0.2/32` lives on `ovsbr0` (internal port). Keep it
+**secondary** to the public/DHCP address so WARP does not treat `10.0.0.2` as
+a required tunnel exclusion (`/etc/sv/ovsbr0-host/run`).
+
+Cloudflare teamnet routes (fixed 2026-12-03):
+- `10.0.0.2/32` -> `antix1-mesh` (was wrongly `10.0.0.0/24` -> antix1-mesh)
+- `10.0.0.1/32` -> `3tched-decoy`
+
+Client Mesh Network Profile include includes `10.0.0.2/32` so browsers can
+hairpin to the door. Connector profile keeps `10.0.0.0/31` for `.0`/`.1`.
+
+Decoy (`cf-mesh` netns) needs `/usr/local/sbin/mesh-routes` after WARP is up
+(fail-closed table 28062). Also `mesh-wg-routes.service`: `rp_filter=0` on
+`mesh-wg` and `100.96.0.0/12 via 192.168.250.2` so Mesh-sourced packets to
+`10.0.0.1` are not dropped by strict reverse-path filter.
 
 ## Door alias 10.0.0.2:8080 (owner, 2026-12-01)
 

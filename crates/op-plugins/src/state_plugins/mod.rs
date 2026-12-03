@@ -51,6 +51,7 @@ pub mod human_principal;
 pub mod identity_sled;
 pub mod incus;
 pub mod incus_device;
+pub mod jev;
 pub mod json_render;
 pub mod keypair;
 pub mod keyring;

@@ -166,7 +166,7 @@ pub(super) struct PersistentCore {
     /// Disposable locator index (in memory); never a record body or authority.
     index: CozoGraphShuttle,
     /// Each scope/plugin's latest durable tree (SHM reconstruction and
-    /// explicit projection recovery), folded by append/replay/checkpoint.
+    /// explicit projection recovery), folded by append and checkpoint.
     latest: BTreeMap<(StateScope, String), (u64, Publication)>,
     /// Edge chain head (sha256), last event per episode, identity rows.
     edge_tip: String,
@@ -177,6 +177,16 @@ pub(super) struct PersistentCore {
     state_dir: String,
     private_root: PrivateProjectionDirectory,
     tip: Option<AuditEvent>,
+    /// Last durable ledger line when it is ahead of `tip`. Startup does not
+    /// fold that tail into derived state. The next append links here, then
+    /// this cursor is cleared.
+    chain_tip: Option<(u64, String)>,
+    /// Derived state does not include every durable line. A checkpoint would
+    /// publish that hole as the new tip, so it is refused while this is set.
+    state_lags: bool,
+    /// Event ids left on the sled and excluded from derived state. Carried
+    /// into later checkpoints. An acknowledged span does not set `state_lags`.
+    omitted: Vec<OmittedSpan>,
     heads: BTreeMap<(StateScope, String), ProjectionHead>,
     identity_head: Option<IdentityProjectionHead>,
     pub(super) operations: BTreeMap<(StateScope, String), OperationState>,
@@ -261,6 +271,9 @@ impl PersistentCore {
             state_dir,
             private_root,
             tip: None,
+            chain_tip: None,
+            state_lags: false,
+            omitted: Vec::new(),
             heads: BTreeMap::new(),
             identity_head: None,
             operations: BTreeMap::new(),
@@ -271,49 +284,77 @@ impl PersistentCore {
         for plugin in catalog.plugins() {
             owner.pin(catalog, &plugin.id, &plugin.schema_hash)?;
         }
-        // Derived locators are rebuilt only from the verified ledger (or its
-        // hash-bound checkpoint). A failed rebuild prevents this owner from
-        // admitting any request.
+        // The Snowball ledger is an append-only log on the identity sled. It is
+        // not a subvolume and startup does not play it back. A valid checkpoint
+        // is the derived state. The append cursor is the durable tail: the open
+        // segment's last line, or, when that segment is empty, the last line of
+        // the newest sealed segment. A missing checkpoint never restarts at id 1
+        // while any line exists.
         owner.reset_control_index()?;
         owner.reset_owner_definition_index()?;
-        // Start after the newest checkpoint whose digest and chain binding
-        // verify. Otherwise replay from genesis when the whole chain is still
-        // on the sled, loudly; never guess past a missing history.
-        let restored = match checkpoint {
-            Ok(None) => None,
+        let mut restored = false;
+        match checkpoint {
+            Ok(None) => {
+                tracing::info!("bridge Snowball ledger opened with no checkpoint and no replay");
+            }
             Ok(Some(checkpoint)) => match owner.restore_checkpoint(checkpoint) {
-                Ok(after) => Some(after),
+                Ok((after, _)) => {
+                    restored = true;
+                    tracing::info!(after, "bridge Snowball ledger checkpoint restored; ledger was not replayed");
+                }
                 Err(error) => {
-                    tracing::error!(%error, "bridge ledger checkpoint rejected");
-                    None
+                    tracing::error!(%error, "bridge ledger checkpoint rejected; derived state starts empty and the ledger is not replayed");
                 }
             },
             Err(error) => {
-                tracing::error!(%error, "bridge ledger checkpoint unreadable");
-                None
+                tracing::error!(%error, "bridge ledger checkpoint unreadable; derived state starts empty and the ledger is not replayed");
             }
-        };
-        let (after, previous) = match restored {
-            Some(after) => after,
-            None => {
-                ensure!(
-                    owner.ledger.has_full_history()?,
-                    "bridge ledger checkpoint is missing or invalid and pruned history cannot be replayed; explicit recovery required"
-                );
-                if owner.ledger.checkpoint_header()?.is_some() {
-                    tracing::error!("bridge ledger falling back to a full replay from genesis");
+        }
+        owner.ledger.index_open_offsets()?;
+        let durable = owner.ledger.durable_tip()?;
+        let folded = owner.tip.as_ref().map(|event| event.event_id).unwrap_or(0);
+        match durable {
+            Some((event_id, _)) if restored && event_id < folded => {
+                bail!("bridge ledger durable tip {event_id} is behind the checkpoint tip {folded}");
+            }
+            Some((event_id, event_hash)) if event_id > folded => {
+                owner.chain_tip = Some((event_id, event_hash));
+                owner.state_lags = true;
+                match owner.ledger.read_record(event_id) {
+                    Ok(text) => match serde_json::from_str::<SnowballLine>(&text) {
+                        Ok(line)
+                            if line.record.event.event_id == event_id
+                                && !line.edge.extra.edge_hash.is_empty() =>
+                        {
+                            owner
+                                .episode_heads
+                                .insert(line.record.owner, line.record.event.event_hash);
+                            owner.edge_tip = line.edge.extra.edge_hash;
+                        }
+                        Ok(_) => tracing::warn!(
+                            event_id,
+                            "bridge ledger durable tip has no edge; the next append keeps the checkpoint edge"
+                        ),
+                        Err(error) => tracing::warn!(
+                            %error,
+                            event_id,
+                            "bridge ledger durable tip is not a snowball line; the next append keeps the checkpoint edge"
+                        ),
+                    },
+                    Err(error) => tracing::warn!(
+                        %error,
+                        event_id,
+                        "bridge ledger durable tip could not be read; the next append keeps the checkpoint edge"
+                    ),
                 }
-                owner.clear_derived()?;
-                (0, genesis_hash())
+                tracing::warn!(event_id, folded, "bridge ledger tail is ahead of derived state; append continues from the durable tip and the tail is not folded");
             }
-        };
-        // Replay verifies every record after the checkpoint and its scope
-        // binding; the first must link to the checkpoint's head hash.
-        let replay_ledger = owner.ledger.clone();
-        let replayed = Self::walk_records(&replay_ledger, after, previous, |line| {
-            owner.accept_line(&line)
-        })?;
-        tracing::info!(after, replayed, "bridge Snowball ledger replayed");
+            Some(_) => {}
+            None if restored && folded > 0 => {
+                bail!("bridge ledger checkpoint names a tip and the sled has no ledger line");
+            }
+            None => {}
+        }
         // Do not clear another owner's pending marker, particularly identity's
         // credential publication. An interrupted bridge marker must name an
         // exact durable record (or an earlier retained durable tree).
@@ -342,6 +383,13 @@ impl PersistentCore {
             if catalog.plugin(&publication.plugin_id).is_none() {
                 continue;
             }
+            if owner.live_state_differs(&publication.scope, &publication.plugin_id, publication.state.as_ref())? {
+                tracing::warn!(
+                    plugin = %publication.plugin_id,
+                    "checkpoint is behind committed SHM; not republishing that plugin"
+                );
+                continue;
+            }
             owner.pin_projection(catalog, &publication.plugin_id, &publication.schema_hash)?;
             recovered.entry(publication.scope.clone()).or_default().insert(
                 publication.plugin_id.clone(),
@@ -356,17 +404,15 @@ impl PersistentCore {
         for (scope, documents) in recovered {
             owner.publish_recovered(&scope, documents)?;
         }
-        // A long tail (including a first start) becomes the next start point.
-        let every = super::snowball_ledger::checkpoint_every();
-        if every > 0 && replayed >= every {
-            owner.write_checkpoint()?;
-        }
         Ok(owner)
     }
 
     /// Reset every derived structure to the empty ledger.
     fn clear_derived(&mut self) -> Result<()> {
         self.tip = None;
+        self.chain_tip = None;
+        self.state_lags = false;
+        self.omitted.clear();
         self.heads.clear();
         self.identity_head = None;
         self.operations.clear();
@@ -399,14 +445,19 @@ impl PersistentCore {
             episode_heads: self.episode_heads.iter().map(|(scope, hash)| (scope.clone(), hash)).collect(),
             identity_rows: self.identity_rows.values().collect(),
             index,
+            omitted: &self.omitted,
         };
         Ok(serde_json::to_vec(&state)?)
     }
 
-    /// Seal the ledger tail behind a checkpoint of the derived state. Safe at
-    /// any durable tip: the checkpoint names the tip's id and hash.
+    /// Seal the ledger tail behind a checkpoint of the derived state. Refused
+    /// while that state does not include the durable tail.
     pub(super) fn write_checkpoint(&mut self) -> Result<super::snowball_ledger::CheckpointHeader> {
         self.require_available()?;
+        ensure!(
+            !self.state_lags,
+            "bridge ledger derived state does not include the durable tail; checkpoint refused"
+        );
         let (last, head) = self
             .tip
             .as_ref()
@@ -478,6 +529,7 @@ impl PersistentCore {
                 ((publication.scope.clone(), publication.plugin_id.clone()), (event_id, publication))
             })
             .collect();
+        self.omitted = state.omitted;
         Ok((header.last_event_id, header.head_hash))
     }
 
@@ -489,7 +541,19 @@ impl PersistentCore {
     }
 
     pub(super) fn at_event_id(&self) -> u64 {
-        self.tip.as_ref().map_or(0, |event| event.event_id)
+        self.chain_tip
+            .as_ref()
+            .map(|(id, _)| *id)
+            .or_else(|| self.tip.as_ref().map(|event| event.event_id))
+            .unwrap_or(0)
+    }
+
+    fn prev_hash(&self) -> String {
+        self.chain_tip
+            .as_ref()
+            .map(|(_, hash)| hash.clone())
+            .or_else(|| self.tip.as_ref().map(|event| event.event_hash.clone()))
+            .unwrap_or_else(genesis_hash)
     }
 
     pub(super) fn pin(
@@ -856,9 +920,7 @@ impl PersistentCore {
             .context("bridge event identity exhausted")?;
         let mut event = AuditEvent::new(
             event_id,
-            self.tip
-                .as_ref()
-                .map_or_else(genesis_hash, |event| event.event_hash.clone()),
+            self.prev_hash(),
             op.actor_id.clone(),
             op.plugin_id.clone(),
             schema.version,
@@ -909,10 +971,14 @@ impl PersistentCore {
                     self.failure = Some("durable ledger metadata reconciliation failed".into());
                     return Err(error);
                 }
+                if self.chain_tip.is_some() {
+                    self.state_lags = true;
+                }
+                self.chain_tip = None;
                 let every = super::snowball_ledger::checkpoint_every();
                 if every > 0 && self.ledger.since_checkpoint().unwrap_or(0) >= every {
-                    // The append is already durable; a failed checkpoint only
-                    // lengthens the next replay.
+                    // The append is already durable. A failed checkpoint does
+                    // not replay the ledger on the next start.
                     if let Err(error) = self.write_checkpoint() {
                         tracing::warn!(%error, "bridge ledger checkpoint deferred");
                     }
@@ -976,6 +1042,32 @@ impl PersistentCore {
                 Err(error.context("bridge projection remains pending"))
             }
         }
+    }
+
+    /// True when committed SHM holds a different tree than the checkpoint.
+    /// An absent projection is not a difference: recovery may publish it.
+    /// A different tree is the newer live copy and must not be overwritten.
+    fn live_state_differs(
+        &self,
+        scope: &StateScope,
+        plugin: &str,
+        state: Option<&Value>,
+    ) -> Result<bool> {
+        let ids = [plugin.to_owned()];
+        let snapshot = match scope {
+            StateScope::Public => {
+                projection_shm::read_projection_snapshot_in(&self.state_dir, &ids)?
+            }
+            StateScope::Private { .. } => match self.private_directory(scope, false)? {
+                Some(directory) => directory.read_snapshot(&ids)?,
+                None => return Ok(false),
+            },
+        };
+        let Some(bytes) = snapshot.states.get(plugin) else {
+            return Ok(false);
+        };
+        let live: Value = serde_json::from_slice(bytes)?;
+        Ok(state_hash(Some(&live))? != state_hash(state)?)
     }
 
     fn publish_recovered(&self, scope: &StateScope, documents: ProjectionDocuments) -> Result<()> {
@@ -1183,8 +1275,8 @@ impl PersistentCore {
 
 impl BridgeCore {
     /// Open the bridge's Snowball ledger (on its identity sled), restore the
-    /// newest verified checkpoint, replay only the tail after it, and
-    /// reconstruct committed SHM projections before returning. Never falls
+    /// newest verified checkpoint, and reconstruct committed SHM projections
+    /// before returning. Startup does not replay the ledger. Never falls
     /// back to memory or to the retired Cozo `bridge-core` store.
     pub fn open(catalog: Catalog, ledger_dir: PathBuf) -> Result<Self> {
         let persistent = PersistentCore::open(&catalog, ledger_dir)?;
@@ -1678,9 +1770,23 @@ struct CheckpointState<'a> {
     episode_heads: Vec<(StateScope, &'a String)>,
     identity_rows: Vec<&'a edges::IdentityRow>,
     index: BTreeMap<String, NamedRows>,
+    #[serde(default, skip_serializing_if = "slice_is_empty")]
+    omitted: &'a [OmittedSpan],
 }
 
-#[derive(Deserialize)]
+fn slice_is_empty(spans: &[OmittedSpan]) -> bool {
+    spans.is_empty()
+}
+
+/// Inclusive event ids that stay on the sled and are not in derived state.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct OmittedSpan {
+    first_event_id: u64,
+    last_event_id: u64,
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CheckpointStateOwned {
     tip: Option<AuditEvent>,
@@ -1694,6 +1800,151 @@ struct CheckpointStateOwned {
     episode_heads: Vec<(StateScope, String)>,
     identity_rows: Vec<edges::IdentityRow>,
     index: BTreeMap<String, NamedRows>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    omitted: Vec<OmittedSpan>,
+}
+
+fn refuse_if_bridge_is_running() -> Result<()> {
+    let path = std::env::var_os("OPDBUS_READY_PATH")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/run/opdbus/runit-ready/op-grpc-bridge"));
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).context("read bridge ready receipt"),
+    };
+    let value: Value = serde_json::from_slice(&bytes).context("decode bridge ready receipt")?;
+    let Some(pid) = value.get("pid").and_then(|pid| pid.as_u64()) else {
+        return Ok(());
+    };
+    let stat = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).context("read bridge process identity"),
+    };
+    if let Some(expected) = value.get("start_time_ticks").and_then(|ticks| ticks.as_u64()) {
+        let fields = stat
+            .rsplit_once(") ")
+            .context("bridge process identity is invalid")?
+            .1;
+        let actual = fields
+            .split_ascii_whitespace()
+            .nth(19)
+            .and_then(|ticks| ticks.parse::<u64>().ok());
+        if actual != Some(expected) {
+            return Ok(());
+        }
+    }
+    bail!("op-grpc-bridge is running as pid {pid}; stop it before acknowledge-omitted");
+}
+
+/// Record the unapplied tail and checkpoint past it. Does not fold those lines.
+pub(super) fn acknowledge_omitted(root: &std::path::Path) -> Result<super::AcknowledgedOmission> {
+    refuse_if_bridge_is_running()?;
+    ensure!(
+        root.join("chain").is_dir(),
+        "bridge ledger has no chain directory: {}",
+        root.display()
+    );
+    let (ledger, checkpoint) = SnowballLedger::open(root)?;
+    let checkpoint = checkpoint.context("bridge ledger checkpoint is unreadable")?;
+    let folded = checkpoint.as_ref().map(|cp| cp.header.last_event_id).unwrap_or(0);
+    let mut seen = 0_u64;
+    let mut last_seen = folded;
+    let mut edge_tip: Option<String> = None;
+    let mut episode_heads: BTreeMap<StateScope, String> = BTreeMap::new();
+    ledger.visit_after(folded, |text| {
+        let line: SnowballLine =
+            serde_json::from_str(text).context("bridge ledger line is not JSON")?;
+        let id = line.record.event.event_id;
+        ensure!(
+            !line.edge.extra.edge_hash.is_empty(),
+            "bridge ledger line {id} has no edge hash"
+        );
+        seen += 1;
+        last_seen = id;
+        edge_tip = Some(line.edge.extra.edge_hash);
+        episode_heads.insert(line.record.owner, line.record.event.event_hash);
+        Ok(id)
+    })?;
+    if seen == 0 {
+        return Ok(super::AcknowledgedOmission {
+            acknowledged: false,
+            first_event_id: None,
+            last_event_id: None,
+            checkpoint_event_id: None,
+            dropped_count: None,
+        });
+    }
+    let first = folded.checked_add(1).context("bridge ledger sequence exhausted")?;
+    let (durable_id, durable_hash) = ledger
+        .durable_tip()?
+        .context("bridge ledger tail disappeared during acknowledge")?;
+    ensure!(
+        durable_id == last_seen,
+        "bridge ledger durable tip {durable_id} is not the visited tip {last_seen}"
+    );
+    let parsed: SnowballLine = serde_json::from_str(&ledger.read_record(last_seen)?)
+        .context("durable tip is not a ledger line")?;
+    ensure!(
+        parsed.record.event.event_id == last_seen,
+        "durable tip event id does not match its line"
+    );
+    ensure!(
+        parsed.record.event.event_hash == durable_hash,
+        "durable tip event hash does not match its line"
+    );
+    ensure!(parsed.record.event.verify(), "durable tip event hash does not verify");
+    let span = OmittedSpan { first_event_id: first, last_event_id: last_seen };
+    let state_bytes = match checkpoint {
+        Some(checkpoint) => {
+            let mut state: CheckpointStateOwned = serde_json::from_slice(&checkpoint.state)
+                .context("decode bridge ledger checkpoint state")?;
+            state.tip = Some(parsed.record.event);
+            state.edge_tip = edge_tip.context("omitted tail has no edge")?;
+            for (owner, hash) in episode_heads {
+                if let Some(existing) = state.episode_heads.iter_mut().find(|(scope, _)| scope == &owner)
+                {
+                    existing.1 = hash;
+                } else {
+                    state.episode_heads.push((owner, hash));
+                }
+            }
+            state.omitted.push(span);
+            serde_json::to_vec(&state)?
+        }
+        None => {
+            let edge_tip = edge_tip.as_deref().context("omitted tail has no edge")?;
+            let episode_heads: Vec<(StateScope, &String)> = episode_heads
+                .iter()
+                .map(|(scope, hash)| (scope.clone(), hash))
+                .collect();
+            let omitted = [span];
+            let state = CheckpointState {
+                tip: Some(parsed.record.event),
+                heads: Vec::new(),
+                identity_head: None,
+                operations: Vec::new(),
+                control_stats: Vec::new(),
+                active_controls: Vec::new(),
+                latest: Vec::new(),
+                edge_tip,
+                episode_heads,
+                identity_rows: Vec::new(),
+                index: BTreeMap::new(),
+                omitted: &omitted,
+            };
+            serde_json::to_vec(&state)?
+        }
+    };
+    let header = ledger.checkpoint_over_gap(last_seen, &durable_hash, state_bytes)?;
+    Ok(super::AcknowledgedOmission {
+        acknowledged: true,
+        first_event_id: Some(first),
+        last_event_id: Some(last_seen),
+        checkpoint_event_id: Some(header.last_event_id),
+        dropped_count: Some(seen),
+    })
 }
 
 #[cfg(test)]
@@ -1744,6 +1995,9 @@ mod snowball_checkpoint_contracts {
             state_dir: dir.join("shm").display().to_string(),
             private_root: PrivateProjectionDirectory::prepare(&private).unwrap(),
             tip: None,
+            chain_tip: None,
+            state_lags: false,
+            omitted: Vec::new(),
             heads: BTreeMap::new(),
             identity_head: None,
             operations: BTreeMap::new(),
@@ -1780,8 +2034,8 @@ mod snowball_checkpoint_contracts {
         assert_eq!((header.last_event_id, header.head_hash.as_str()), (1, event.event_hash.as_str()));
         drop(writer);
 
-        let mut reader = bare(dir.path());
         let (_, checkpoint) = SnowballLedger::open(&dir.path().join("ledger")).unwrap();
+        let mut reader = bare(dir.path());
         assert!(reader.restore_checkpoint(checkpoint.unwrap().unwrap()).is_err());
     }
 
@@ -1812,8 +2066,8 @@ mod snowball_checkpoint_contracts {
         writer.write_checkpoint().unwrap();
         drop(writer);
 
-        let mut reader = bare(dir.path());
         let (_, checkpoint) = SnowballLedger::open(&dir.path().join("ledger")).unwrap();
+        let mut reader = bare(dir.path());
         let (after, previous) = reader.restore_checkpoint(checkpoint.unwrap().unwrap()).unwrap();
         assert_eq!((after, previous.as_str()), (1, event.event_hash.as_str()));
         assert_eq!(reader.at_event_id(), 1);

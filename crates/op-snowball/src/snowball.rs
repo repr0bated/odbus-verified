@@ -1,4 +1,5 @@
-//! Streaming snowball with Btrfs timing, vector, and state subvolumes
+//! Streaming snowball. Timing, vectors, and state are ordinary directories
+//! on the identity sled. Snowball does not create or own a Btrfs subvolume.
 //!
 //! Architecture:
 //! - timing: Immutable audit trail (append-only)
@@ -27,8 +28,8 @@ use crate::footprint::{BlockEvent, PluginFootprint};
 use crate::retention::RetentionPolicy;
 use crate::snapshot::SnapshotInterval;
 
-/// The three Btrfs subvolumes that make up one committed recovery set.
-/// Order is stable for deterministic snapshot construction.
+/// The three data directories of one chain. Order is stable. Snowball does
+/// not snapshot them into Btrfs subvolumes.
 pub const SNAPSHOT_LABELS: [&str; 3] = ["timing", "vectors", "state"];
 
 /// All three received members are reported only after every native transfer
@@ -215,11 +216,12 @@ impl StreamingSnowball {
         // symlinked root could redirect durable state outside the golden tree.
         Self::ensure_data_dir(&base_path).await?;
 
-        // Existing data is never flattened or migrated implicitly. A plain
-        // directory at any of these paths needs an explicit offline migration.
-        Self::ensure_source_subvolume(&timing_subvol).await?;
-        Self::ensure_source_subvolume(&vector_subvol).await?;
-        Self::ensure_source_subvolume(&state_subvol).await?;
+        // Existing directories, including a leftover subvolume from older
+        // builds, stay as they are. New paths are plain directories. Snowball
+        // does not create a subvolume.
+        Self::ensure_data_dir(&timing_subvol).await?;
+        Self::ensure_data_dir(&vector_subvol).await?;
+        Self::ensure_data_dir(&state_subvol).await?;
 
         // Create snapshots directory
         let snapshots_dir = base_path.join("snapshots");
@@ -319,33 +321,6 @@ impl StreamingSnowball {
             path.display()
         );
         Ok(())
-    }
-
-    async fn ensure_source_subvolume(path: &Path) -> Result<()> {
-        match tokio::fs::symlink_metadata(path).await {
-            Ok(_) => verify_subvolume_root(path).with_context(|| {
-                format!(
-                    "existing Snowball data path requires a Btrfs subvolume: {}",
-                    path.display()
-                )
-            }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let output = tokio::process::Command::new("btrfs")
-                    .args(["subvolume", "create"])
-                    .arg(path)
-                    .output()
-                    .await
-                    .with_context(|| format!("create Snowball subvolume {}", path.display()))?;
-                ensure!(
-                    output.status.success(),
-                    "btrfs subvolume create {} failed: {}",
-                    path.display(),
-                    String::from_utf8_lossy(&output.stderr).trim()
-                );
-                verify_subvolume_root(path)
-            }
-            Err(error) => Err(error.into()),
-        }
     }
 
     async fn writer_transaction<T, F>(&self, transaction: F) -> Result<T>
@@ -1622,25 +1597,8 @@ fn verify_readonly_snapshot(path: &Path) -> Result<()> {
 }
 
 fn btrfs_snapshot_readonly(source: &Path, target: &Path) -> Result<()> {
-    verify_subvolume_root(source)?;
-    // State may later be restored by key. Reject indirections there before a
-    // recovery point is published; Btrfs itself never follows source links.
-    if source.file_name().is_some_and(|name| name == "state") {
-        reject_state_symlinks(source)?;
-    }
-    let output = Command::new("btrfs")
-        .args(["subvolume", "snapshot", "-r"])
-        .arg(source)
-        .arg(target)
-        .output()
-        .with_context(|| format!("snapshot Snowball subvolume {}", source.display()))?;
-    ensure!(
-        output.status.success(),
-        "Btrfs snapshot {} failed: {}",
-        target.display(),
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    verify_readonly_snapshot(target)
+    let _ = (source, target);
+    bail!("Snowball does not create Btrfs subvolumes or snapshots")
 }
 
 fn reject_state_symlinks(directory: &Path) -> Result<()> {

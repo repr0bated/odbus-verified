@@ -3,7 +3,7 @@
 use anyhow::Result;
 use serde_json::Value;
 
-use super::sdk_cli::{CaptureSlot, SdkCliKind, SdkCliPlugin, SdkCliState};
+use super::sdk_cli::{CaptureSlot, SdkCliKind, SdkCliPlugin, SdkCliState, StdoutShape};
 
 pub const PLUGIN_NAME: &str = "ai_sdk";
 
@@ -13,6 +13,8 @@ static KIND: SdkCliKind = SdkCliKind {
     fallback_relative: "tools/ai-sdk-cli/dist/index.mjs",
     schema_json: include_str!("../../../../tools/ai-sdk-cli/schema.json"),
     chat_subid: super::oscal_subid_registry::AI_SDK_CHAT_SUBID,
+    method: "chat",
+    stdout: StdoutShape::ChunkArray,
 };
 
 static CAPTURED: CaptureSlot = CaptureSlot::new();
@@ -33,7 +35,7 @@ pub fn prepare_build_contract() -> Result<()> {
 }
 
 pub async fn dispatch(method: &str, value: &Value, source: &SdkCliState) -> Result<Value> {
-    super::sdk_cli::dispatch(method, value, source, KIND.env_var).await
+    super::sdk_cli::dispatch(method, value, source, &KIND).await
 }
 
 inventory::submit! {
