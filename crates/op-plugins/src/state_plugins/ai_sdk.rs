@@ -5,9 +5,9 @@
 //! at its build from the AI SDK's own TypeScript declarations. `opblob seal-shm`
 //! captures them; each command is a method. The bridge runs a command inside the
 //! caller's own container, which is the identity. A model the SDK is given as a
-//! string answers through `complete_text`: the binary calls it on that
-//! identity's 3tchedFS mount, and the bridge serves it on the identity's own
-//! native route.
+//! string is the identity's own native route: the binary stops with each model
+//! request, and the bridge answers it in the same operation and runs the
+//! command again with the replies.
 
 use op_agents::inference::{CompleteTextOutput, TextMessage};
 use op_state_store::MethodDecl;
@@ -16,8 +16,8 @@ use super::sdk_cli::{CaptureSlot, Commands, SdkCliKind, SdkCliPlugin, command};
 
 pub const PLUGIN_NAME: &str = "ai_sdk";
 
-/// The method the binary's model provider calls. The bridge serves it; it is
-/// not a binary command.
+/// Sealed bridge method from the earlier mount-callback design. Model requests
+/// are now answered inside SDK commands, and the bridge refuses direct calls.
 pub const MODEL_METHOD: &str = "complete_text";
 
 /// `complete_text` input: the running parent command's token, which the bridge

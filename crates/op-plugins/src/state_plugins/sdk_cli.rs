@@ -307,30 +307,14 @@ const GUEST_ARG_BYTES: usize = 16_000;
 const GUEST_ARGV_JSON_BYTES: usize = 60_000;
 const GUEST_ARGS: usize = 128;
 
-/// The environment variable carrying the running parent command's token to the
-/// binary, which sends it back with each model call.
-pub const SDK_PARENT_ENV: &str = "OPDBUS_SDK_PARENT";
-
 /// The argv that runs one SDK command inside the caller's own container: the
 /// sealed binary path, the command, then the request JSON split at character
-/// boundaries into exec-sized arguments, which the binary joins in order. A
-/// parent token is set in the binary's environment through `/usr/bin/env`.
-pub fn guest_command(
-    plugin_name: &str,
-    method: &str,
-    value: &Value,
-    source: &SdkCliState,
-    parent: Option<&str>,
-) -> Result<Vec<String>> {
+/// boundaries into exec-sized arguments, which the binary joins in order.
+pub fn guest_command(plugin_name: &str, method: &str, value: &Value, source: &SdkCliState) -> Result<Vec<String>> {
     ensure!(is_command_name(method), "{plugin_name} has no command {method:?}");
     ensure!(Path::new(&source.binary).is_absolute(), "{plugin_name} sealed binary path is not absolute");
     let request = serde_json::to_string(value).context("encode sdk command request")?;
-    let mut argv = match parent {
-        Some(token) => vec!["/usr/bin/env".to_owned(), format!("{SDK_PARENT_ENV}={token}")],
-        None => Vec::new(),
-    };
-    argv.push(source.binary.clone());
-    argv.push(method.to_owned());
+    let mut argv = vec![source.binary.clone(), method.to_owned()];
     let mut rest = request.as_str();
     while !rest.is_empty() {
         let mut end = rest.len().min(GUEST_ARG_BYTES);
