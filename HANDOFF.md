@@ -3,6 +3,10 @@
 Older entries, the Active work rows with no open status (ACTIVE, BLOCKED, PAUSED, WAITING, HANDED) last updated before 2026-11-24 (with the notes that were mixed into that table) and the whole former *Handoffs* log are in [`.archive/handoff/HANDOFF-archive-20261126.md`](.archive/handoff/HANDOFF-archive-20261126.md), moved verbatim on 2026-11-26 from dev `a97576d`. Search it before repeating an old investigation.
 
 
+## 2026-12-03 — Cursor Grok — JEV questions are four Nouls on SDK messages
+
+Loaded TypeSafe skill `typesafe-ai` from `skills/typesafe-ai/SKILL.md`. Applied it to the sdk-plugins spec only. Chat stays the AI SDK message `{ role, id, parts }`. A message has no top-level `type`. `type` is the part and chunk wire field. `user_message` is deprecated and is not JEV state. State is `{ messages, chunks, receipts }`. One call asks `harmful`, `appropriate`, `tool_outside_receipts`, and `unsupported_fact`. The tracker holds the table: yes above 0.7, no below 0.3, 0.3–0.7 unsettled. A failed JEV call is `jev_call_failed`, not an answer. A content refusal is `content_refused` and does not return chunks or write the text into the chat. Unsettled is `judgment_unsettled`. The only Rust on this path is the tracker. No Score, no Box. Not sealed.
+
 ## 2026-12-03 — Cursor Grok — sdk chat is one FUSE call, no nested command
 
 The call surface is the mounted 3tchedFS or threetchedFS operation file (`operations/ai_sdk/chat/call` or `operations/chat_sdk/chat/call`). That file is the D-Bus method and enters `Runtime::call` once. The model is the UI string, set once at the start of the chat, with a receipt. There is no backend picker and no `chat_router.SetSelection` on this path. Model and mode selection are out of scope. The threetched (zeroclaw) gateway on `127.0.0.1:844` owns the route. Its configured starting value replaces a backend picker. Port 844 is correct. The CLI must not construct `/v1/chat/completions`.
