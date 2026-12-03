@@ -1,0 +1,21 @@
+{
+  "name": "chat-sdk-cli",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "esbuild index.mjs --bundle --platform=node --format=esm --outfile=dist/index.mjs --alias:@vercel/oidc=./oidc-stub.mjs"
+  },
+  "dependencies": {
+    "@ai-sdk/openai-compatible": "3.0.94",
+    "@chat-adapter/state-memory": "4.45.0",
+    "@chat-adapter/web": "4.45.0",
+    "ai": "7.0.179",
+    "chat": "4.45.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}
