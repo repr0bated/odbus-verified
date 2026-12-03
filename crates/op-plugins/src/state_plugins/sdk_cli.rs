@@ -76,6 +76,23 @@ impl CaptureSlot {
         }
     }
 
+    /// Keep this plugin out of the catalog this process seals.
+    ///
+    /// `seal-shm` and `seal-plugins` both call this. The host has Node and
+    /// `dist/`, so a real capture would write the plugin into the persisted
+    /// catalog. The golden chroot has neither, so its seal omits the plugin,
+    /// and `build-receipt.sh` then exits 3 on `removed_from_host_persisted`.
+    /// Call `prepare` only in the change that stages Node and the bundle.
+    pub fn omit_until_staged(&self, kind: &SdkCliKind) {
+        let _ = self.slot.get_or_init(|| {
+            Err(SlotError::unavailable(anyhow::anyhow!(
+                "{} withheld until Golden stages Node and {}",
+                kind.plugin_name,
+                kind.fallback_relative
+            )))
+        });
+    }
+
     /// Pin the real CLI. Does not read `/dev/shm`.
     pub fn prepare(&self, kind: &SdkCliKind) -> std::result::Result<(), PrepareError> {
         let captured = self.slot.get_or_init(|| capture(kind));

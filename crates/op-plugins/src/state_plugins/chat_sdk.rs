@@ -20,6 +20,12 @@ pub fn prepare_schema_capture() -> std::result::Result<(), super::sdk_cli::Prepa
     CAPTURED.prepare(&KIND)
 }
 
+/// `opblob` calls this from `seal-shm` and `seal-plugins` until Golden stages
+/// Node and the bundle. Not a capture.
+pub fn omit_from_seal() {
+    CAPTURED.omit_until_staged(&KIND);
+}
+
 /// Build-script only. Does not execute Node and does not read the live catalog.
 pub fn prepare_build_contract() -> Result<()> {
     CAPTURED.prepare_build_contract(&KIND)

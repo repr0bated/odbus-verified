@@ -734,31 +734,17 @@ fn copy_catalog_with_stage(src: &Path, dst: &Path, stage: Option<&Path>) -> Resu
 fn seal_plugins(dir: &Path) -> Result<(), String> {
     op_plugins::state_plugins::threetched::prepare_schema_capture()
         .map_err(|error| format!("capture threetched schema before sealing: {error:#}"))?;
-    // The golden build chroot has no Node and no tools/*/dist (git archive
-    // drops gitignored bundles). Skip these plugins instead of aborting the
-    // seal. A present CLI that fails capture still aborts.
-    for (plugin, result) in [
-        (
-            "ai_sdk",
-            op_plugins::state_plugins::ai_sdk::prepare_schema_capture(),
-        ),
-        (
-            "chat_sdk",
-            op_plugins::state_plugins::chat_sdk::prepare_schema_capture(),
-        ),
-    ] {
-        match result {
-            Ok(()) => {}
-            Err(op_plugins::state_plugins::sdk_cli::PrepareError::Unavailable(error)) => {
-                eprintln!(
-                    "opblob: skipping {plugin}: {error}. Not sealed until the build OS stages Node and the bundled CLI."
-                );
-            }
-            Err(op_plugins::state_plugins::sdk_cli::PrepareError::Failed(error)) => {
-                return Err(format!("capture {plugin} schema before sealing: {error}"));
-            }
-        }
-    }
+    // Host seal-shm and the golden chroot share this function. The host has
+    // Node and dist/, so capturing here would write ai_sdk and chat_sdk into
+    // the persisted catalog. The chroot has neither (git archive drops
+    // gitignored dist/), so that seal omits them and build-receipt.sh exits 3
+    // on removed_from_host_persisted. Withhold both until the change that
+    // stages Node and the bundle also starts the real capture.
+    op_plugins::state_plugins::ai_sdk::omit_from_seal();
+    op_plugins::state_plugins::chat_sdk::omit_from_seal();
+    eprintln!(
+        "opblob: withholding ai_sdk and chat_sdk. Not sealed on the host or in Golden until Node and the bundled CLI are staged."
+    );
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
