@@ -14,6 +14,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "THREETCHED_CONFIG_DIR",
         "THREETCHED_CAPTURE_BIN",
         "THREETCHED_CAPTURE_MANIFEST",
+        "AI_SDK_CLI_BIN",
+        "CHAT_SDK_CLI_BIN",
     ] {
         println!("cargo:rerun-if-env-changed={name}");
     }
@@ -43,6 +45,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     // Dynamic declarations use the sealer's verified, isolated capture, never
     // a runtime catalog pretending to be this binary's compiled contract.
+    // The golden cargo chroot has no Node. ai_sdk and chat_sdk schema() uses the
+    // declared contract until opblob captures the CLI. Track the bundles so a
+    // rebuilt CLI still invalidates this contract when the host can see them.
+    let sdk_root = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?).join("../..");
+    for relative in [
+        "tools/ai-sdk-cli/dist/index.mjs",
+        "tools/chat-sdk-cli/dist/index.mjs",
+    ] {
+        println!(
+            "cargo:rerun-if-changed={}",
+            sdk_root.join(relative).display()
+        );
+    }
     op_plugins::state_plugins::threetched::prepare_schema_capture()?;
     let registry = op_plugins::DefaultPluginRegistry::new(std::sync::Arc::new(
         op_state_store::MemoryStore::new(),

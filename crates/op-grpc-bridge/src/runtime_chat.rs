@@ -177,6 +177,28 @@ impl ChatRuntime {
                 .persona(ctx, method, args)
                 .await
                 .map_err(RuntimeError::from),
+            "ai_sdk" | "chat_sdk" => {
+                let source = ctx
+                    .schema
+                    .example
+                    .as_ref()
+                    .context("sealed sdk cli discovery descriptor is absent")?;
+                let source = serde_json::from_value(serde_json::to_value(source)?)?;
+                ctx.runtime
+                    .authorize_nested(ctx.caller, plugin, method)
+                    .await?;
+                let result = match plugin {
+                    "ai_sdk" => {
+                        op_plugins::state_plugins::ai_sdk::dispatch(method, args, &source).await
+                    }
+                    "chat_sdk" => {
+                        op_plugins::state_plugins::chat_sdk::dispatch(method, args, &source).await
+                    }
+                    _ => unreachable!("sdk cli arm is only ai_sdk and chat_sdk"),
+                }
+                .map_err(RuntimeError::unknown)?;
+                Ok(unchanged(ctx, result))
+            }
             "threetched" => {
                 let source = ctx
                     .schema
@@ -890,6 +912,7 @@ pub(crate) fn supports(plugin: &str, method: &str) -> bool {
                 | "set_trigger"
                 | "delete_trigger"
         ),
+        "ai_sdk" | "chat_sdk" => method == "chat",
         "threetched" => true, // Parent admits only the manifest-pinned discovered command.
         _ => false,
     }
