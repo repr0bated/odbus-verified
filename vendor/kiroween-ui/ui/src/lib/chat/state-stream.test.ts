@@ -43,14 +43,12 @@ describe('chatbot state turn', () => {
     const s = source();
     const between: StateChunk[] = [];
     let release = () => {};
-    const call = async (_p: string, m: string): Promise<Receipt> =>
-      m === 'submit_turn'
-        ? { result: { response_turn_id: 'rt-1' } }
-        : { result: { turn: { response_id: 'resp-1', content: { kind: 'user_response', message: 'ok', message_type: 'info' } } } };
-    const t = doorChatTransport({
-      call, conversationId: () => 'conv-1', state: chatbotStateStream(s), onState: (c) => between.push(c),
-      waitForCommit: () => new Promise<void>((r) => (release = r))
-    });
+    const answered = new Promise<void>((r) => (release = r));
+    const call = async (): Promise<Receipt> => {
+      await answered;
+      return { success: true, result: { text: 'ok' } };
+    };
+    const t = doorChatTransport({ call, model: () => 'm', state: chatbotStateStream(s), onState: (c) => between.push(c) });
     s.push(frame('/before', 1, 1));
     expect(between.map((c) => c.id)).toEqual(['net:/before']);
     const stream = await t.sendMessages({ trigger: 'submit-message', chatId: 'conv-1', messageId: undefined, messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'hi' }] }], abortSignal: undefined });

@@ -8,8 +8,7 @@ import { atPointer, pickerFrom, propertyRef, type Picker } from '../shell/skelet
  * - sealed components from `json_render.list_components`, reloaded when a frame reports a new
  *   catalog_hash; schema arrives in the Subscribe stream, so nothing waits for `fuse.get_catalog`;
  * - state from the Subscribe stream into one reducer; data_loss, disconnect or a catalog
- *   change resets it and hydrates again;
- * - private chat replies use the backend's bounded FUSE commit wait.
+ *   change resets it and hydrates again.
  */
 
 export type Subscribe = (pluginIds: string[], signal?: AbortSignal) => AsyncIterable<Frame>;
@@ -66,6 +65,8 @@ export class Session {
   /** The catalog hash the current feed was hydrated from, taken from its first frame. */
   catalogHash = '';
   components: SealedComponent[] = [];
+  /** The model string the picker set, or read back when it loaded. The chat sends it. */
+  model: string | undefined = undefined;
   status: SessionStatus = 'disconnected';
   private reducer = new FeedReducer();
   private listeners = new Set<(s: FeedState) => void>();
@@ -151,41 +152,6 @@ export class Session {
     if (this.status !== 'error') this.status = 'stopped';
   }
 
-  /** Wait on private response commits through the mounted backend. */
-  waitForCommit = async (responseTurnId: string, signal?: AbortSignal): Promise<void> => {
-    const deadline = Date.now() + 180_000;
-    do {
-      signal?.throwIfAborted();
-      const receipt = await this.call('chat_response', 'get_turn_response', { turn_id: responseTurnId });
-      signal?.throwIfAborted();
-      if (receipt.success === false) throw new Error('Could not confirm the committed reply');
-      const turn = inner(receipt).turn as { content?: unknown } | null | undefined;
-      if (turn?.content) return;
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
-      await new Promise<void>((resolve) => setTimeout(resolve, Math.min(6_000, remaining)));
-    } while (Date.now() < deadline);
-    signal?.throwIfAborted();
-    throw new Error('No reply was committed before the wait ended');
-  };
-
-  // ---- conversation ----
-  private conversationId: Promise<string> | null = null;
-  /** This container's conversation: the most recent one it already has, else a new one the bridge
-   * mints. Asked for on the first message, so opening the page creates nothing. */
-  conversation(): Promise<string> {
-    this.conversationId ??= (async () => {
-      const listed = inner(await this.call('chat_response', 'list_conversations', {}));
-      const latest = (listed.conversations as { conversation_id?: string }[] | undefined)?.[0]?.conversation_id;
-      if (latest) return latest;
-      const started = inner(await this.call('chat_response', 'start_conversation', {}));
-      const id = String(started.conversation_id ?? '');
-      if (!id) throw new Error('start_conversation returned no conversation_id');
-      return id;
-    })();
-    this.conversationId.catch(() => (this.conversationId = null));
-    return this.conversationId;
-  }
   /** The sealed ui_surfaces; the Shell entry's purpose is the page skeleton. */
   async listUiSurfaces(): Promise<unknown> {
     return inner(await this.call('chat_router', 'ListUiSurfaces', {})).ui_surfaces;
@@ -249,16 +215,22 @@ export class Session {
     }
     return all;
   }
-  setSelection(provider_id: string, model_id: string) {
-    return this.exchange ? this.exchange({ provider_id, model_id }) : this.setProperty('provider', { provider_id, model_id });
+  async setSelection(provider_id: string, model_id: string) {
+    const receipt = await (this.exchange
+      ? this.exchange({ provider_id, model_id })
+      : this.setProperty('provider', { provider_id, model_id }));
+    if (receipt.success !== false) this.model = model_id;
+    return receipt;
   }
   getContext() {
     return this.call('project', 'get_context', {});
   }
   /** Modes and current model selection offered for this session: the sealed Models surface's
    * picker properties, each read through the mount from the method it names. */
-  readExchange(): Promise<ExchangeSchema> {
-    return this.readSchema ? this.readSchema() : this.readPicker();
+  async readExchange(): Promise<ExchangeSchema> {
+    const schema = await (this.readSchema ? this.readSchema() : this.readPicker());
+    if (schema.selection?.model) this.model = schema.selection.model;
+    return schema;
   }
   private async readPicker(): Promise<ExchangeSchema> {
     const picker = await this.picker();

@@ -1,114 +1,14 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { streamText } from "ai";
-import { readFileSync } from "node:fs";
-import SCHEMA from "./schema.json" with { type: "json" };
+import * as sdk from "ai";
+import { runSurface } from "../sdk-surface/run.mjs";
+import SURFACE from "./surface.json" with { type: "json" };
 
-const GATEWAY_BASE = "http://127.0.0.1:844/v1";
-
-function fail(message) {
-  process.stderr.write(`${message}\n`);
-  process.exit(1);
-}
-
-function stdinText() {
-  if (process.stdin.isTTY) return "";
-  try {
-    return readFileSync(0, "utf8");
-  } catch {
-    return "";
-  }
-}
-
-function readRequest(argv) {
-  const arg = argv[2];
-  if (arg === "--schema") {
-    process.stdout.write(`${JSON.stringify(SCHEMA)}\n`);
-    process.exit(0);
-  }
-  const piped = stdinText().trim();
-  const fromArg = arg ? arg : "";
-  if (piped && fromArg) fail("request was present on both stdin and argv");
-  const raw = piped || fromArg;
-  if (!raw) fail("missing request JSON");
-  let request;
-  try {
-    request = JSON.parse(raw);
-  } catch {
-    fail("request is not JSON");
-  }
-  if (!request || typeof request !== "object" || Array.isArray(request)) {
-    fail("request must be an object");
-  }
-  if (!Array.isArray(request.messages)) fail("messages must be an array");
-  if (typeof request.model !== "string" || request.model.length === 0) {
-    fail("model must be a non-empty string");
-  }
-  if (typeof request.provider !== "string" || request.provider.length === 0) {
-    fail("provider must be a non-empty string");
-  }
-  return request;
-}
-
-function textFromPart(part) {
-  if (!part || typeof part !== "object") return "";
-  if (part.type === "text" && typeof part.text === "string") return part.text;
-  if (
-    (part.type === "text-delta" || part.type === "reasoning-delta") &&
-    typeof part.delta === "string"
-  ) {
-    return part.delta;
-  }
-  if (typeof part.content === "string") return part.content;
-  return "";
-}
-
-function textFromMessages(messages) {
-  let text = "";
-  for (const message of messages) {
-    if (!message || typeof message !== "object") continue;
-    if (Array.isArray(message.parts)) {
-      for (const part of message.parts) text += textFromPart(part);
-    } else {
-      text += textFromPart(message);
-    }
-  }
-  return text;
-}
-
-function failIfErrorChunk(chunks) {
-  for (const chunk of chunks) {
-    if (chunk && chunk.type === "error") {
-      fail(typeof chunk.errorText === "string" && chunk.errorText ? chunk.errorText : "model call failed");
-    }
-  }
-}
-
-const request = readRequest(process.argv);
-if (request.messages.length === 0) {
-  process.stdout.write("[]\n");
-  process.exit(0);
-}
-
-const gateway = createOpenAICompatible({
+// The ai_sdk plugin's methods are this surface's commands, generated from the
+// AI SDK's own declarations. A model given as a string, the one the UI set,
+// resolves through the threetched gateway.
+globalThis.AI_SDK_DEFAULT_PROVIDER = createOpenAICompatible({
   name: "threetched-gateway",
-  baseURL: GATEWAY_BASE,
+  baseURL: "http://127.0.0.1:844/v1",
 });
 
-const prompt = textFromMessages(request.messages);
-if (!prompt) fail("messages contained no text");
-
-try {
-  const result = streamText({
-    model: gateway.chatModel(request.model),
-    prompt,
-  });
-  const chunks = [];
-  for await (const chunk of result.toUIMessageStream()) {
-    chunks.push(chunk);
-  }
-  failIfErrorChunk(chunks);
-  process.stdout.write(`${JSON.stringify(chunks)}\n`);
-} catch (error) {
-  const message = error instanceof Error ? error.message : "gateway call failed";
-  fail(message);
-}
+await runSurface(sdk, SURFACE);

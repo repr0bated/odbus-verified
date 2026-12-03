@@ -11,6 +11,9 @@ build/
 tmp/
 coverage/
 Cargo.lock.bak
+# SDK surfaces, generated from the SDKs' declarations by `npm run build`
+tools/*-cli/surface.json
+tools/*-cli/.surface-*/
 
 # Dependencies / package managers
 node_modules/

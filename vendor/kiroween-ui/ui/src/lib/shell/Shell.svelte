@@ -9,7 +9,7 @@
   import type { Session } from '../app/session';
   import type { Spec } from '@json-render/svelte';
 
-  let { initial = fallbackLayout, session = null, conversationId = '' }: { initial?: ShellLayout; session?: Session | null; conversationId?: string } = $props();
+  let { initial = fallbackLayout, session = null }: { initial?: ShellLayout; session?: Session | null } = $props();
   let spec = $state<Spec | null>(null);
   let tab = $state<'canvas' | 'stand'>('canvas');
   let incoming = $state<{ id: number; text: string } | null>(null);
@@ -46,8 +46,8 @@
   <section class="chat" class:collapsed={!layout.chat} aria-label="Chat">
     {#if layout.picker}<ModelModePicker />{/if}
     {#if layout.chat}
-      {#if session && conversationId}
-        <ChatPanel {session} {conversationId} {incoming} onview={(s) => (spec = s)} />
+      {#if session}
+        <ChatPanel {session} {incoming} onview={(s) => (spec = s)} />
       {:else}
         <p class="placeholder">Not connected yet.</p>
       {/if}

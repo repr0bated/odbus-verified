@@ -1,13 +1,14 @@
 <script lang="ts">
-  // The chat, as the AI SDK Chat class over the door transport. Views travel as data-spec parts
-  // and become the chatbot's own background (there is no canvas); text shows in speech balloons.
+  // The chat, as the AI SDK Chat class over the mounted ai_sdk.generateText method.
+  // Views travel as data-spec parts and become the chatbot's own background (there is no canvas);
+  // text shows in speech balloons.
   import { Chat } from '@ai-sdk/svelte';
   import { buildSpecFromParts, getTextFromParts, type Spec } from '@json-render/svelte';
   import { ChatDeliveryUnconfirmed, doorChatTransport } from '../chat/transport';
   import { chatbotStateStream, isStateChunk, type StateChunk } from '../chat/state-stream';
   import type { Session } from './session';
 
-  let { session, conversationId = '', onview, onstate = () => {}, incoming = null }: { session: Session; conversationId?: string; onview: (spec: Spec) => void; onstate?: (chunk: StateChunk) => void; incoming?: { id: number; text: string } | null } = $props();
+  let { session, onview, onstate = () => {}, incoming = null }: { session: Session; onview: (spec: Spec) => void; onstate?: (chunk: StateChunk) => void; incoming?: { id: number; text: string } | null } = $props();
   let lastIncoming = 0;
 
   // svelte-ignore state_referenced_locally
@@ -16,8 +17,7 @@
   const chat = new Chat({
     transport: doorChatTransport({
       call: (p, m, a) => session.call(p, m, a),
-      conversationId: () => conversationId || session.conversation(),
-      waitForCommit: session.waitForCommit,
+      model: () => session.model,
       state: chatbotStateStream(session),
       onState: (c) => onstate(c)
     }),

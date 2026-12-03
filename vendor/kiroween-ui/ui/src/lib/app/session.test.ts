@@ -1,16 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { Session, isRetryable } from './session';
 import type { Door, Receipt } from '../door/types';
 import type { Frame } from '../state/reducer';
 
-function fakeDoor(turnCommittedAfter: number) {
-  let reads = 0;
+function fakeDoor() {
   const calls: string[] = [];
   const door: Door = {
     async callMethod(plugin, method): Promise<Receipt> {
       calls.push(`${plugin}.${method}`);
       if (method === 'list_components') return { result: { components: [{ name: 'Text', props_schema: {} }] } };
-      if (method === 'get_turn_response') return { result: { turn: ++reads > turnCommittedAfter ? { content: { kind: 'user_response', message: 'ok' } } : null } };
       return { outcome: 'completed' };
     }
   };
@@ -23,7 +21,7 @@ const frame = (plugin: string, gen: bigint, catalog = 'c1'): Frame => ({
 
 describe('session', () => {
   it('loads sealed components without fuse.get_catalog, then applies the feed', async () => {
-    const { door, calls } = fakeDoor(0);
+    const { door, calls } = fakeDoor();
     const s = new Session(door, async function* () {
       yield frame('incus', 1n);
       yield frame('incus', 2n);
@@ -40,7 +38,7 @@ describe('session', () => {
   });
 
   it('reloads components and hydrates again when a frame reports a new catalog hash', async () => {
-    const { door, calls } = fakeDoor(0);
+    const { door, calls } = fakeDoor();
     let runs = 0;
     const s = new Session(door, async function* () {
       if (++runs > 1) return; // second hydration: the server ends the stream cleanly
@@ -53,20 +51,6 @@ describe('session', () => {
     expect(s.status).toBe('stopped');
   });
 
-  it('waits through sealed private reads without a public feed frame', async () => {
-    const { door, calls } = fakeDoor(1);
-    const s = new Session(door, async function* () {});
-    vi.useFakeTimers();
-    try {
-      const reply = s.waitForCommit('rt-1');
-      await vi.advanceTimersByTimeAsync(6_000);
-      await reply;
-      expect(calls).toEqual(['chat_response.get_turn_response', 'chat_response.get_turn_response']);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it('retries only transport unavailability or an expired proof', () => {
     expect(isRetryable({ code: 'UNAVAILABLE' })).toBe(true);
     expect(isRetryable({ code: 'PERMISSION_DENIED' })).toBe(false);
@@ -74,7 +58,7 @@ describe('session', () => {
   });
 
   it('submits only the selected values to the exchange point', async () => {
-    const { door, calls } = fakeDoor(0);
+    const { door, calls } = fakeDoor();
     const selections: unknown[] = [];
     const s = new Session(door, async function* () {}, async (selection) => {
       selections.push(selection);
@@ -83,11 +67,12 @@ describe('session', () => {
     await s.selectContext('accountability');
     await s.setSelection('p', 'm');
     expect(selections).toEqual([{ mode: 'accountability' }, { provider_id: 'p', model_id: 'm' }]);
+    expect(s.model).toBe('m');
     expect(calls).toEqual([]);
   });
 
   it('reads offered modes from the exchange-point schema without probing resolve_context', async () => {
-    const { door, calls } = fakeDoor(0);
+    const { door, calls } = fakeDoor();
     const s = new Session(door, async function* () {}, async () => ({ success: true }), async () => ({
       success: true,
       modes: {
@@ -137,6 +122,7 @@ describe('picker through the mount', () => {
     expect(schema.modes?.allowed).toEqual(['control_plane', 'ui_render']);
     expect(schema.modes?.current).toEqual({ mode: 'ui_render', project_id: undefined });
     expect(schema.selection).toEqual({ provider: 'opencode', model: 'big-pickle' });
+    expect(s.model).toBe('big-pickle');
     expect(calls.map(([c]) => c)).toEqual(['chat_router.ListUiSurfaces', 'project.get_context', 'chat_router.GetState']);
   });
   it('sets mode and model with the declared setters', async () => {

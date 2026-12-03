@@ -8,15 +8,6 @@
 //!
 //! Compliance refs live in metadata arrays — never inside the subid string itself.
 
-/// Method subid for `ai_sdk.chat`. This identifies the method. It is not an identity.
-pub const AI_SDK_CHAT_SUBID: &str = "exp.service.ai-sdk.chat@v1";
-
-/// Method subid for `chat_sdk.chat`. This identifies the method. It is not an identity.
-pub const CHAT_SDK_CHAT_SUBID: &str = "exp.service.chat-sdk.chat@v1";
-
-/// Method subid for `jev.judge`. This identifies the method. It is not an identity.
-pub const JEV_JUDGE_SUBID: &str = "exp.service.jev.judge@v1";
-
 use anyhow::{Result, bail};
 use op_state::{ApplyResult, Checkpoint, PluginCapabilities, StateDiff, StatePlugin};
 use op_state_store::PluginSchema;
