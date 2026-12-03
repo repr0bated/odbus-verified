@@ -516,7 +516,9 @@ fn plugin_schema(kind: &SdkCliKind, pinned: &Pinned) -> Result<PluginSchema> {
         .keys()
         .map(|name| format!("/{name}"))
         .collect();
-    schema.public_state.paths = ["binary", "binary_sha256", "surface"]
+    // `surface` is untyped JSON, which a public-state policy cannot name, so
+    // only the pinned binary is public.
+    schema.public_state.paths = ["binary", "binary_sha256"]
         .map(|name| format!("/{name}"))
         .into();
     // Field defaults stay on the schemars shape. The binary path and digest
