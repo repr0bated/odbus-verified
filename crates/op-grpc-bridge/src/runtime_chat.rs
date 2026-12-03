@@ -206,31 +206,40 @@ impl ChatRuntime {
                 ctx.runtime
                     .authorize_nested(ctx.caller, plugin, method)
                     .await?;
-                // The identity binary's model provider calls this through the
-                // identity's own mount; the bridge answers on its own route.
+                // Model requests are answered inside SDK commands (below); the
+                // sealed method is not a door of its own.
                 if plugin == "ai_sdk" && method == op_plugins::state_plugins::ai_sdk::MODEL_METHOD {
-                    let result = sdk_model_call(ctx, args).await?;
-                    return Ok(unchanged(ctx, result));
+                    return Err(RuntimeError::denied(
+                        "complete_text is answered inside ai_sdk commands; call the SDK command",
+                    ));
                 }
                 // Load the jev descriptor before the binary runs so a missing
                 // seal refuses before any answer exists.
                 let jev_source = sealed_jev_source(ctx)?;
-                // Only this running command's model calls may use `complete_text`.
-                let parent = (plugin == "ai_sdk").then(|| SdkModelParent::open(&ctx.caller.session_id));
-                let command = op_plugins::state_plugins::sdk_cli::guest_command(
-                    plugin,
-                    method,
-                    args,
-                    &source,
-                    parent.as_ref().map(SdkModelParent::token),
-                )
-                .map_err(RuntimeError::before_effect)?;
-                // The command runs as the identity: inside the caller's own container.
                 let label = format!("{plugin}.{method}");
-                let result =
-                    crate::runtime_identity_owner::execute_in_callers_container(ctx, &label, command).await;
-                drop(parent);
-                let result = admit_answer(args, result?, &jev_source).await?;
+                // The command runs as the identity, inside the caller's own
+                // container. When the AI SDK needs the model it stops with the
+                // request; the bridge answers it on the identity's own route in
+                // this same operation and runs the command again with the
+                // replies so far. One execution, no callback into the runtime.
+                let mut request = args.clone();
+                let mut replies: Vec<Value> = Vec::new();
+                let result = loop {
+                    if !replies.is_empty() {
+                        request[SDK_MODEL_REPLIES] = Value::Array(replies.clone());
+                    }
+                    let command = op_plugins::state_plugins::sdk_cli::guest_command(plugin, method, &request, &source)
+                        .map_err(RuntimeError::before_effect)?;
+                    let output = crate::runtime_identity_owner::execute_in_callers_container(ctx, &label, command).await?;
+                    let Some(need) = output.get(SDK_NEED_MODEL) else { break output };
+                    if plugin != "ai_sdk" || replies.len() >= SDK_MODEL_STEPS {
+                        return Err(RuntimeError::unknown(anyhow::anyhow!(
+                            "{label} asked for more model replies than one call allows"
+                        )));
+                    }
+                    replies.push(sdk_model_reply(ctx, need).await?);
+                };
+                let result = admit_answer(args, result, &jev_source).await?;
                 Ok(unchanged(ctx, result))
             }
             "threetched" => {
@@ -1353,22 +1362,26 @@ pub(super) async fn native_client(
         .with_trace_id(&ctx.caller.trace_id))
 }
 
-/// `ai_sdk.complete_text`: the model call of the identity's own `ai-sdk`
-/// binary. Text only, on the caller's own native agent route, sent straight to
-/// that route's provider. No nested operation and no gateway socket.
-async fn sdk_model_call(ctx: &BackendContext<'_>, args: &Value) -> Result<Value, RuntimeError> {
-    let input: op_plugins::state_plugins::ai_sdk::ModelCallInput = decode_args(args)?;
-    if !SdkModelParent::is_running(&input.parent, &ctx.caller.session_id) {
-        return Err(RuntimeError::denied(
-            "complete_text answers only a running ai_sdk command of the same identity",
-        ));
-    }
-    let input = op_agents::inference::CompleteTextInput {
-        messages: input.messages,
-        max_output_tokens: input.max_output_tokens,
-    };
-    input.validate().map_err(RuntimeError::before_effect)?;
-    let alias = chat_agent_alias(ctx, op_plugins::state_plugins::project::ChatMode::Personal).await?;
+/// Request fields between the bridge and the `ai-sdk` binary.
+const SDK_MODEL_REPLIES: &str = "__opdbus_model_replies";
+const SDK_NEED_MODEL: &str = "__opdbus_need_model";
+/// Model replies one SDK call may use (tool steps included).
+const SDK_MODEL_STEPS: usize = 8;
+
+/// One model request from the identity's `ai-sdk` binary, answered on the
+/// caller's own native agent route and sent straight to that route's provider.
+/// Text only, inside the SDK command's operation: no nested operation and no
+/// gateway socket.
+async fn sdk_model_reply(ctx: &BackendContext<'_>, request: &Value) -> Result<Value, RuntimeError> {
+    let input: op_agents::inference::CompleteTextInput = serde_json::from_value(request.clone())
+        .map_err(|error| RuntimeError::unknown(error.into()))?;
+    input.validate().map_err(RuntimeError::unknown)?;
+    // A subsidiary uses its own native agent; the route lookup below refuses
+    // an alias the native config does not define.
+    let alias = subsidiary_agent_alias(ctx)
+        .await
+        .map_err(RuntimeError::unknown)?
+        .unwrap_or_else(|| "dashboard".to_owned());
     let schema = sealed_schema(ctx, "chat_router")?;
     let secrets = config_secrets(&schema)?;
     let client = native_client(ctx, &alias).await?;
@@ -1383,43 +1396,6 @@ async fn sdk_model_call(ctx: &BackendContext<'_>, args: &Value) -> Result<Value,
         .await
         .map_err(provider_error)?;
     serde_json::to_value(output).map_err(|error| RuntimeError::unknown(error.into()))
-}
-
-/// Tokens of running `ai_sdk` commands, each bound to its caller's session.
-/// `complete_text` serves only these, so a model is reached only from inside
-/// an `ai_sdk` call, whose answer JEV still judges.
-static SDK_MODEL_PARENTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
-    std::sync::LazyLock::new(Default::default);
-
-struct SdkModelParent(String);
-
-impl SdkModelParent {
-    fn open(session_id: &str) -> Self {
-        let token = uuid::Uuid::new_v4().simple().to_string();
-        SDK_MODEL_PARENTS
-            .lock()
-            .expect("sdk model parents poisoned")
-            .insert(token.clone(), session_id.to_owned());
-        Self(token)
-    }
-
-    fn token(&self) -> &str {
-        &self.0
-    }
-
-    fn is_running(token: &str, session_id: &str) -> bool {
-        SDK_MODEL_PARENTS
-            .lock()
-            .is_ok_and(|parents| parents.get(token).is_some_and(|owner| owner == session_id))
-    }
-}
-
-impl Drop for SdkModelParent {
-    fn drop(&mut self) {
-        if let Ok(mut parents) = SDK_MODEL_PARENTS.lock() {
-            parents.remove(&self.0);
-        }
-    }
 }
 
 /// The identity binary's model call keeps the caller's grant for the method
