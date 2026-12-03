@@ -63,6 +63,8 @@ pub struct SdkCliKind {
     pub fallback_relative: &'static str,
     /// Committed `tools/<cli>/schema.json`. The CLI imports the same file.
     pub schema_json: &'static str,
+    /// OSCAL method subid. Set by `ai_sdk` and `chat_sdk` from the registry constants.
+    pub chat_subid: &'static str,
 }
 
 pub struct CaptureSlot {
@@ -449,7 +451,7 @@ fn schema_from_capture(kind: &SdkCliKind, captured: &Captured) -> Result<PluginS
     // the bundle and must still match a later seal field-for-field.
     let state = simd_json::serde::to_owned_value(&captured.state)?;
     schema.example = Some(state);
-    let (capability, subid) = command_policy(kind.plugin_name, "chat");
+    let capability = command_policy(kind.plugin_name, "chat");
     schema.capabilities.insert(
         capability.clone(),
         CapabilityDecl {
@@ -466,18 +468,18 @@ fn schema_from_capture(kind: &SdkCliKind, captured: &Captured) -> Result<PluginS
             side_effect: SideEffect::Mutation,
             idempotent: false,
             required_capability: Some(capability),
-            subid,
+            subid: kind.chat_subid.to_owned(),
         },
     );
+    for (method, decl) in &schema.methods {
+        schema.subids.insert(method.clone(), decl.subid.clone());
+    }
     Ok(schema)
 }
 
-fn command_policy(plugin_name: &str, method: &str) -> (String, String) {
+fn command_policy(plugin_name: &str, method: &str) -> String {
     let key = format!("c{:x}", Sha256::digest(method.as_bytes()));
-    (
-        format!("cap.software.{plugin_name}.call.{key}@v1"),
-        format!("mut.software.{plugin_name}.call.{key}@v1"),
-    )
+    format!("cap.software.{plugin_name}.call.{key}@v1")
 }
 
 fn path_text(path: &Path) -> Result<String> {

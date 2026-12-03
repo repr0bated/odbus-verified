@@ -12,6 +12,7 @@ static KIND: SdkCliKind = SdkCliKind {
     env_var: "CHAT_SDK_CLI_BIN",
     fallback_relative: "tools/chat-sdk-cli/dist/index.mjs",
     schema_json: include_str!("../../../../tools/chat-sdk-cli/schema.json"),
+    chat_subid: super::oscal_subid_registry::CHAT_SDK_CHAT_SUBID,
 };
 
 static CAPTURED: CaptureSlot = CaptureSlot::new();
