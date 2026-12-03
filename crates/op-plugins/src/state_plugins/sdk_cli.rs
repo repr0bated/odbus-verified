@@ -28,48 +28,20 @@ use simd_json::OwnedValue;
 pub const NODE: &str = "/usr/local/lib/node-v22.23.5/bin/node";
 const VERSION: &str = "1.0.0";
 
-/// Method contract printed by both CLIs for `--schema`. Used only when the
-/// binary cannot be executed and no sealed schema exists yet.
-const DECLARED_SCHEMA: &str = r#"{
-  "methods": {
-    "chat": {
-      "input": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["messages", "model", "provider"],
-        "properties": {
-          "messages": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "required": ["type"],
-              "properties": { "type": { "type": "string" } },
-              "additionalProperties": true
-            }
-          },
-          "model": { "type": "string", "minLength": 1 },
-          "provider": { "type": "string", "minLength": 1 }
-        }
-      },
-      "output": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["chunks"],
-        "properties": {
-          "chunks": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "required": ["type"],
-              "properties": { "type": { "type": "string" } },
-              "additionalProperties": true
-            }
-          }
-        }
-      }
-    }
-  }
-}"#;
+/// Why `prepare_schema_capture` did not pin a script.
+#[derive(Debug)]
+pub enum PrepareError {
+    /// Node or the bundled CLI is not in this environment. The sealer skips
+    /// the plugin. A later capture failure is not this case.
+    Unavailable(String),
+    /// Node and the script were present, and capture still failed.
+    Failed(String),
+}
+
+struct SlotError {
+    unavailable: bool,
+    message: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -89,10 +61,12 @@ pub struct SdkCliKind {
     pub plugin_name: &'static str,
     pub env_var: &'static str,
     pub fallback_relative: &'static str,
+    /// Committed `tools/<cli>/schema.json`. The CLI imports the same file.
+    pub schema_json: &'static str,
 }
 
 pub struct CaptureSlot {
-    slot: OnceLock<Result<Captured, String>>,
+    slot: OnceLock<Result<Captured, SlotError>>,
 }
 
 impl CaptureSlot {
@@ -102,51 +76,63 @@ impl CaptureSlot {
         }
     }
 
-    pub fn prepare(&self, kind: &SdkCliKind) -> Result<()> {
-        self.slot
-            .get_or_init(|| capture(kind).map_err(|error| format!("{error:#}")))
-            .as_ref()
-            .map(|_| ())
-            .map_err(|error| anyhow::anyhow!("{error}"))
+    /// Pin the real CLI. Does not read `/dev/shm`.
+    pub fn prepare(&self, kind: &SdkCliKind) -> std::result::Result<(), PrepareError> {
+        let captured = self.slot.get_or_init(|| capture(kind));
+        match captured {
+            Ok(_) => Ok(()),
+            Err(error) if error.unavailable => {
+                Err(PrepareError::Unavailable(error.message.clone()))
+            }
+            Err(error) => Err(PrepareError::Failed(error.message.clone())),
+        }
     }
 
-    pub fn schema(&self, kind: &SdkCliKind) -> PluginSchema {
-        if let Some(captured) = self.slot.get() {
-            return schema_from_capture(
-                kind,
-                captured
-                    .as_ref()
-                    .expect("sdk cli discovery must succeed before sealing"),
-            )
-            .expect("sdk cli contract must be representable");
+    /// Fill the slot from the committed schema file. Build scripts call this
+    /// so `schema()` does not read the live catalog. This does not hash a CLI
+    /// and must not be used to seal.
+    pub fn prepare_build_contract(&self, kind: &SdkCliKind) -> Result<()> {
+        self.slot
+            .get_or_init(|| build_contract(kind).map_err(|error| SlotError::failed(error)))
+            .as_ref()
+            .map(|_| ())
+            .map_err(|error| anyhow::anyhow!("{}", error.message))
+    }
+
+    /// Captured contract when this process prepared one. Otherwise the sealed
+    /// blob, panicking when it is absent, same as threetched. An unavailable
+    /// capture returns `None` so the sealer can skip the plugin.
+    pub fn schema(&self, kind: &SdkCliKind) -> Option<PluginSchema> {
+        match self.slot.get() {
+            Some(Ok(captured)) => Some(sealed_shape(kind, captured)),
+            Some(Err(error)) if error.unavailable => None,
+            Some(Err(error)) => panic!(
+                "{} discovery failed after the CLI was present: {}",
+                kind.plugin_name, error.message
+            ),
+            None => Some(sealed_shape_from_catalog(kind)),
         }
-        if let Ok(sealed) = super::threetched::sealed_schema(kind.plugin_name) {
-            return sealed;
-        }
-        // Golden `cargo` runs in a chroot with no Node, and these plugins are
-        // not in the sealed catalog yet. The method contract is the same JSON
-        // `--schema` prints. `opblob` still refuses to seal without the binary.
-        schema_from_capture(
-            kind,
-            &declared_capture(kind).expect("sdk cli declared contract must parse"),
-        )
-        .expect("sdk cli contract must be representable")
     }
 
     fn state_value(&self, kind: &SdkCliKind) -> Result<OwnedValue> {
-        if let Some(captured) = self.slot.get() {
-            let captured = captured
-                .as_ref()
-                .map_err(|error| anyhow::anyhow!("{error}"))?;
-            return Ok(simd_json::serde::to_owned_value(&captured.state)?);
+        match self.slot.get() {
+            Some(Ok(captured)) => Ok(simd_json::serde::to_owned_value(&captured.state)?),
+            Some(Err(error)) => bail!("{}", error.message),
+            None => super::threetched::sealed_state(kind.plugin_name),
         }
-        if let Ok(state) = super::threetched::sealed_state(kind.plugin_name) {
-            return Ok(state);
-        }
-        Ok(simd_json::serde::to_owned_value(
-            &declared_capture(kind)?.state,
-        )?)
     }
+}
+
+fn sealed_shape(kind: &SdkCliKind, captured: &Captured) -> PluginSchema {
+    schema_from_capture(kind, captured)
+        .expect("sdk cli contract must be representable")
+        .subsidiary(|_| false)
+}
+
+fn sealed_shape_from_catalog(kind: &SdkCliKind) -> PluginSchema {
+    super::threetched::sealed_schema(kind.plugin_name)
+        .unwrap_or_else(|error| panic!("sealed {} schema: {error:#}", kind.plugin_name))
+        .subsidiary(|_| false)
 }
 
 pub struct SdkCliPlugin {
@@ -163,7 +149,7 @@ impl StatePlugin for SdkCliPlugin {
         VERSION
     }
     fn schema(&self) -> Option<PluginSchema> {
-        Some(self.captured.schema(self.kind).subsidiary(|_| false))
+        self.captured.schema(self.kind)
     }
     async fn calculate_diff(
         &self,
@@ -254,43 +240,71 @@ impl Drop for CancelOnDrop {
     }
 }
 
-fn declared_capture(kind: &SdkCliKind) -> Result<Captured> {
-    let document: Value = serde_json::from_str(DECLARED_SCHEMA)
-        .context("declared sdk cli schema is not JSON")?;
+impl SlotError {
+    fn unavailable(error: anyhow::Error) -> Self {
+        Self {
+            unavailable: true,
+            message: format!("{error:#}"),
+        }
+    }
+
+    fn failed(error: anyhow::Error) -> Self {
+        Self {
+            unavailable: false,
+            message: format!("{error:#}"),
+        }
+    }
+}
+
+fn committed_chat_contract(kind: &SdkCliKind) -> Result<(Value, Value)> {
+    let document: Value = serde_json::from_str(kind.schema_json)
+        .with_context(|| format!("{} schema.json is not JSON", kind.plugin_name))?;
     let input = document
         .pointer("/methods/chat/input")
         .cloned()
-        .context("declared schema is missing methods.chat.input")?;
+        .context("schema.json is missing methods.chat.input")?;
     let output = document
         .pointer("/methods/chat/output")
         .cloned()
-        .context("declared schema is missing methods.chat.output")?;
+        .context("schema.json is missing methods.chat.output")?;
     for contract in [&input, &output] {
         op_blob::descriptor::validate_json_schema_field_aliases(contract)
             .map_err(anyhow::Error::msg)
-            .context("declared sdk cli schema has ambiguous transport fields")?;
+            .with_context(|| format!("{} chat schema has ambiguous transport fields", kind.plugin_name))?;
     }
-    let (script, script_sha256) = match script_path(kind) {
-        Ok(path) => (path_text(&path)?, sha256_file(&path)?),
-        Err(_) => (kind.fallback_relative.to_owned(), "unsealed".to_owned()),
-    };
+    Ok((input, output))
+}
+
+fn build_contract(kind: &SdkCliKind) -> Result<Captured> {
+    let (input, output) = committed_chat_contract(kind)?;
+    // No script digest. This contract is build compatibility evidence only.
+    // Field defaults stay on the schemars shape so they do not depend on a
+    // path that the golden chroot does not have.
     Ok(Captured {
         state: SdkCliState {
             node: NODE.to_owned(),
-            script,
-            script_sha256,
+            script: kind.fallback_relative.to_owned(),
+            script_sha256: String::new(),
         },
         input,
         output,
     })
 }
 
-fn capture(kind: &SdkCliKind) -> Result<Captured> {
+fn capture(kind: &SdkCliKind) -> std::result::Result<Captured, SlotError> {
     let node = PathBuf::from(NODE);
-    ensure!(node.is_file(), "node 22 is absent at {NODE}");
-    let script = script_path(kind)?;
-    let script_sha256 = sha256_file(&script)?;
-    let output = Command::new(&node)
+    if !node.is_file() {
+        return Err(SlotError::unavailable(anyhow::anyhow!(
+            "node 22 is absent at {NODE}"
+        )));
+    }
+    let script = script_path(kind).map_err(SlotError::unavailable)?;
+    capture_present(kind, &node, &script).map_err(SlotError::failed)
+}
+
+fn capture_present(kind: &SdkCliKind, node: &Path, script: &Path) -> Result<Captured> {
+    let script_sha256 = sha256_file(script)?;
+    let output = Command::new(node)
         .arg(&script)
         .arg("--schema")
         .env_clear()
@@ -310,19 +324,13 @@ fn capture(kind: &SdkCliKind) -> Result<Captured> {
     );
     let document: Value = serde_json::from_slice(&output.stdout)
         .with_context(|| format!("{} --schema did not print JSON", kind.plugin_name))?;
-    let input = document
-        .pointer("/methods/chat/input")
-        .cloned()
-        .context("schema is missing methods.chat.input")?;
-    let output_schema = document
-        .pointer("/methods/chat/output")
-        .cloned()
-        .context("schema is missing methods.chat.output")?;
-    for contract in [&input, &output_schema] {
-        op_blob::descriptor::validate_json_schema_field_aliases(contract)
-            .map_err(anyhow::Error::msg)
-            .with_context(|| format!("{} chat schema has ambiguous transport fields", kind.plugin_name))?;
-    }
+    let (input, output_schema) = committed_chat_contract(kind)?;
+    ensure!(
+        document.pointer("/methods/chat/input") == Some(&input)
+            && document.pointer("/methods/chat/output") == Some(&output_schema),
+        "{} --schema does not match its committed schema.json",
+        kind.plugin_name
+    );
     Ok(Captured {
         state: SdkCliState {
             node: NODE.to_owned(),
@@ -415,8 +423,10 @@ fn schema_from_capture(kind: &SdkCliKind, captured: &Captured) -> Result<PluginS
     schema.public_state.paths = ["node", "script", "script_sha256"]
         .map(|name| format!("/{name}"))
         .into();
+    // Field defaults stay on the schemars shape. The script path and digest
+    // live only in `example`, because a build in the golden chroot cannot see
+    // the bundle and must still match a later seal field-for-field.
     let state = simd_json::serde::to_owned_value(&captured.state)?;
-    super::schemars_adapter::apply_state_defaults(&mut schema, &state);
     schema.example = Some(state);
     let (capability, subid) = command_policy(kind.plugin_name, "chat");
     schema.capabilities.insert(

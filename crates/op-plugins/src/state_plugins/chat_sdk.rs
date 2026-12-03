@@ -11,12 +11,18 @@ static KIND: SdkCliKind = SdkCliKind {
     plugin_name: PLUGIN_NAME,
     env_var: "CHAT_SDK_CLI_BIN",
     fallback_relative: "tools/chat-sdk-cli/dist/index.mjs",
+    schema_json: include_str!("../../../../tools/chat-sdk-cli/schema.json"),
 };
 
 static CAPTURED: CaptureSlot = CaptureSlot::new();
 
-pub fn prepare_schema_capture() -> Result<()> {
+pub fn prepare_schema_capture() -> std::result::Result<(), super::sdk_cli::PrepareError> {
     CAPTURED.prepare(&KIND)
+}
+
+/// Build-script only. Does not execute Node and does not read the live catalog.
+pub fn prepare_build_contract() -> Result<()> {
+    CAPTURED.prepare_build_contract(&KIND)
 }
 
 pub async fn dispatch(method: &str, value: &Value, source: &SdkCliState) -> Result<Value> {

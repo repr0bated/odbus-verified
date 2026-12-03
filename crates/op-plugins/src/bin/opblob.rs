@@ -734,10 +734,31 @@ fn copy_catalog_with_stage(src: &Path, dst: &Path, stage: Option<&Path>) -> Resu
 fn seal_plugins(dir: &Path) -> Result<(), String> {
     op_plugins::state_plugins::threetched::prepare_schema_capture()
         .map_err(|error| format!("capture threetched schema before sealing: {error:#}"))?;
-    op_plugins::state_plugins::ai_sdk::prepare_schema_capture()
-        .map_err(|error| format!("capture ai_sdk schema before sealing: {error:#}"))?;
-    op_plugins::state_plugins::chat_sdk::prepare_schema_capture()
-        .map_err(|error| format!("capture chat_sdk schema before sealing: {error:#}"))?;
+    // The golden build chroot has no Node and no tools/*/dist (git archive
+    // drops gitignored bundles). Skip these plugins instead of aborting the
+    // seal. A present CLI that fails capture still aborts.
+    for (plugin, result) in [
+        (
+            "ai_sdk",
+            op_plugins::state_plugins::ai_sdk::prepare_schema_capture(),
+        ),
+        (
+            "chat_sdk",
+            op_plugins::state_plugins::chat_sdk::prepare_schema_capture(),
+        ),
+    ] {
+        match result {
+            Ok(()) => {}
+            Err(op_plugins::state_plugins::sdk_cli::PrepareError::Unavailable(error)) => {
+                eprintln!(
+                    "opblob: skipping {plugin}: {error}. Not sealed until the build OS stages Node and the bundled CLI."
+                );
+            }
+            Err(op_plugins::state_plugins::sdk_cli::PrepareError::Failed(error)) => {
+                return Err(format!("capture {plugin} schema before sealing: {error}"));
+            }
+        }
+    }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

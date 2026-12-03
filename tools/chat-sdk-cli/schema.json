@@ -1,0 +1,40 @@
+{
+  "methods": {
+    "chat": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["messages", "model", "provider"],
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["type"],
+              "properties": { "type": { "type": "string" } },
+              "additionalProperties": true
+            }
+          },
+          "model": { "type": "string", "minLength": 1 },
+          "provider": { "type": "string", "minLength": 1 }
+        }
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["chunks"],
+        "properties": {
+          "chunks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["type"],
+              "properties": { "type": { "type": "string" } },
+              "additionalProperties": true
+            }
+          }
+        }
+      }
+    }
+  }
+}

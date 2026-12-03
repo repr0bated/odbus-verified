@@ -1,40 +1,9 @@
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { streamText } from "ai";
 import { readFileSync } from "node:fs";
+import SCHEMA from "./schema.json" with { type: "json" };
 
 const GATEWAY_BASE = "http://127.0.0.1:844/v1";
-
-const chunkItem = {
-  type: "object",
-  required: ["type"],
-  properties: { type: { type: "string" } },
-  additionalProperties: true,
-};
-
-const SCHEMA = {
-  methods: {
-    chat: {
-      input: {
-        type: "object",
-        additionalProperties: false,
-        required: ["messages", "model", "provider"],
-        properties: {
-          messages: { type: "array", items: chunkItem },
-          model: { type: "string", minLength: 1 },
-          provider: { type: "string", minLength: 1 },
-        },
-      },
-      output: {
-        type: "object",
-        additionalProperties: false,
-        required: ["chunks"],
-        properties: {
-          chunks: { type: "array", items: chunkItem },
-        },
-      },
-    },
-  },
-};
 
 function fail(message) {
   process.stderr.write(`${message}\n`);
