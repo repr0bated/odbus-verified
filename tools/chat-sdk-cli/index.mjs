@@ -52,22 +52,38 @@ function readRequest(argv) {
   return request;
 }
 
+function textFromPart(part) {
+  if (!part || typeof part !== "object") return "";
+  if (part.type === "text" && typeof part.text === "string") return part.text;
+  if (
+    (part.type === "text-delta" || part.type === "reasoning-delta") &&
+    typeof part.delta === "string"
+  ) {
+    return part.delta;
+  }
+  if (typeof part.content === "string") return part.content;
+  return "";
+}
+
 function textFromMessages(messages) {
   let text = "";
   for (const message of messages) {
     if (!message || typeof message !== "object") continue;
-    if (
-      typeof message.delta === "string" &&
-      (message.type === "text-delta" || message.type === "reasoning-delta")
-    ) {
-      text += message.delta;
-    } else if (message.type === "text" && typeof message.text === "string") {
-      text += message.text;
-    } else if (typeof message.content === "string") {
-      text += message.content;
+    if (Array.isArray(message.parts)) {
+      for (const part of message.parts) text += textFromPart(part);
+    } else {
+      text += textFromPart(message);
     }
   }
   return text;
+}
+
+function failIfErrorChunk(chunks) {
+  for (const chunk of chunks) {
+    if (chunk && chunk.type === "error") {
+      fail(typeof chunk.errorText === "string" && chunk.errorText ? chunk.errorText : "model call failed");
+    }
+  }
 }
 
 function chunksFromSse(body) {
@@ -92,7 +108,8 @@ const gateway = createOpenAICompatible({
   baseURL: GATEWAY_BASE,
 });
 const model = gateway.chatModel(request.model);
-const prompt = textFromMessages(request.messages) || " ";
+const prompt = textFromMessages(request.messages);
+if (!prompt) fail("messages contained no text");
 
 const bot = new Chat({
   userName: "sdk",
@@ -133,7 +150,9 @@ try {
   );
   const body = await response.text();
   if (!response.ok) fail(body.trim() || `chat webhook status ${response.status}`);
-  process.stdout.write(`${JSON.stringify(chunksFromSse(body))}\n`);
+  const chunks = chunksFromSse(body);
+  failIfErrorChunk(chunks);
+  process.stdout.write(`${JSON.stringify(chunks)}\n`);
 } catch (error) {
   const message = error instanceof Error ? error.message : "gateway call failed";
   fail(message);
