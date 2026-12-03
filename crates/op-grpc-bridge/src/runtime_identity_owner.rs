@@ -719,6 +719,42 @@ pub(crate) async fn dispatch(ctx: &BackendContext<'_>, plugin: &str, method: &st
     }
 }
 
+/// One identity SDK command: an admitted argv execution in the caller's own
+/// container, inside the caller's current operation (not a nested operation,
+/// which `Runtime::call` refuses once an execution is open). The caller keeps
+/// needing its own exec grant, and the command's JSON stdout is the result.
+pub(crate) async fn execute_in_callers_container(ctx: &BackendContext<'_>, label: &str, command: Vec<String>)
+    -> Result<JsonValue, RuntimeError> {
+    const PLUGIN: &str = "identity_sled";
+    const METHOD: &str = "execute_in_owned_container";
+    ctx.runtime.authorize_nested(ctx.caller, PLUGIN, METHOD).await?;
+    let lifetime = Arc::new(NativeLifetime::default());
+    let engine = NativeOwner { runtime: ctx.runtime.clone(), caller: ctx.caller.clone(), plugin: PLUGIN.into(),
+        method: METHOD.into(), operation_id: ctx.operation_id.to_string(), request_event_id: ctx.request_event_id,
+        request_event_hash: ctx.request_event_hash.clone(), lifetime: lifetime.clone() };
+    let store = IdentitySledStore { cozo: ctx.runtime.identity_store().clone(), lifetime: lifetime.clone(),
+        allow_pending_rename: false };
+    let operation_id = uuid::Uuid::new_v4().to_string();
+    let args = serde_json::json!({"operation_id": operation_id, "session_id": ctx.caller.session_id, "command": command});
+    let output = identity_method(&engine, &store, METHOD, &args).await.map_err(|error| {
+        if lifetime.effect.load(Ordering::Acquire) { RuntimeError::unknown(error) } else { RuntimeError::before_effect(error) }
+    })?;
+    let output: op_plugins::state_plugins::identity_sled::ExecuteInOwnedContainerOutput =
+        serde_json::from_value(output).map_err(|error| RuntimeError::unknown(error.into()))?;
+    if output.operation_id != operation_id || output.session_id != ctx.caller.session_id
+        || output.stdout_truncated || output.stderr_truncated {
+        return Err(RuntimeError::unknown(anyhow::anyhow!(
+            "container result operation, identity or output bound changed")));
+    }
+    if output.exit_code != 0 {
+        return Err(RuntimeError::unknown(anyhow::anyhow!(
+            "{label} exited {} in the caller's container: {}", output.exit_code, output.stderr.trim())));
+    }
+    serde_json::from_str(output.stdout.trim())
+        .context("container command did not print JSON")
+        .map_err(RuntimeError::unknown)
+}
+
 struct VerifiedIdentityActor<'a> { actor_id: &'a str, session_id: &'a str, genesis: &'a str }
 #[derive(Debug)]
 struct DurableResult<T> { value: T, replayed: bool }

@@ -45,7 +45,10 @@ async function answer(opts: TransportOptions, messages: UIMessage[]): Promise<UI
     throw new ChatDeliveryUnconfirmed('The reply could not be confirmed. Check the receipt before sending again.');
   }
   if (receipt.success !== true) throw new Error('ai_sdk.generateText was refused.');
-  const text = resultOf(receipt).text;
+  const result = resultOf(receipt);
+  // JEV judged the answer in the same call and rejected it; the text stays in the bridge.
+  if (typeof result.rejected === 'string') throw new Error(`JEV rejected the answer (${result.rejected}).`);
+  const text = result.text;
   if (typeof text !== 'string') throw new Error('ai_sdk.generateText returned no text.');
   return [
     { type: 'start' },

@@ -1,13 +1,14 @@
-//! Shared pinning and dispatch for the Node binaries behind `ai_sdk`, `chat_sdk` and `jev`.
+//! Shared pinning and command shaping for the binaries behind `ai_sdk`, `chat_sdk` and `jev`.
 //!
 //! As with threetched, a binary's commands are its plugin's methods. The SDK
 //! binaries report their surface for `--surface`, generated at their build
 //! from the SDK's own TypeScript declarations: every export, and the JSON
 //! Schemas of each command. `opblob seal-shm` captures it, seals the exports
 //! in the plugin state and turns each command into a method. `jev` declares
-//! its one command in Rust. Dispatch re-checks the sealed script digest, then
-//! runs `<node> <script> <method> <request-json>`. `run_command` closes
-//! stdin, so the request is one argv string.
+//! its one command in Rust. A plugin may also declare methods the bridge
+//! serves itself (`bridge_methods`). The bridge runs an SDK command inside the
+//! caller's own container (`guest_command`); `jev` runs where the bridge runs
+//! (`dispatch`), after re-checking the sealed binary digest.
 
 use std::fs::File;
 use std::io::Read;
@@ -29,16 +30,15 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use simd_json::OwnedValue;
 
-pub const NODE: &str = "/usr/local/lib/node-v22.23.5/bin/node";
 const VERSION: &str = "1.0.0";
 
 /// Why `prepare_schema_capture` did not pin a script.
 #[derive(Debug)]
 pub enum PrepareError {
-    /// Node or the bundled CLI is not in this environment. The sealer skips
-    /// the plugin. A later capture failure is not this case.
+    /// The binary is not installed here. The sealer skips the plugin. A later
+    /// capture failure is not this case.
     Unavailable(String),
-    /// Node and the script were present, and capture still failed.
+    /// The binary was present, and capture still failed.
     Failed(String),
 }
 
@@ -50,9 +50,8 @@ struct SlotError {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SdkCliState {
-    pub node: String,
-    pub script: String,
-    pub script_sha256: String,
+    pub binary: String,
+    pub binary_sha256: String,
     /// The binary's surface without the command schemas, which are the
     /// methods: the SDK package, its version and every export. `null` when
     /// the plugin declares its commands in Rust.
@@ -67,6 +66,10 @@ pub struct SdkCliKind {
     /// overrides it with another absolute path.
     pub installed: &'static str,
     pub commands: Commands,
+    /// Whether a subsidiary's own container may call the methods.
+    pub subsidiary: bool,
+    /// Methods the bridge serves itself, not binary commands.
+    pub bridge_methods: fn() -> Vec<MethodDecl>,
 }
 
 /// Where a plugin's methods come from. Each method name is a binary command.
@@ -94,7 +97,9 @@ pub fn command<Input: JsonSchema, Output: JsonSchema>(plugin_name: &str, name: &
     let (capability, subid) = policy(plugin_name, name);
     super::plugin_scaffold_helpers::method_decl_from_schemars_with_output::<Input, Output>(
         name,
-        SideEffect::Mutation,
+        // Verification, not mutation: chat history reaches storage once, when
+        // the session ledger is vectorized at the end of the chat.
+        SideEffect::Read,
         false,
         &capability,
         &subid,
@@ -125,23 +130,6 @@ impl CaptureSlot {
         }
     }
 
-    /// Keep this plugin out of the catalog this process seals.
-    ///
-    /// `seal-shm` and `seal-plugins` both call this. The host has Node and
-    /// `dist/`, so a real capture would write the plugin into the persisted
-    /// catalog. The golden chroot has neither, so its seal omits the plugin,
-    /// and `build-receipt.sh` then exits 3 on `removed_from_host_persisted`.
-    /// Call `prepare` only in the change that stages Node and the bundle.
-    pub fn omit_until_staged(&self, kind: &SdkCliKind) {
-        let _ = self.slot.get_or_init(|| {
-            Err(SlotError::unavailable(anyhow::anyhow!(
-                "{} withheld until Golden stages Node and {}",
-                kind.plugin_name,
-                kind.installed
-            )))
-        });
-    }
-
     /// Pin the real binary. Does not read `/dev/shm`.
     pub fn prepare(&self, kind: &SdkCliKind) -> std::result::Result<(), PrepareError> {
         match self.slot.get_or_init(|| pin(kind)) {
@@ -154,20 +142,21 @@ impl CaptureSlot {
     }
 
     /// Build scripts only: no pinned digest and no discovered commands, so
-    /// `schema()` neither runs Node nor reads the live catalog. Never sealed.
+    /// `schema()` neither runs the binary nor reads the live catalog. Never sealed.
     pub fn prepare_build_contract(&self, kind: &SdkCliKind) {
         let _ = self.slot.get_or_init(|| {
+            let mut commands = match kind.commands {
+                Commands::Declared(methods) => methods(),
+                Commands::Discovered => Vec::new(),
+            };
+            commands.extend((kind.bridge_methods)());
             Ok(Pinned {
                 state: SdkCliState {
-                    node: NODE.to_owned(),
-                    script: kind.installed.to_owned(),
-                    script_sha256: String::new(),
+                    binary: kind.installed.to_owned(),
+                    binary_sha256: String::new(),
                     surface: Value::Null,
                 },
-                commands: match kind.commands {
-                    Commands::Declared(methods) => methods(),
-                    Commands::Discovered => Vec::new(),
-                },
+                commands,
             })
         });
     }
@@ -180,7 +169,7 @@ impl CaptureSlot {
             Some(Ok(pinned)) => Some(
                 plugin_schema(kind, pinned)
                     .expect("sdk cli contract must be representable")
-                    .subsidiary(|_| false),
+                    .subsidiary(|_| kind.subsidiary),
             ),
             Some(Err(error)) if error.unavailable => None,
             Some(Err(error)) => panic!(
@@ -203,7 +192,7 @@ impl CaptureSlot {
 fn sealed_shape_from_catalog(kind: &SdkCliKind) -> PluginSchema {
     super::threetched::sealed_schema(kind.plugin_name)
         .unwrap_or_else(|error| panic!("sealed {} schema: {error:#}", kind.plugin_name))
-        .subsidiary(|_| false)
+        .subsidiary(|_| kind.subsidiary)
 }
 
 pub struct SdkCliPlugin {
@@ -294,9 +283,9 @@ pub async fn dispatch(
     let cancel_on_drop = CancelOnDrop(cancelled.clone());
     let result = tokio::task::spawn_blocking(move || -> Result<Value> {
         let _cancel = &cancel_on_drop;
-        let script = dispatch_script(&source, kind.env_var)?;
+        let binary = pinned_binary(&source, kind.env_var)?;
         let request = serde_json::to_string(&value).context("encode sdk cli request")?;
-        let mut command = prepared_command(&source.node, &script, &method, &request)?;
+        let mut command = prepared_command(&binary, &method, &request);
         let output = run_command(&mut command, &cancelled)?;
         ensure!(
             output.exit == 0,
@@ -311,6 +300,51 @@ pub async fn dispatch(
     .await
     .context("sdk cli execution worker failed")??;
     Ok(result)
+}
+
+/// Exec's per-argument and whole-argv bounds (`identity_sled.execute_in_owned_container`).
+const GUEST_ARG_BYTES: usize = 16_000;
+const GUEST_ARGV_JSON_BYTES: usize = 60_000;
+const GUEST_ARGS: usize = 128;
+
+/// The environment variable carrying the running parent command's token to the
+/// binary, which sends it back with each model call.
+pub const SDK_PARENT_ENV: &str = "OPDBUS_SDK_PARENT";
+
+/// The argv that runs one SDK command inside the caller's own container: the
+/// sealed binary path, the command, then the request JSON split at character
+/// boundaries into exec-sized arguments, which the binary joins in order. A
+/// parent token is set in the binary's environment through `/usr/bin/env`.
+pub fn guest_command(
+    plugin_name: &str,
+    method: &str,
+    value: &Value,
+    source: &SdkCliState,
+    parent: Option<&str>,
+) -> Result<Vec<String>> {
+    ensure!(is_command_name(method), "{plugin_name} has no command {method:?}");
+    ensure!(Path::new(&source.binary).is_absolute(), "{plugin_name} sealed binary path is not absolute");
+    let request = serde_json::to_string(value).context("encode sdk command request")?;
+    let mut argv = match parent {
+        Some(token) => vec!["/usr/bin/env".to_owned(), format!("{SDK_PARENT_ENV}={token}")],
+        None => Vec::new(),
+    };
+    argv.push(source.binary.clone());
+    argv.push(method.to_owned());
+    let mut rest = request.as_str();
+    while !rest.is_empty() {
+        let mut end = rest.len().min(GUEST_ARG_BYTES);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        argv.push(rest[..end].to_owned());
+        rest = &rest[end..];
+    }
+    ensure!(
+        argv.len() <= GUEST_ARGS && serde_json::to_vec(&argv)?.len() <= GUEST_ARGV_JSON_BYTES,
+        "{plugin_name} {method} request exceeds the container exec bound; shorten the conversation"
+    );
+    Ok(argv)
 }
 
 struct CancelOnDrop(Arc<AtomicBool>);
@@ -338,27 +372,20 @@ impl SlotError {
 }
 
 fn pin(kind: &SdkCliKind) -> std::result::Result<Pinned, SlotError> {
-    if !Path::new(NODE).is_file() {
-        return Err(SlotError::unavailable(anyhow::anyhow!(
-            "node 22 is absent at {NODE}"
-        )));
-    }
-    let script = script_path(kind).map_err(SlotError::unavailable)?;
-    capture(kind, &script).map_err(SlotError::failed)
+    let binary = binary_path(kind).map_err(SlotError::unavailable)?;
+    capture(kind, &binary).map_err(SlotError::failed)
 }
 
-fn capture(kind: &SdkCliKind, script: &Path) -> Result<Pinned> {
+fn capture(kind: &SdkCliKind, binary: &Path) -> Result<Pinned> {
     let mut state = SdkCliState {
-        node: NODE.to_owned(),
-        script: path_text(script)?,
-        script_sha256: sha256_file(script)?,
+        binary: path_text(binary)?,
+        binary_sha256: sha256_file(binary)?,
         surface: Value::Null,
     };
-    let commands = match kind.commands {
+    let mut commands = match kind.commands {
         Commands::Declared(methods) => methods(),
         Commands::Discovered => {
-            let output = Command::new(NODE)
-                .arg(script)
+            let output = Command::new(binary)
                 .arg("--surface")
                 .env_clear()
                 .env("PATH", "/usr/local/bin:/usr/bin:/bin")
@@ -371,7 +398,7 @@ fn capture(kind: &SdkCliKind, script: &Path) -> Result<Pinned> {
                 output.status
             );
             ensure!(
-                sha256_file(script)? == state.script_sha256,
+                sha256_file(binary)? == state.binary_sha256,
                 "{} binary changed during capture",
                 kind.plugin_name
             );
@@ -390,6 +417,15 @@ fn capture(kind: &SdkCliKind, script: &Path) -> Result<Pinned> {
             discovered_commands(kind, commands)?
         }
     };
+    for method in (kind.bridge_methods)() {
+        ensure!(
+            commands.iter().all(|command| command.name != method.name),
+            "{} bridge method {} collides with a binary command",
+            kind.plugin_name,
+            method.name
+        );
+        commands.push(method);
+    }
     Ok(Pinned { state, commands })
 }
 
@@ -423,7 +459,7 @@ fn discovered_commands(kind: &SdkCliKind, commands: Value) -> Result<Vec<MethodD
             Ok(MethodDecl {
                 args: simd_json::serde::to_owned_value(input)?,
                 returns: Some(simd_json::serde::to_owned_value(output)?),
-                side_effect: SideEffect::Mutation,
+                side_effect: SideEffect::Read,
                 idempotent: false,
                 required_capability: Some(capability),
                 subid,
@@ -433,51 +469,34 @@ fn discovered_commands(kind: &SdkCliKind, commands: Value) -> Result<Vec<MethodD
         .collect()
 }
 
-fn script_path(kind: &SdkCliKind) -> Result<PathBuf> {
+fn binary_path(kind: &SdkCliKind) -> Result<PathBuf> {
     let path = std::env::var_os(kind.env_var).map_or_else(|| PathBuf::from(kind.installed), PathBuf::from);
     ensure!(path.is_absolute(), "{} must be an absolute path", kind.env_var);
     ensure!(path.is_file(), "{} binary is not installed at {}", kind.plugin_name, path.display());
     Ok(path)
 }
 
-fn dispatch_script(source: &SdkCliState, env_var: &str) -> Result<PathBuf> {
-    ensure!(source.node == NODE, "sdk cli node path changed since seal");
-    let sealed = PathBuf::from(&source.script);
+fn pinned_binary(source: &SdkCliState, env_var: &str) -> Result<PathBuf> {
+    let sealed = PathBuf::from(&source.binary);
     if let Some(value) = std::env::var_os(env_var) {
-        ensure!(
-            PathBuf::from(&value) == sealed,
-            "{env_var} changed since seal"
-        );
+        ensure!(PathBuf::from(&value) == sealed, "{env_var} changed since seal");
     }
-    ensure!(sealed.is_file(), "sealed sdk cli script is absent");
+    ensure!(sealed.is_file(), "sealed binary is absent");
     ensure!(
-        sha256_file(&sealed)? == source.script_sha256,
-        "sdk cli script digest changed since seal"
+        sha256_file(&sealed)? == source.binary_sha256,
+        "binary digest changed since seal"
     );
     Ok(sealed)
 }
 
-fn prepared_command(node: &str, script: &Path, method: &str, request: &str) -> Result<Command> {
-    let mut command = if nix::unistd::geteuid().is_root() {
-        let mut command = Command::new("/usr/bin/chpst");
-        command.args(["-u", "jeremy:jeremy"]).arg(node);
-        command
-    } else {
-        let owner = nix::unistd::User::from_name("jeremy")?
-            .context("sdk cli service owner is absent")?;
-        ensure!(
-            nix::unistd::geteuid() == owner.uid && nix::unistd::getegid() == owner.gid,
-            "sdk cli dispatch must run as its configured service owner"
-        );
-        Command::new(node)
-    };
+fn prepared_command(binary: &Path, method: &str, request: &str) -> Command {
+    let mut command = Command::new(binary);
     command
-        .arg(script)
         .arg(method)
         .arg(request)
         .env_clear()
         .env("PATH", "/usr/local/bin:/usr/bin:/bin");
-    Ok(command)
+    command
 }
 
 fn plugin_schema(kind: &SdkCliKind, pinned: &Pinned) -> Result<PluginSchema> {
@@ -485,7 +504,7 @@ fn plugin_schema(kind: &SdkCliKind, pinned: &Pinned) -> Result<PluginSchema> {
     let mut schema = super::schemars_adapter::plugin_schema_from_json(
         kind.plugin_name,
         VERSION,
-        "Commands of a pinned Node binary",
+        "Commands of a pinned binary",
         &root,
     );
     schema.category = "software".into();
@@ -497,12 +516,12 @@ fn plugin_schema(kind: &SdkCliKind, pinned: &Pinned) -> Result<PluginSchema> {
         .keys()
         .map(|name| format!("/{name}"))
         .collect();
-    schema.public_state.paths = ["node", "script", "script_sha256", "surface"]
+    schema.public_state.paths = ["binary", "binary_sha256", "surface"]
         .map(|name| format!("/{name}"))
         .into();
-    // Field defaults stay on the schemars shape. The script path and digest
-    // live only in `example`, because a build in the golden chroot cannot see
-    // the bundle and must still match a later seal field-for-field.
+    // Field defaults stay on the schemars shape. The binary path and digest
+    // live only in `example`, because a build without the binary must still
+    // match a later seal field-for-field.
     schema.example = Some(simd_json::serde::to_owned_value(&pinned.state)?);
     for method in pinned.commands.iter().cloned() {
         let capability = method
@@ -514,7 +533,7 @@ fn plugin_schema(kind: &SdkCliKind, pinned: &Pinned) -> Result<PluginSchema> {
             CapabilityDecl {
                 id: capability,
                 description: format!(
-                    "Run {} command {} on the pinned binary.",
+                    "Run {} command {}.",
                     kind.plugin_name, method.name
                 ),
             },
@@ -524,7 +543,7 @@ fn plugin_schema(kind: &SdkCliKind, pinned: &Pinned) -> Result<PluginSchema> {
     }
     // A build contract pins no binary, so a discovered surface has no commands yet.
     ensure!(
-        !schema.methods.is_empty() || pinned.state.script_sha256.is_empty(),
+        !schema.methods.is_empty() || pinned.state.binary_sha256.is_empty(),
         "{} has no commands",
         kind.plugin_name
     );

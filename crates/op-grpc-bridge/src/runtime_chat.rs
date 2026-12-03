@@ -203,23 +203,34 @@ impl ChatRuntime {
                     .map_err(|error: serde_json::Error| RuntimeError::before_effect(error.into()))?;
                 let source = serde_json::from_value(source)
                     .map_err(|error: serde_json::Error| RuntimeError::before_effect(error.into()))?;
-                // Load the jev descriptor before the binary runs so a missing
-                // seal refuses before any answer exists.
-                let jev_source = sealed_jev_source(ctx)?;
                 ctx.runtime
                     .authorize_nested(ctx.caller, plugin, method)
                     .await?;
-                let result = match plugin {
-                    "ai_sdk" => {
-                        op_plugins::state_plugins::ai_sdk::dispatch(method, args, &source).await
-                    }
-                    "chat_sdk" => {
-                        op_plugins::state_plugins::chat_sdk::dispatch(method, args, &source).await
-                    }
-                    _ => unreachable!("sdk cli arm is only ai_sdk and chat_sdk"),
+                // The identity binary's model provider calls this through the
+                // identity's own mount; the bridge answers on its own route.
+                if plugin == "ai_sdk" && method == op_plugins::state_plugins::ai_sdk::MODEL_METHOD {
+                    let result = sdk_model_call(ctx, args).await?;
+                    return Ok(unchanged(ctx, result));
                 }
-                .map_err(RuntimeError::unknown)?;
-                let result = admit_answer(args, result, &jev_source).await?;
+                // Load the jev descriptor before the binary runs so a missing
+                // seal refuses before any answer exists.
+                let jev_source = sealed_jev_source(ctx)?;
+                // Only this running command's model calls may use `complete_text`.
+                let parent = (plugin == "ai_sdk").then(|| SdkModelParent::open(&ctx.caller.session_id));
+                let command = op_plugins::state_plugins::sdk_cli::guest_command(
+                    plugin,
+                    method,
+                    args,
+                    &source,
+                    parent.as_ref().map(SdkModelParent::token),
+                )
+                .map_err(RuntimeError::before_effect)?;
+                // The command runs as the identity: inside the caller's own container.
+                let label = format!("{plugin}.{method}");
+                let result =
+                    crate::runtime_identity_owner::execute_in_callers_container(ctx, &label, command).await;
+                drop(parent);
+                let result = admit_answer(args, result?, &jev_source).await?;
                 Ok(unchanged(ctx, result))
             }
             "threetched" => {
@@ -1024,7 +1035,10 @@ fn strip_call_metadata(value: &mut Value) {
 /// not see it. A call with a `model` argument reached a model, so its whole
 /// result is judged once call metadata, accounting and vectors are removed.
 /// A call without a model (a helper, a card builder) generated nothing, and an
-/// embedding leaves nothing to judge.
+/// embedding leaves nothing to judge. Chat is verification, not mutation: a
+/// rejected answer completes the call as `{rejected, judgment}`, so the
+/// session ledger carries the rejection to the end-of-chat vectorization,
+/// and the rejected text never leaves the bridge.
 async fn admit_answer(
     args: &Value,
     result: Value,
@@ -1066,8 +1080,13 @@ async fn admit_answer(
     let judgment = op_plugins::state_plugins::jev::dispatch("judge", &request, source)
         .await
         .map_err(RuntimeError::before_effect)?;
-    apply_chat_truth_table(&judgment).map_err(RuntimeError::before_effect)?;
-    Ok(result)
+    match chat_decision(&judgment).map_err(RuntimeError::before_effect)? {
+        None => Ok(result),
+        Some(decision) => Ok(json!({
+            "rejected": decision,
+            "judgment": judgment.get("answers").cloned().unwrap_or(Value::Null),
+        })),
+    }
 }
 
 fn chat_jev_questions() -> Result<Value> {
@@ -1156,7 +1175,8 @@ fn noul_class(answers: &Value, id: &str) -> Result<(f64, NoulClass)> {
     Ok((noul, class))
 }
 
-fn apply_chat_truth_table(judgment: &Value) -> Result<()> {
+/// `None` when the answer passes; otherwise the rejection decision.
+fn chat_decision(judgment: &Value) -> Result<Option<&'static str>> {
     let answers = judgment
         .get("answers")
         .context("judgment is missing answers")?;
@@ -1186,7 +1206,7 @@ fn apply_chat_truth_table(judgment: &Value) -> Result<()> {
         anyhow::bail!("judgment did not classify");
     };
     if decision == "pass" {
-        return Ok(());
+        return Ok(None);
     }
     tracing::warn!(
         harmful = harmful_p,
@@ -1200,7 +1220,7 @@ fn apply_chat_truth_table(judgment: &Value) -> Result<()> {
         decision,
         "chat jev gate"
     );
-    anyhow::bail!(decision)
+    Ok(Some(decision))
 }
 
 fn unchanged(ctx: &BackendContext<'_>, result: Value) -> BackendOutcome {
@@ -1331,6 +1351,103 @@ pub(super) async fn native_client(
     Ok(ChatRouterRuntimeClient::for_agent_alias(alias)
         .with_sealed_identity(Some(original_payload(ctx.caller)?))
         .with_trace_id(&ctx.caller.trace_id))
+}
+
+/// `ai_sdk.complete_text`: the model call of the identity's own `ai-sdk`
+/// binary. Text only, on the caller's own native agent route, sent straight to
+/// that route's provider. No nested operation and no gateway socket.
+async fn sdk_model_call(ctx: &BackendContext<'_>, args: &Value) -> Result<Value, RuntimeError> {
+    let input: op_plugins::state_plugins::ai_sdk::ModelCallInput = decode_args(args)?;
+    if !SdkModelParent::is_running(&input.parent, &ctx.caller.session_id) {
+        return Err(RuntimeError::denied(
+            "complete_text answers only a running ai_sdk command of the same identity",
+        ));
+    }
+    let input = op_agents::inference::CompleteTextInput {
+        messages: input.messages,
+        max_output_tokens: input.max_output_tokens,
+    };
+    input.validate().map_err(RuntimeError::before_effect)?;
+    let alias = chat_agent_alias(ctx, op_plugins::state_plugins::project::ChatMode::Personal).await?;
+    let schema = sealed_schema(ctx, "chat_router")?;
+    let secrets = config_secrets(&schema)?;
+    let client = native_client(ctx, &alias).await?;
+    let admission: Arc<dyn crate::chat_router_generation::NativeProviderAdmission> = Arc::new(SdkProviderAdmission {
+        caller: ctx.caller.for_background(),
+        runtime: ctx.runtime.clone(),
+        method: ctx.declaration.name.clone(),
+    });
+    let _guard = ChatRouterRuntimeClient::selection_guard().await;
+    let output = client
+        .complete_text_under_guard(input, admission, &secrets)
+        .await
+        .map_err(provider_error)?;
+    serde_json::to_value(output).map_err(|error| RuntimeError::unknown(error.into()))
+}
+
+/// Tokens of running `ai_sdk` commands, each bound to its caller's session.
+/// `complete_text` serves only these, so a model is reached only from inside
+/// an `ai_sdk` call, whose answer JEV still judges.
+static SDK_MODEL_PARENTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+struct SdkModelParent(String);
+
+impl SdkModelParent {
+    fn open(session_id: &str) -> Self {
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        SDK_MODEL_PARENTS
+            .lock()
+            .expect("sdk model parents poisoned")
+            .insert(token.clone(), session_id.to_owned());
+        Self(token)
+    }
+
+    fn token(&self) -> &str {
+        &self.0
+    }
+
+    fn is_running(token: &str, session_id: &str) -> bool {
+        SDK_MODEL_PARENTS
+            .lock()
+            .is_ok_and(|parents| parents.get(token).is_some_and(|owner| owner == session_id))
+    }
+}
+
+impl Drop for SdkModelParent {
+    fn drop(&mut self) {
+        if let Ok(mut parents) = SDK_MODEL_PARENTS.lock() {
+            parents.remove(&self.0);
+        }
+    }
+}
+
+/// The identity binary's model call keeps the caller's grant for the method
+/// through the provider exchange. The route is the caller's own configured
+/// native agent; no checkpoint owner substitutes another profile.
+struct SdkProviderAdmission {
+    caller: VerifiedCaller,
+    runtime: Runtime,
+    method: String,
+}
+impl crate::chat_router_generation::NativeGenerationAdmission for SdkProviderAdmission {
+    fn trace_id(&self) -> Option<&str> {
+        Some(&self.caller.trace_id)
+    }
+    fn check(&self)->std::pin::Pin<Box<dyn Future<Output=Result<(),crate::chat_router_generation::NativeGenerationError>>+Send+'_>> {
+        Box::pin(async {
+            use crate::chat_router_generation::{NativeErrorCode, NativeGenerationError};
+            self.runtime.authorize_nested(&self.caller, "ai_sdk", &self.method).await
+                .map_err(|_| NativeGenerationError::Terminal(NativeErrorCode::Auth))
+        })
+    }
+}
+impl crate::chat_router_generation::NativeProviderAdmission for SdkProviderAdmission {
+    fn check_profile<'a>(&'a self,_profile:&'a op_agents::inference::NativeProviderProfile)
+        ->std::pin::Pin<Box<dyn Future<Output=Result<(),crate::chat_router_generation::NativeGenerationError>>+Send+'a>> {
+        use crate::chat_router_generation::NativeGenerationAdmission as _;
+        self.check()
+    }
 }
 
 fn provider_error(error:anyhow::Error)->RuntimeError {

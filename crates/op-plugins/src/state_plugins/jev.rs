@@ -1,7 +1,8 @@
-//! `jev`: TypeSafe System One judgment through `tools/jev-cli`.
+//! `jev`: TypeSafe System One judgment through the `jev` binary (built in the
+//! Kiroween repository's `sdk/`).
 //!
-//! Each method is one command of the installed `jev-cli` script (`tools/jev-cli/cli.mjs`). The
-//! `ai_sdk` and `chat_sdk` arms call `dispatch` in-process to judge generated text; they
+//! Each method is one command of the installed binary. The `ai_sdk` and
+//! `chat_sdk` arms call `dispatch` in-process to judge generated text; they
 //! never `call_nested` into this method. Other callers use the D-Bus method.
 
 use anyhow::Result;
@@ -14,9 +15,11 @@ pub const PLUGIN_NAME: &str = "jev";
 
 static KIND: SdkCliKind = SdkCliKind {
     plugin_name: PLUGIN_NAME,
-    env_var: "JEV_CLI_BIN",
-    installed: "/usr/local/libexec/op-dbus/sdk/jev-cli.mjs",
+    env_var: "JEV_BIN",
+    installed: "/usr/local/libexec/op-dbus/sdk/jev",
     commands: Commands::Declared(methods),
+    subsidiary: false,
+    bridge_methods: Vec::<MethodDecl>::new,
 };
 
 /// One question. `type` names the question kind (`noul` here).
@@ -58,13 +61,7 @@ pub fn prepare_schema_capture() -> std::result::Result<(), super::sdk_cli::Prepa
     CAPTURED.prepare(&KIND)
 }
 
-/// `opblob` calls this from `seal-shm` and `seal-plugins` until Golden stages
-/// Node and the binary. Not a capture.
-pub fn omit_from_seal() {
-    CAPTURED.omit_until_staged(&KIND);
-}
-
-/// Build-script only. Does not execute Node and does not read the live catalog.
+/// Build-script only. Does not run the binary and does not read the live catalog.
 pub fn prepare_build_contract() {
     CAPTURED.prepare_build_contract(&KIND);
 }

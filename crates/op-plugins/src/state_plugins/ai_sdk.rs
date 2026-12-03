@@ -1,22 +1,51 @@
-//! `ai_sdk`: the AI SDK surface of the installed `ai-sdk-cli` binary (built from `tools/ai-sdk-cli`).
+//! `ai_sdk`: the AI SDK as an identity-run binary (`ai-sdk`, built in the
+//! Kiroween repository's `sdk/`).
 //!
 //! As with threetched, the binary reports its commands (`--surface`), generated
 //! at its build from the AI SDK's own TypeScript declarations. `opblob seal-shm`
-//! captures them; each command is a method, called on the binary directly.
+//! captures them; each command is a method. The bridge runs a command inside the
+//! caller's own container, which is the identity. A model the SDK is given as a
+//! string answers through `complete_text`: the binary calls it on that
+//! identity's 3tchedFS mount, and the bridge serves it on the identity's own
+//! native route.
 
-use anyhow::Result;
-use serde_json::Value;
+use op_agents::inference::{CompleteTextOutput, TextMessage};
+use op_state_store::MethodDecl;
 
-use super::sdk_cli::{CaptureSlot, Commands, SdkCliKind, SdkCliPlugin, SdkCliState};
+use super::sdk_cli::{CaptureSlot, Commands, SdkCliKind, SdkCliPlugin, command};
 
 pub const PLUGIN_NAME: &str = "ai_sdk";
 
+/// The method the binary's model provider calls. The bridge serves it; it is
+/// not a binary command.
+pub const MODEL_METHOD: &str = "complete_text";
+
+/// `complete_text` input: the running parent command's token, which the bridge
+/// hands the binary as `OPDBUS_SDK_PARENT`, plus the text turns. Outside a
+/// running `ai_sdk` command of the same identity the call is refused.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelCallInput {
+    #[schemars(length(min = 1, max = 64))]
+    pub parent: String,
+    #[schemars(length(min = 1, max = 128))]
+    pub messages: Vec<TextMessage>,
+    #[schemars(range(min = 1, max = 32768))]
+    pub max_output_tokens: u32,
+}
+
 static KIND: SdkCliKind = SdkCliKind {
     plugin_name: PLUGIN_NAME,
-    env_var: "AI_SDK_CLI_BIN",
-    installed: "/usr/local/libexec/op-dbus/sdk/ai-sdk-cli.mjs",
+    env_var: "AI_SDK_BIN",
+    installed: "/usr/local/libexec/op-dbus/sdk/ai-sdk",
     commands: Commands::Discovered,
+    subsidiary: true,
+    bridge_methods,
 };
+
+fn bridge_methods() -> Vec<MethodDecl> {
+    vec![command::<ModelCallInput, CompleteTextOutput>(PLUGIN_NAME, MODEL_METHOD)]
+}
 
 static CAPTURED: CaptureSlot = CaptureSlot::new();
 
@@ -24,19 +53,9 @@ pub fn prepare_schema_capture() -> std::result::Result<(), super::sdk_cli::Prepa
     CAPTURED.prepare(&KIND)
 }
 
-/// `opblob` calls this from `seal-shm` and `seal-plugins` until Golden stages
-/// Node and the binary. Not a capture.
-pub fn omit_from_seal() {
-    CAPTURED.omit_until_staged(&KIND);
-}
-
-/// Build-script only. Does not execute Node and does not read the live catalog.
+/// Build-script only. Does not run the binary and does not read the live catalog.
 pub fn prepare_build_contract() {
     CAPTURED.prepare_build_contract(&KIND);
-}
-
-pub async fn dispatch(method: &str, value: &Value, source: &SdkCliState) -> Result<Value> {
-    super::sdk_cli::dispatch(method, value, source, &KIND).await
 }
 
 inventory::submit! {
