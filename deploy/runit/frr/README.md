@@ -46,3 +46,9 @@ door on 127.0.0.1:8443, where TLS ends. No socat, no mux, no plain-HTTP relay:
 `opdbus-door-alias-{8080,443,8085}` and `op-web-entry` are unlinked from
 runsvdir (dirs kept with `down`). Page, chat POST and its streamed chunks all
 use that one origin.
+
+WireGuard clients end on Decoy `wg-opdbus` and reach 10.0.0.2 over the Mesh.
+Decoy `/etc/wireguard/wgcf-door.nft` (loaded by `wgcf-ingress.conf`): 443 is
+DNATed to 10.0.0.2:8080 (no-port URL), 8080/8085/8090 pass untranslated, and
+chain `mesh_out` masquerades them out `mesh-wg` so replies return. Not in this
+repo; backup `wgcf-door.nft.pre-<ts>` beside it on Decoy.
