@@ -180,7 +180,8 @@ impl BridgeService {
         }
     }
 
-    /// ChatLink has no fixture bypass and no independent capability vocabulary.
+    /// ChatLink authenticates then refuses: Node workers are retired; turns use
+    /// the Rust chat-route responder. No fixture bypass.
     /// Reuse the sealed self-read method at admission and before each disclosure.
     pub(crate) async fn authorize_chat(&self, caller: &VerifiedCaller) -> Result<(), Status> {
         let runtime = self

@@ -121,7 +121,7 @@ responses are marked `mock: true` and carry no live admission.
 | 3 | `30-provision-container.sh new <pubkey> <iid1> [NAME]` | New container from the sealed seed + new identity sled volume, labels, devices. |
 | 3 | `30-provision-container.sh complete <NAME>` | Existing container that already has its sled (e.g. `3xcontrolchatbot`): verify sled, set labels, add missing devices. |
 | 3b | `35-refresh-binaries.sh <NAME>` | Existing stopped container: copy current `3tched-fs` (dup-path fix), `op-grpc-bridge`, `op-tunnel-door`, `op-identity-accept` into its rootfs; old files kept as `.pre-<stamp>`; refuses if the rootfs glibc is too old. |
-| 3c | `sv/threetched-gateway` → `pair-threetched-gateway.sh` (via `sv/threetched-pair`) | **Host, before any bridge**: zero claw (`threetched`) in gateway mode on `127.0.0.1:8084`, then pair once → `/etc/op-dbus/secrets/threetched-runtime-token`. See "Zero claw gateway + pairing". |
+| 3c | `sv/threetched-gateway` → `pair-threetched-gateway.sh` (via `sv/threetched-pair`) | **Host, before any bridge**: zero claw (`threetched`) in gateway mode on root-exclusive `127.0.0.1:844`, then pair once → `/etc/op-dbus/secrets/threetched-runtime-token`. See "Zero claw gateway + pairing". |
 | 4 | `START=1 …` / `incus start <NAME>` | Start. In-container runit brings up mounts → bridge; host bridge adopts the sled on the first lungs bind. |
 | 5 | `40-verify.sh [NAME]` | Read-only: seeds ro state, sled→container count (must be 1), devices, in-container service status, threetched gateway health + runtime-token file presence/mode (never its contents). |
 
@@ -133,6 +133,37 @@ in Incus volume layout (`metadata.yaml` + `rootfs/`) under `images/` on the pool
 Containers are `incus create --empty` placeholders swapped for a writable CoW snapshot of
 the seed (`op-container from-seed` for `@seed`, `crates/op-container/src/seed.rs:56`;
 the same swap by hand for other seeds, in step 3).
+
+## Chatbot-owned shared lungs listener
+
+After deploying the bridge with shared-listener support, run
+`sudo deploy/provisioning/36-share-chatbot-lungs.sh --apply`.
+The procedure installs `opdbus-shared-lungs.socket` inside the configured
+systemd chatbot and restarts the chatbot and host bridge. It retains the
+previous device and listener settings for recovery.
+
+The chatbot creates `/run/opdbus/lungs/lungs.sock` through socket activation
+before either guest FUSE service starts. Its lungs directory device is writable.
+Other containers receive a read-only directory bind. LXD subsidiaries receive
+the directory through their existing recursive `/run` projection.
+
+The host bridge imports the chatbot init process's exact AF_UNIX listening
+descriptor using `pidfd_getfd`. It verifies the committed chatbot identity,
+native UUID, init PID and listener address before accepting. Connections keep
+their original kernel peer credentials. Every method still goes through the
+existing identity checks and tracked runtime dispatch. When the chatbot init
+process exits, the host stops this listener and waits for supervision to restart
+it. Each caller retains its own principal.
+
+`/etc/op-dbus/env/OPDBUS_LUNGS_OWNER` selects `chatbot` or `local` on the host.
+The chatbot autostarts so the listener is recreated after host reboot.
+The socket inode lives under `/run`; its service and Incus device definitions
+are the persistent configuration.
+
+The Golden activation startup allowance defaults to 90 seconds; the bridge's
+observed cold start takes about 45 seconds. `GOLDEN_RESTART_WAIT` overrides it.
+Before rolling back to a bridge without shared-listener support, restore the
+host-owned listener using the settings retained by the provisioning procedure.
 
 ## What the image carries (step 2, runit seed)
 
@@ -147,7 +178,7 @@ Port of `deploy/seed/rootfs/` (systemd units) to runit (`runit/`):
 | `threetchedfs` | `threetchedfs.service` | capture (whole sealed catalog, no filter) + mount `threetched` (surface `3tched`: guests do not ship the threetched CLI) at `/run/mounts/threetchedFS`; needs the duplicate-path-fixed `3tched-fs` (host `3tched-fs-dupfix-b37bffa2`) |
 | `op-grpc-bridge` | `op-grpc-bridge.service` | waits for both mounts + lo + TLS, loads `/etc/op-dbus/bridge.env`, runs the existing `op-grpc-bridge` binary on `10.0.0.2:8090` |
 | `op-tunnel-door` | same | chatbot only (tunnel device present): splices host door socket into the container door |
-| `threetched-gateway` (`sv/`, host template) | `deploy/runit/threetched` (`daemon`) | zero claw **gateway mode** on `127.0.0.1:8084` with `/var/lib/zeroclaw` |
+| `threetched-gateway` (`sv/`, host template) | `deploy/runit/threetched` (`gateway start`) | zero claw **gateway mode** on root-exclusive `127.0.0.1:844` with `/var/lib/zeroclaw` |
 | `threetched-pair` (`sv/`, host template) | (new) | waits for the gateway, pairs once, writes the runtime token, marks `/run/threetched-paired` |
 | `nextdns` | (new) | official NextDNS client; profile + device read from the identity sled at start (below) |
 
@@ -191,14 +222,15 @@ one as `/agent/user/OP_UI_LISTEN`. Passing `OP_UI_LISTEN` to
 `30-provision-container.sh` writes both. The container is the
 identity and is already authenticated; the browser is never authenticated again.
 
-### Browser port assignment and existing guests
+### Browser delivery and existing guests
 
-The browser port lives in the host-owned `browser_port` file on the committed
-identity volume. The guest must see `/agent/user` read-only. A separate durable
-reservation under `/var/lib/op-dbus/browser-ports` prevents port recycling;
-preserve it on backup/restore. It is **not** a routing table. Removing an
-identity from the committed records removes its route even if its reservation
-survives. Provisioning selects a free TCP port on `10.0.0.2` in 20000–29999.
+There is no per-identity browser port (removed 2026-12-02, `ui-networking-authoritative`).
+Every browser enters at the shared ingress (`/etc/op-dbus/env/OP_BROWSER_INGRESS_LISTEN`,
+`100.96.0.9:8080`); the host decrypts the identity's `session_id` from the SNI label of
+`<label>.perspective.3tched.com` and pushes the untouched socket over that identity's
+lungs connection (`ReceiveBrowser`). `browser-port.py` only publishes the guest-local
+`OP_UI_LISTEN` on the committed identity volume and removes any old `browser_port`.
+The old reservations under `/var/lib/op-dbus/browser-ports` are no longer read.
 
 For existing Incus guests, confirm the instance has only its own `sled` at
 `/agent/user`, no control device, and a TLS listener owned by that guest.
@@ -271,7 +303,8 @@ profile and device in; device defaults to the session id).
 
 ### Runtime token  (blocker resolved by step 3c)
 
-The bridge reads `THREETCHED_RUNTIME_ENDPOINT` (default `http://127.0.0.1:8084`),
+The bridge reads `THREETCHED_RUNTIME_ENDPOINT` (fixed to `http://127.0.0.1:844` in the
+production runit service),
 `THREETCHED_RUNTIME_AGENT` (default `dashboard`) and the token from
 `/etc/op-dbus/secrets/threetched-runtime-token` (root-owned, 0400/0600, `[A-Za-z0-9._~-]`,
 ≤ 8192; `deploy/runit/op-grpc-bridge/run:82-109`). Nothing in the repo generates it: it is
@@ -284,23 +317,24 @@ token is absent and chat runtime calls are refused.
 Zero claw = `/usr/local/libexec/op-dbus/threetched/threetched` (`zeroclaw 0.8.4`; binary side
 spelled `threetched`, nothing renamed). It runs **only as a gateway**: all backend model
 traffic goes through it, so no `agent`/standalone mode. Config/data dir `/var/lib/zeroclaw`
-(`/var/lib/threetched` is a symlink to it): `config.toml` `[gateway] host=127.0.0.1 port=8084
+(`/var/lib/threetched` is a symlink to it): `config.toml` `[gateway] host=127.0.0.1 port=844
 require_pairing=true allow_public_bind=false`; `paired_tokens` are stored encrypted with
 `/var/lib/zeroclaw/.secret_key`.
 
 **Gateway command** (`sv/threetched-gateway/run`):
 
-    threetched gateway start --config-dir /var/lib/zeroclaw --host 127.0.0.1 --port 8084 --log-level warn
+    threetched gateway start --config-dir /var/lib/zeroclaw --host 127.0.0.1 --port 844 --log-level warn
 
 run as root under `env -i` (HOME=/var/lib/zeroclaw/home, ZEROCLAW_CONFIG_DIR=/var/lib/zeroclaw).
 Sources: `threetched gateway start --help`; ZeroClaw `src/main.rs:4013-4021` (`start` →
 `run_gateway_if_enabled`; unlike `gateway restart`, `main.rs:3848-3864`, it does not shut down
 another gateway). Readiness `check`: `GET /health` (`crates/zeroclaw-gateway/src/lib.rs:1640`).
-The run script refuses to start if something already listens on 8084.
+The run script refuses to start if something already listens on 844 or if the kernel's
+`ip_unprivileged_port_start` no longer protects that port.
 
 **Pairing** (`pair-threetched-gateway.sh`, run by `sv/threetched-pair` or by hand as root):
 
-1. `POST http://127.0.0.1:8084/admin/paircode/new` → `{"pairing_code": …}`. Localhost-only;
+1. `POST http://127.0.0.1:844/admin/paircode/new` → `{"pairing_code": …}`. Localhost-only;
    generates a fresh one-time code **without revoking** existing tokens
    (`lib.rs:1638`, `3984-4120`; CLI equivalent `threetched gateway get-paircode --new`).
    Plain `GET /admin/paircode` / `get-paircode` returns no code once any client is paired —
@@ -324,14 +358,13 @@ revoke an old one with `threetched gateway get-paircode --rotate-device <id>`.
 snippet to the bridge run script, then link into the runsvdir.
 
 **Uncertain / check before enabling:**
-* The repo's own service (`deploy/runit/threetched/run:354-355`) runs `threetched daemon` on the
-  same port 8084 (daemon = gateway + channels + heartbeat + cron, per `daemon --help`) and patches
-  provider keys into the config at every start. Run **one** of them, not both. The gateway template
-  relies on provider settings already persisted in `config.toml`.
+* The repo's own service runs the same explicit `threetched gateway start` command on port 844
+  and patches provider keys into the config at every start. Run **one** service, not both. The
+  gateway template relies on provider settings already persisted in `config.toml`.
 * ZeroClaw source read is the golden-run checkout (`/var/tmp/golden-run-20261118-native-recovery.0NqTu0/source`);
   its CLI help matches the installed binary, but its exact commit vs the binary was not proven.
 * The gateway is loopback on the host. A bridge **inside** a NIC-less container cannot reach host
-  `127.0.0.1:8084`; container use needs the host gateway in the image (BPF egress reaches public endpoints only, never host loopback).
+  `127.0.0.1:844`; container use needs the host gateway in the image (BPF egress reaches public endpoints only, never host loopback).
 * `@antix-seed` still carries the earlier `runit/op-grpc-bridge/run` (no gateway wait); refresh with
   `UNSEAL=1 20-seed-overlay.sh` when approved.
 

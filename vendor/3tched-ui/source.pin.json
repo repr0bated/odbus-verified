@@ -1,0 +1,19 @@
+{
+  "$schema": "../../deploy/config/3tched-ui-source.schema.json",
+  "format": "opdbus.3tched-ui-source.v1",
+  "source": {
+    "repo_url": "https://github.com/repr0bated/3tched.com",
+    "branch": "dev",
+    "commit": "605376bff42e87fd858fdd536e63af7728d5d10b"
+  },
+  "build": {
+    "command": "npm run build",
+    "node_max_old_space_mb": 1536,
+    "default_jobs": 1
+  },
+  "artifacts": {
+    "host_dashboard": "/usr/local/share/op-dbus/dashboard",
+    "guest_browser_ui": "/usr/local/share/op-browser-ui",
+    "manifest": "/usr/share/op-dbus/ui-manifests/3tched-ui.json"
+  }
+}

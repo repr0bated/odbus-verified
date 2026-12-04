@@ -123,6 +123,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai-sdk"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "alloc-no-stdlib"
 version = "2.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6010,6 +6019,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "op-chat-interface"
+version = "0.1.0"
+dependencies = [
+ "_3tched-fs",
+ "ai-sdk",
+ "anyhow",
+ "base64 0.21.7",
+ "jsonschema",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "op-chat-responder"
 version = "1.0.0"
 dependencies = [
@@ -6370,6 +6395,7 @@ dependencies = [
  "reqwest 0.11.27",
  "rustls 0.23.42",
  "rustls-pemfile 2.2.0",
+ "schemars 1.2.1",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6637,8 +6663,10 @@ dependencies = [
 name = "op-network"
 version = "1.0.0"
 dependencies = [
+ "aes",
  "anyhow",
  "async-trait",
+ "blake3",
  "byteorder",
  "bytes",
  "futures",
@@ -6652,6 +6680,7 @@ dependencies = [
  "op-core",
  "rcgen 0.13.2",
  "reqwest 0.11.27",
+ "rovs-ext",
  "rovs-jsonrpc",
  "rovs-openflow",
  "rovs-ovsdb",
@@ -6707,6 +6736,7 @@ name = "op-plugins"
 version = "1.0.0"
 dependencies = [
  "_3tched-fs",
+ "ai-sdk",
  "anyhow",
  "async-trait",
  "base64 0.21.7",
@@ -6933,6 +6963,7 @@ dependencies = [
  "tower 0.4.13",
  "tracing",
  "tracing-subscriber",
+ "zbus",
 ]
 
 [[package]]
@@ -8473,6 +8504,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a4e1d4b9b938a26d2996af33229f0ca0956c652c1375067f0b45291c1df8417"
 dependencies = [
  "rmp",
+]
+
+[[package]]
+name = "rovs-ext"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71d3a9dafe1a144eb938336ad3d97e6bcba2d73f6a03effcf98a95b20d327300"
+dependencies = [
+ "rovs-jsonrpc",
+ "rovs-openflow",
+ "rovs-ovsdb",
+ "rovs-transport",
+ "rovs-types",
+ "serde_json",
+ "thiserror 2.0.19",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

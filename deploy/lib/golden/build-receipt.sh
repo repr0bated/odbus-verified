@@ -75,7 +75,7 @@ record_build_receipt() {
         name=${path##*/}; sha=$(sha256sum "$path" | cut -d' ' -f1)
         artifacts=$(jq -c --arg name "$name" --arg sha "$sha" '. + {($name):$sha}' <<<"$artifacts")
     done < <(find "$WORK$NATIVE_ARTIFACT_DIR" -maxdepth 1 -type f -executable -print0)
-    jq -e 'has("op-grpc-bridge") and has("3tched-fs") and has("opblob")' <<<"$artifacts" >/dev/null || die 'required build artifacts absent'
+    jq -e 'has("op-grpc-bridge") and has("3tched-fs") and has("opblob") and has("chat-route")' <<<"$artifacts" >/dev/null || die 'required build artifacts absent'
     tmp=$(mktemp "$WORK/opt/op-build/.execution-receipt.XXXXXX")
     jq -n --arg commit "$commit" --argjson dirty "$dirty" --arg repo "$SOURCE_REPO" --arg digest "$digest" \
         --arg artifact_dir "$NATIVE_ARTIFACT_DIR" --arg at "$(date -u +%FT%TZ)" --argjson artifacts "$artifacts" \
@@ -87,7 +87,7 @@ record_build_receipt() {
 verify_build_receipt() {
     local base=$1 source_root=${2:-} receipt=$1/opt/op-build/execution-receipt.json name sha
     [[ -f $receipt && ! -L $receipt ]] || die 'successful execution receipt required'
-    jq -e --arg dir "$NATIVE_ARTIFACT_DIR" '.exit==0 and (.source_commit|test("^[0-9a-f]{40}$")) and (.source_digest|test("^[0-9a-f]{64}$")) and .artifact_dir==$dir and (.artifacts|type=="object") and (.artifacts|has("op-grpc-bridge") and has("3tched-fs") and has("opblob"))' "$receipt" >/dev/null || die 'invalid execution provenance'
+    jq -e --arg dir "$NATIVE_ARTIFACT_DIR" '.exit==0 and (.source_commit|test("^[0-9a-f]{40}$")) and (.source_digest|test("^[0-9a-f]{64}$")) and .artifact_dir==$dir and (.artifacts|type=="object") and (.artifacts|has("op-grpc-bridge") and has("3tched-fs") and has("opblob") and has("chat-route"))' "$receipt" >/dev/null || die 'invalid execution provenance'
     [[ -z $source_root || $(source_digest "$source_root") == "$(jq -er .source_digest "$receipt")" ]] ||
         die "source $source_root differs from execution receipt"
     while IFS=$'\t' read -r name sha; do
@@ -101,6 +101,50 @@ verify_release_inputs() {
     verify_build_receipt "$base" "$source_root"
     jq -e --slurpfile build "$receipt" '.exit==0 and .source_commit==$build[0].source_commit and .source_digest==$build[0].source_digest and (.catalog_manifest_sha256|test("^[0-9a-f]{64}$"))' "$seal" >/dev/null || die 'seal receipt does not match the built source'
     [[ $(sha256sum "$base/usr/share/op-dbus/plugin-blobs/.manifest.json" | cut -d' ' -f1) == "$(jq -er .catalog_manifest_sha256 "$seal")" ]] || die 'same-source catalog is not staged in the OS snapshot'
+    # GUI is part of the same release contract as the sealed catalog.
+    verify_ui_stage "$base"
+}
+# fstab binds /var/lib/golden-build/target onto $WORK/opt/op-build/target.
+# A snapshot of the OS subvolume does not include that mount, so the receipt
+# hashes (taken through the bind) do not match the files the snapshot keeps.
+# Copy the receipt executables onto the underlying directory. The host bind
+# stays mounted: umount runs in a private mount namespace.
+# Release 408 (52915565) did this by hand before the successful cut:
+#   sudo unshare --mount --propagation private \
+#     umount /mnt/@opdbus-system-a/opt/op-build/target
+# then copied each execution-receipt artifact from
+# /var/lib/golden-build/target/x86_64-unknown-linux-gnu/release onto that
+# underlying directory, checking the receipt sha256 before the rename.
+stage_mounted_target_artifacts() {
+    local parent=$WORK/opt/op-build/target
+    local release=$WORK$NATIVE_ARTIFACT_DIR
+    local receipt=$WORK/opt/op-build/execution-receipt.json
+    mountpoint -q -- "$parent" || return 0
+    [[ -f $receipt && ! -L $receipt ]] || die 'execution receipt required before snapshot'
+    local stage name sha got
+    stage=$(mktemp -d "$WORK/opt/op-build/.snapshot-artifacts.XXXXXX")
+    while IFS=$'\t' read -r name sha; do
+        [[ $name =~ ^[A-Za-z0-9_-]+$ && $sha =~ ^[0-9a-f]{64}$ ]] || die "invalid artifact pin: $name"
+        [[ -f $release/$name && ! -L $release/$name ]] || die "receipt artifact absent: $name"
+        cp -a -- "$release/$name" "$stage/$name"
+        got=$(sha256sum "$stage/$name" | cut -d' ' -f1)
+        [[ $got == "$sha" ]] || die "artifact changed before snapshot stage: $name"
+    done < <(jq -r '.artifacts|to_entries[]|[.key,.value]|@tsv' "$receipt")
+    unshare --mount --propagation private bash -c '
+        set -euo pipefail
+        parent=$1 release=$2 stage=$3
+        umount -- "$parent"
+        mkdir -p -- "$release"
+        shopt -s nullglob
+        for path in "$stage"/*; do
+            name=${path##*/}
+            cp -a -- "$path" "$release/.$name.tmp"
+            mv -T -- "$release/.$name.tmp" "$release/$name"
+        done
+        sync -f "$release"
+    ' bash "$parent" "$release" "$stage" || die 'could not copy receipt artifacts under the target bind'
+    rm -rf -- "$stage"
+    log "copied receipt artifacts onto the directory under the target bind"
 }
 # Bind $SOURCE_REPO at $WORK/opt/op-build.src. A retained copy found there is
 # renamed once (kept, never deleted); any other mount there is refused.

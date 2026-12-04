@@ -37,6 +37,7 @@ pub(crate) mod chat_response_turns;
 pub(crate) mod responder_wake;
 pub(crate) mod container_ui;
 pub(crate) mod container_ui_door;
+pub(crate) mod container_ui_browser_push;
 pub(crate) mod runtime_catalog;
 #[path = "chat_router_agent_route.rs"]
 pub(crate) mod chat_router_agent_route;
@@ -48,6 +49,8 @@ pub(crate) mod chat_router_config_dispatch;
 pub(crate) mod chat_router_config_secret_policy;
 #[path = "chat_router_generation.rs"]
 pub(crate) mod chat_router_generation;
+#[path = "native_generation_admission.rs"]
+pub(crate) mod native_generation_admission;
 #[path = "runtime_fuse.rs"]
 pub(crate) mod runtime_fuse;
 #[path = "chat_router_runtime.rs"]
@@ -103,16 +106,23 @@ pub mod router;
 pub(crate) mod runtime;
 #[path = "runtime_bootstrap.rs"]
 pub(crate) mod runtime_bootstrap;
+#[path = "runtime_browser_ingress.rs"]
+pub(crate) mod runtime_browser_ingress;
 #[path = "runtime_chat.rs"]
 pub(crate) mod runtime_chat;
+pub(crate) mod chat_stream;
+pub(crate) mod ui_render_stream;
+pub(crate) mod chat_components;
 #[path = "runtime_cognitive.rs"]
 pub(crate) mod runtime_cognitive;
 #[path = "runtime_tunnel.rs"]
 pub(crate) mod runtime_tunnel;
 #[path = "runtime_sled_ledger.rs"]
 pub(crate) mod runtime_sled_ledger;
+pub(crate) mod runtime_snowball_identity;
 #[path = "chat_mode_policy.rs"]
 pub(crate) mod chat_mode_policy;
+pub(crate) mod release_stage;
 #[path = "exchange_point.rs"]
 pub(crate) mod exchange_point;
 #[cfg(test)]
@@ -136,6 +146,7 @@ pub(crate) mod runtime_network;
 pub(crate) mod runtime_platform;
 #[path = "runtime_workspace.rs"]
 pub(crate) mod runtime_workspace;
+pub(crate) mod schema_integer_arguments;
 #[path = "sealed_schema_reader.rs"]
 pub(crate) mod sealed_schema_reader;
 pub mod server;

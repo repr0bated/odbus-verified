@@ -24,11 +24,16 @@ incus monitor --type=lifecycle --format=json |
         'select(.metadata.source == $src and (.metadata.action | test("^instance-(stopped|shutdown|deleted)$"))) | .metadata.action' |
     head -n1 &
 watch=$!
+# `$watch` is only `head`, the last command in the pipeline; `incus monitor`
+# and `jq` are separate children. Killing `$watch` alone orphaned them on
+# every failed start (2026-12-01: about 1,700 pairs, 49 GB), so end every
+# child of this script.
+unwatch() { pkill -P $$ 2>/dev/null || :; }
 stop() {
     trap '' TERM INT HUP
     say 'stopping (runit down)'
     incus stop "$NAME" --timeout 30 || incus stop "$NAME" --force || :
-    kill "$watch" 2>/dev/null || :
+    unwatch
     exit 0
 }
 trap stop TERM INT HUP
@@ -36,11 +41,12 @@ if ! running; then
     say 'starting'
     if ! incus start "$NAME"; then
         incus info "$NAME" --show-log 2>&1 | tail -n 40 || :
-        kill "$watch" 2>/dev/null || :
+        unwatch
         exit 1
     fi
 fi
 say 'running'
 wait "$watch" || :
+unwatch
 say 'container stopped under runit; exiting so runit restarts it'
 exit 1

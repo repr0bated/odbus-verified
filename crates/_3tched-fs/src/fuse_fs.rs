@@ -77,6 +77,11 @@ struct OpenFile {
     waiters: Vec<PendingReply>,
     _target_guard: Option<TargetGuard>,
     bound_call: Option<Box<dyn BoundLocalCall>>,
+    /// The operation this descriptor submitted, fixed before dispatch so a
+    /// read while it runs can name it to the hosting executor.
+    operation: Option<uuid::Uuid>,
+    /// When a read while running last passed the current-grant check.
+    progress_authorized: Option<std::time::Instant>,
     _slot: Charge,
 }
 impl OpenFile {
@@ -160,6 +165,13 @@ pub trait LocalExecutor: Send + Sync {
         arguments: Value,
         operation_id: &'a str,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<Value, LungsError>> + Send + 'a>>;
+    /// What this operation has produced so far, while it still runs: one JSON
+    /// document the method publishes for its own caller (for example the
+    /// tokens of a model reply). `None` when it publishes nothing. Called on
+    /// the serialized mount loop, so it must only copy a buffer.
+    fn progress(&self, _operation_id: uuid::Uuid) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// A prepared operation can be moved to one worker, never cloned or rebound.
@@ -491,6 +503,8 @@ impl TypedFuse {
                 bytes,
                 dirty,
                 bound_call: None,
+                operation: None,
+                progress_authorized: None,
                 running: false,
                 completed: None,
                 fallback,
@@ -568,6 +582,8 @@ impl TypedFuse {
         handle.waiters.push(reply);
         let threetched = handle.surface.clone();
         let bound_call = handle.bound_call.take();
+        let operation = bound_call.as_ref().map(|bound| bound.operation_id()).unwrap_or_else(uuid::Uuid::new_v4);
+        handle.operation = Some(operation);
         drop(handle);
         let store = self.store.clone();
         let target = self.namespace.target.clone();
@@ -592,6 +608,7 @@ impl TypedFuse {
                         &budget,
                         &cancelled,
                         bound_call,
+                        Some(operation),
                     )
                 }))
                 .unwrap_or_else(|_| {
@@ -656,6 +673,7 @@ fn execute(
     budget: &Arc<Budget>,
     _cancelled: &AtomicBool,
     bound_call: Option<Box<dyn BoundLocalCall>>,
+    operation: Option<uuid::Uuid>,
 ) -> Execution {
     if let Err(error) = authorize_node(store, target, lungs, node) {
         return Execution::Call(Err((EACCES,
@@ -683,7 +701,7 @@ fn execute(
                 },
             );
         }
-        let outcome = run_lungs_call(store, target, lungs, plugin_id, method, &bytes.bytes, bound_call);
+        let outcome = run_lungs_call(store, target, lungs, plugin_id, method, &bytes.bytes, bound_call, operation);
         drop(bytes);
         return Execution::Call(match outcome {
             Ok(receipt) => Buffer::load(budget, || crate::store::render_document(&receipt))
@@ -924,6 +942,7 @@ fn run_lungs_call(
     method_name: &str,
     bytes: &[u8],
     bound_call: Option<Box<dyn BoundLocalCall>>,
+    operation: Option<uuid::Uuid>,
 ) -> Result<CallReceipt, LungsError> {
     let lungs = lungs.ok_or_else(|| LungsError::Transport("not a lungs mount".into()))?;
     let arguments: Value =
@@ -943,7 +962,7 @@ fn run_lungs_call(
         match (lungs, credential) {
             (Lungs::Local(executor), _) => {
                 let operation_id = bound_call.as_ref().map(|bound| bound.operation_id())
-                    .unwrap_or_else(uuid::Uuid::new_v4).to_string();
+                    .or(operation).unwrap_or_else(uuid::Uuid::new_v4).to_string();
                 let result = match bound_call {
                     Some(bound) => bound.call(plugin_id.to_owned(), method_name.to_owned(), method.clone(), arguments).await?,
                     None => executor.call(plugin_id, method_name, &method, arguments, &operation_id).await?,
@@ -1177,7 +1196,40 @@ impl Filesystem for TypedFuse {
             reply.error(EBADF);
             return;
         };
-        let handle = state.lock();
+        let mut handle = state.lock();
+        if handle.running && matches!(handle.node.kind, NodeKind::CallFile { .. }) {
+            // A read while the call runs returns what the operation has
+            // published so far; the receipt is read after fsync, as before.
+            if handle.node.ino != ino || handle.access == libc::O_WRONLY {
+                reply.error(EBADF);
+                return;
+            }
+            if handle.uid != request.uid() {
+                reply.error(EACCES);
+                return;
+            }
+            let (Some(Lungs::Local(executor)), Some(operation)) = (&self.lungs, handle.operation) else {
+                reply.error(EAGAIN);
+                return;
+            };
+            let fresh = handle.progress_authorized
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1));
+            if !fresh {
+                if authorize_node(&self.store, &self.namespace.target, self.lungs.as_ref(), &handle.node).is_err() {
+                    reply.error(EACCES);
+                    return;
+                }
+                handle.progress_authorized = Some(std::time::Instant::now());
+            }
+            let Some(bytes) = executor.progress(operation) else {
+                reply.error(EAGAIN);
+                return;
+            };
+            let start = start.min(bytes.len());
+            let end = start.saturating_add(size as usize).min(bytes.len());
+            reply.data(&bytes[start..end]);
+            return;
+        }
         if let Err(error) = handle.check(ino, request.uid(), false) {
             reply.error(error);
             return;
@@ -1585,6 +1637,7 @@ mod tests {
                 bytes,
                 &fs.budget,
                 &fs.cancelled,
+                None,
                 None,
             ),
         );

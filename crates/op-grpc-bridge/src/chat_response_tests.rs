@@ -29,7 +29,7 @@ use crate::{
 };
 
 const PRIVATE_MESSAGE: &str = "PRIVATE-MESSAGE-SENTINEL answer text";
-const PRIVATE_CANVAS: &str = "PRIVATE-CANVAS-SENTINEL";
+const PRIVATE_VIEW: &str = "PRIVATE-VIEW-SENTINEL";
 const PRIVATE_TITLE: &str = "PRIVATE-TITLE-SENTINEL";
 const PRIVATE_QUESTION: &str = "PRIVATE-QUESTION-SENTINEL what the human asked";
 
@@ -204,7 +204,7 @@ async fn start(fixture: &Fixture, who: &Identity) -> String {
     id
 }
 
-fn canvas(text: &str) -> serde_json::Value {
+fn view(text: &str) -> serde_json::Value {
     serde_json::json!({"root": "root", "elements": {"root": {
         "type": "text", "props": {"text": text, "className": null}, "children": []
     }}})
@@ -312,7 +312,7 @@ async fn responses_bind_to_the_designated_responder_once_into_the_human_scope() 
         serde_json::json!({
             "turn_id": turn_id, "message": text, "message_type": "success",
             "related_actions": ["workflows.query_workflows"],
-            "canvas": canvas(PRIVATE_CANVAS),
+            "canvas": view(PRIVATE_VIEW),
         })
     };
 
@@ -328,11 +328,11 @@ async fn responses_bind_to_the_designated_responder_once_into_the_human_scope() 
     });
     let refused = error_of(call(&f, &f.agent, "request_clarification", unopened).await);
     assert!(refused.contains("not open"), "{refused}");
-    // An invalid canvas rejects the whole response and leaves the turn open.
+    // An invalid view rejects the whole response and leaves the turn open.
     let mut invalid = respond(PRIVATE_MESSAGE);
     invalid["canvas"]["elements"]["root"]["type"] = serde_json::json!("Card");
     let refused = error_of(call(&f, &f.agent, "respond_to_user", invalid).await);
-    assert!(refused.contains("canvas rejected"), "{refused}");
+    assert!(refused.contains("view rejected"), "{refused}");
     assert!(f.engine.chat_turns().is_open(turn.turn_id()));
     assert!(f
         .store
@@ -498,7 +498,7 @@ async fn responses_bind_to_the_designated_responder_once_into_the_human_scope() 
         let encoded = simd_json::to_string(input).unwrap();
         for private in [
             PRIVATE_MESSAGE,
-            PRIVATE_CANVAS,
+            PRIVATE_VIEW,
             PRIVATE_TITLE,
             PRIVATE_QUESTION,
         ] {
@@ -742,7 +742,7 @@ async fn list_pending_turns_returns_turns_for_responder() {
             "turn_id": turn_id,
             "message": "All systems operational",
             "message_type": "success",
-            "canvas": canvas("status"),
+            "canvas": view("status"),
         }),
     )
     .await

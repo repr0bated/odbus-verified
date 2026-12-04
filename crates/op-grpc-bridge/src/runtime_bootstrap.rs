@@ -129,9 +129,9 @@ pub async fn run_from_env() -> anyhow::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| op_blob::catalog::DEFAULT_SHM_DIR.into());
     let catalog = Catalog::from_sealed(&catalog_dir)?;
-    let database = std::env::var_os("OP_BRIDGE_CORE_DB_PATH")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| "/var/lib/op-dbus/bridge-core".into());
+    // The authoritative ledger is the Snowball ledger on the bridge's identity
+    // sled; the retired Cozo `bridge-core` store is never opened.
+    let database = crate::runtime_sled_ledger::bridge_ledger_dir()?;
     let oracle = Arc::new(
         crate::oracle_assertion::AssertionValidator::from_env(
             crate::oracle_assertion::DecoyTrustStore::load(),
@@ -147,8 +147,18 @@ pub async fn run_from_env() -> anyhow::Result<()> {
         .unwrap_or_else(|| "/etc/op-dbus/tls/tonic-svc0.key".into());
     let service = BridgeService::production(runtime.clone(), oracle.clone());
     let identity = PemIdentity::from_root_owned_files(cert, key)?;
+    // The browser UI door may present its own certificate (the wildcard for
+    // the identity UI domain); without one it uses the identity door's.
+    let ui_identity = match (
+        crate::container_ui::setting("OP_UI_TLS_CERT_FILE")?.map(PathBuf::from),
+        crate::container_ui::setting("OP_UI_TLS_KEY_FILE")?.map(PathBuf::from),
+    ) {
+        (Some(cert), Some(key)) => PemIdentity::from_root_owned_files(cert, key)?,
+        (None, None) => identity.clone(),
+        _ => anyhow::bail!("OP_UI_TLS_CERT_FILE and OP_UI_TLS_KEY_FILE must be set together"),
+    };
     let ui_door =
-        crate::container_ui_door::UiDoor::bind(addr, runtime.core().clone(), &identity).await?;
+        crate::container_ui_door::UiDoor::bind(addr, runtime.core().clone(), &ui_identity).await?;
     let door = crate::server::bind_production(addr, service, identity).await?;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut lungs = crate::runtime_lungs::start(runtime.clone()).await?;
@@ -173,7 +183,47 @@ pub async fn run_from_env() -> anyhow::Result<()> {
         } else {
             None
         };
+        let browser_ingress = match crate::runtime_browser_ingress::BrowserIngress::listen_addr_from_env()? {
+            Some(listen) => {
+                let ingress = crate::runtime_browser_ingress::BrowserIngress::from_env(
+                    lungs.browser_handoff(),
+                )?;
+                let listener = tokio::net::TcpListener::bind(listen).await
+                    .with_context(|| format!("binding shared browser ingress {listen}"))?;
+                Some((ingress, listener))
+            }
+            None => None,
+        };
+        let browser_alias = match crate::runtime_browser_ingress::BrowserIngress::alias_listen_addr_from_env()? {
+            Some(listen) => {
+                let ingress = crate::runtime_browser_ingress::BrowserIngress::from_env(
+                    lungs.browser_handoff(),
+                )?;
+                let listener = tokio::net::TcpListener::bind(listen).await
+                    .with_context(|| format!("binding browser alias ingress {listen}"))?;
+                Some((ingress, listener))
+            }
+            None => None,
+        };
         ready = Some(ReadyReceipt::publish(door.local_addr(), lungs.socket_path(), exhook_addr)?);
+        if let Some((ingress, listener)) = browser_ingress {
+            let ingress_stop = receive.clone();
+            spawn_owner(&mut workers, "shared browser ingress", async move {
+                tokio::select! {
+                    result = ingress.serve(listener) => result,
+                    _ = stopping(ingress_stop) => Ok(()),
+                }
+            });
+        }
+        if let Some((ingress, listener)) = browser_alias {
+            let alias_stop = receive.clone();
+            spawn_owner(&mut workers, "browser alias ingress", async move {
+                tokio::select! {
+                    result = ingress.serve_alias(listener) => result,
+                    _ = stopping(alias_stop) => Ok(()),
+                }
+            });
+        }
         spawn_owner(&mut workers, "TLS door", door.serve(stopping(receive.clone())));
         if let Some(ui_door) = ui_door {
             spawn_owner(&mut workers, "container UI door", ui_door.serve(stopping(receive.clone())));
@@ -186,16 +236,6 @@ pub async fn run_from_env() -> anyhow::Result<()> {
                 tokio::select! {
                     result = crate::runtime_tunnel::serve_from_env() => result,
                     _ = stopping(tunnel_stop) => Ok(()),
-                }
-            });
-        }
-        if let Some(host) = crate::runtime_tunnel::browser_host_from_env() {
-            let browser_runtime = runtime.clone();
-            let browser_stop = receive.clone();
-            spawn_owner(&mut workers, "browser door tunnel", async move {
-                tokio::select! {
-                    result = crate::runtime_tunnel::serve_browser_from_env(browser_runtime, host) => result,
-                    _ = stopping(browser_stop) => Ok(()),
                 }
             });
         }
@@ -259,7 +299,19 @@ pub async fn run_from_env() -> anyhow::Result<()> {
     })
     .await;
     let shutdown = match drained {
-        Ok(result) => result,
+        Ok(result) => {
+            if result.is_ok() {
+                match runtime.core().checkpoint_ledger() {
+                    Ok(last_event_id) => {
+                        tracing::info!(last_event_id, "bridge ledger checkpoint at shutdown")
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "bridge ledger checkpoint at shutdown deferred")
+                    }
+                }
+            }
+            result
+        }
         Err(error) => {
             workers.abort_all();
             Err(anyhow::Error::from(error).context(

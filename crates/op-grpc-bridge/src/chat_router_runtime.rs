@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:8084";
+const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:844";
 const DEFAULT_AGENT_ALIAS: &str = "dashboard";
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(15);
 const CHAT_TIMEOUT: Duration = Duration::from_secs(600);
@@ -229,7 +229,15 @@ impl ChatRouterRuntimeClient {
         let token = std::env::var("THREETCHED_RUNTIME_TOKEN")
             .ok()
             .filter(|value| !value.trim().is_empty());
-        Self::new(endpoint, agent_alias, token)
+        let client = Self::new(endpoint, agent_alias, token);
+        #[cfg(not(test))]
+        let mut client = client;
+        #[cfg(not(test))]
+        if client.endpoint_error.is_none() {
+            client.endpoint_error =
+                validate_root_exclusive_loopback_endpoint(&client.endpoint).err();
+        }
+        client
     }
 
     /// Build a client for a dedicated native agent alias while retaining the
@@ -354,9 +362,14 @@ impl ChatRouterRuntimeClient {
         let client = self
             .clone()
             .with_sealed_identity(before_prompt.sealed_identity());
-        let prompt = conversation_prompt(&input)?;
-        let observed = client.current_provider().await?;
+        let prompt = conversation_prompt(&input).inspect_err(|_| {
+            tracing::warn!(stage = "prompt", "native generation preflight failed");
+        })?;
+        let observed = client.current_provider().await.inspect_err(|_| {
+            tracing::warn!(stage = "selection", "native generation preflight failed");
+        })?;
         if !matches_provider_selector(&input.provider, &observed) {
+            tracing::warn!(stage = "provider_match", "native generation preflight failed");
             return Err(anyhow!(
                 "requested provider '{}' differs from native selection '{}'",
                 input.provider,
@@ -366,6 +379,7 @@ impl ChatRouterRuntimeClient {
         if !input.model.trim().is_empty()
             && !input.model.eq_ignore_ascii_case(&observed.selected_model)
         {
+            tracing::warn!(stage = "model_match", "native generation preflight failed");
             return Err(anyhow!(
                 "requested model '{}' differs from native selection '{}'",
                 input.model,
@@ -381,18 +395,22 @@ impl ChatRouterRuntimeClient {
             agent_alias: self.agent_alias.clone(),
             prompt,
         };
-        let mut task = client.spawn_stateless_generation_with_expectations(
-            task_input,
-            uuid::Uuid::new_v4().to_string(),
-            before_prompt,
-            expected_provider,
-            expected_model,
-        )?;
+        let mut task = client
+            .spawn_stateless_generation_with_expectations(
+                task_input,
+                uuid::Uuid::new_v4().to_string(),
+                before_prompt,
+                expected_provider,
+                expected_model,
+            )
+            .inspect_err(|_| {
+                tracing::warn!(stage = "spawn", "native generation preflight failed");
+            })?;
         while task.recv_event().await.is_some() {}
-        let terminal = task
-            .wait()
-            .await
-            .map_err(|error| anyhow!(error.to_string()))?;
+        let terminal = task.wait().await.map_err(|error| {
+            tracing::warn!(reason = %error, "native stateless generation did not complete");
+            anyhow::Error::new(error)
+        })?;
         let done = match terminal {
             crate::chat_router_generation::NativeGenerationTerminal::Done(done) => done,
             crate::chat_router_generation::NativeGenerationTerminal::Cancelled => {
@@ -1791,6 +1809,45 @@ impl ChatRouterRuntimeClient {
         })
     }
 
+    /// Change a subsidiary agent's provider reference and model on an existing
+    /// selectable profile. Credentials are never written.
+    pub(crate) async fn set_subsidiary_selection(
+        &self,
+        reference: &str,
+        model: &str,
+        secrets: &dyn ConfigSecretPolicy,
+    ) -> anyhow::Result<RuntimeSelection> {
+        anyhow::ensure!(is_subsidiary_agent(&self.agent_alias), "subsidiary agent is not provisioned");
+        let model = model.trim();
+        anyhow::ensure!(!model.is_empty() && model != "<unset>", "model_id must be non-empty");
+        let profiles = self.native_providers_inventory(secrets).await?;
+        let profile = profiles
+            .iter()
+            .find(|profile| profile.selectable && profile.reference == reference)
+            .ok_or_else(|| anyhow!("selection must name an existing selectable profile"))?;
+        let provider_path = self.agent_provider_path()?;
+        let model_path = provider_model_path(reference)?;
+        let (current_provider, _) = self.runtime_defaults().await?;
+        if current_provider != reference || profile.model != model {
+            let patch = selection_patch(
+                &provider_path,
+                &model_path,
+                &current_provider,
+                &profile.model,
+                reference,
+                model,
+            );
+            let _: Value = self.send_config_json(
+                self.http()?.patch(format!("{}/api/config", self.endpoint)).json(&patch),
+                "update subsidiary agent selection",
+            ).await?;
+        }
+        let observed = self.current_exact_selection().await?;
+        anyhow::ensure!(observed.provider == reference && observed.model == model,
+            "subsidiary selection readback diverged");
+        Ok(observed)
+    }
+
     pub(crate) async fn set_selection(
         &self,
         provider_id: &str,
@@ -2430,6 +2487,12 @@ fn is_door_selectable_route(provider: &ConfiguredProvider) -> bool {
     is_door_selectable_reference(&provider.reference)
 }
 
+fn is_subsidiary_agent(alias: &str) -> bool {
+    alias.strip_prefix("subsidiary_").is_some_and(|id|
+        id.len() == 32 && uuid::Uuid::parse_str(id).is_ok()
+    )
+}
+
 fn agent_owned_profiles(config: &Value) -> anyhow::Result<std::collections::BTreeSet<String>> {
     let agents = config
         .get("agents")
@@ -2437,7 +2500,7 @@ fn agent_owned_profiles(config: &Value) -> anyhow::Result<std::collections::BTre
         .context("native provider inventory agent section is absent")?;
     Ok(agents
         .iter()
-        .filter(|(alias, _)| alias.as_str() != DEFAULT_AGENT_ALIAS)
+        .filter(|(alias, _)| alias.as_str() != DEFAULT_AGENT_ALIAS && !is_subsidiary_agent(alias))
         .filter_map(|(_, agent)| agent.get("model_provider").and_then(Value::as_str))
         .map(str::to_owned)
         .collect())
@@ -2552,6 +2615,34 @@ fn validate_loopback_endpoint(endpoint: &str) -> Result<(), String> {
         .map_err(|_| "chat_router runtime endpoint host must be an IP literal".to_string())?;
     if !address.is_loopback() {
         return Err("chat_router runtime endpoint must use a loopback address".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_root_exclusive_loopback_endpoint(endpoint: &str) -> Result<(), String> {
+    let start = std::fs::read_to_string("/proc/sys/net/ipv4/ip_unprivileged_port_start")
+        .map_err(|_| "chat_router cannot verify the privileged-port boundary".to_string())?
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| "chat_router privileged-port boundary is invalid".to_string())?;
+    validate_root_exclusive_loopback_endpoint_with_start(endpoint, start)
+}
+
+fn validate_root_exclusive_loopback_endpoint_with_start(
+    endpoint: &str,
+    unprivileged_port_start: u32,
+) -> Result<(), String> {
+    validate_loopback_endpoint(endpoint)?;
+    let url = reqwest::Url::parse(endpoint)
+        .map_err(|_| "chat_router runtime endpoint is invalid".to_string())?;
+    let port = url
+        .port()
+        .ok_or_else(|| "chat_router runtime endpoint must name an explicit port".to_string())?;
+    if unprivileged_port_start == 0 || u32::from(port) >= unprivileged_port_start {
+        return Err(
+            "chat_router runtime endpoint is not protected from unprivileged listeners"
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -3309,13 +3400,49 @@ mod tests {
 
     #[test]
     fn runtime_endpoint_accepts_only_literal_loopback_http_origins() {
-        assert!(validate_loopback_endpoint("http://127.0.0.1:8084").is_ok());
-        assert!(validate_loopback_endpoint("http://[::1]:8084").is_ok());
-        assert!(validate_loopback_endpoint("http://localhost:8084").is_err());
-        assert!(validate_loopback_endpoint("http://10.0.0.1:8084").is_err());
-        assert!(validate_loopback_endpoint("https://127.0.0.1:8084").is_err());
-        assert!(validate_loopback_endpoint("http://user@127.0.0.1:8084").is_err());
-        assert!(validate_loopback_endpoint("http://127.0.0.1:8084/config").is_err());
+        assert!(validate_loopback_endpoint("http://127.0.0.1:844").is_ok());
+        assert!(validate_loopback_endpoint("http://[::1]:844").is_ok());
+        assert!(validate_loopback_endpoint("http://localhost:844").is_err());
+        assert!(validate_loopback_endpoint("http://10.0.0.1:844").is_err());
+        assert!(validate_loopback_endpoint("https://127.0.0.1:844").is_err());
+        assert!(validate_loopback_endpoint("http://user@127.0.0.1:844").is_err());
+        assert!(validate_loopback_endpoint("http://127.0.0.1:844/config").is_err());
+    }
+
+    #[test]
+    fn runtime_endpoint_must_be_below_the_kernel_unprivileged_threshold() {
+        assert!(
+            validate_root_exclusive_loopback_endpoint_with_start(
+                "http://127.0.0.1:844",
+                1024,
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_root_exclusive_loopback_endpoint_with_start(
+                "http://127.0.0.1:1024",
+                1024,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_root_exclusive_loopback_endpoint_with_start(
+                "http://127.0.0.1:8084",
+                1024,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_root_exclusive_loopback_endpoint_with_start("http://127.0.0.1", 1024)
+                .is_err()
+        );
+        assert!(
+            validate_root_exclusive_loopback_endpoint_with_start(
+                "http://127.0.0.1:844",
+                0,
+            )
+            .is_err()
+        );
     }
 
     #[test]

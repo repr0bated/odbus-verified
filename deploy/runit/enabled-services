@@ -7,6 +7,9 @@ opdbus-grants
 op-session-bus
 op-grpc-bridge
 op-web
+# Plain HTTP on 10.0.0.2:8080 → door :8090 (/compliance* there; rest → container UI door).
+# op-web above stays enabled for host functions; it is not a browser backend.
+op-web-entry
 compliance-cozo
 op-runit-systemctl
 emqx

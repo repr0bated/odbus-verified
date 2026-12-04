@@ -3,6 +3,11 @@
 //! This describes the existing FUSE implementation, not a second method router.
 //! Target declarations and admission remain owned by each sealed plugin. Mount
 //! identity and live contents remain in the identity's own filesystem namespace.
+//!
+//! The host 3tchedFS view mount is declared here too (`FilesystemProtocol::mount`)
+//! and owned by `mount`/`unmount`/`start`/`stop`/`status` (see `_3tched_fs_mount.rs`),
+//! which delegate to the existing `3tched-fs` binary. `threetched` (threetchedFS)
+//! stays a separate plugin and mount.
 
 use anyhow::{Result, bail, ensure};
 use async_trait::async_trait;
@@ -14,11 +19,17 @@ use simd_json::OwnedValue as Value;
 use super::_3tched_fs_contract;
 use super::plugin_scaffold_helpers::method_decl_from_schemars_with_output;
 
+#[path = "_3tched_fs_mount.rs"]
+pub mod mount;
+pub use mount::{MountInput, MountStatus, StatusInput, UnmountInput};
+
 pub const PLUGIN_NAME: &str = "_3tched_fs";
 const VERSION: &str = "2.0.8";
 const READ_PROTOCOL: &str = "cap.storage.3tchedfs.protocol.read@v1";
 const READ_CONTRACT: &str = "cap.storage.3tchedfs.contract.read@v1";
 const READ_RECEIPT: &str = "cap.storage.3tchedfs.receipt.read@v1";
+const READ_MOUNT: &str = "cap.storage.3tchedfs.mount.read@v1";
+const WRITE_MOUNT: &str = "cap.storage.3tchedfs.mount.write@v1";
 
 /// Public discovery metadata; no mount identity, credentials, or live values.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -133,6 +144,123 @@ pub struct FilesystemProtocol {
     pub mount_metadata: String,
     pub invocation: Invocation,
     pub contract: ContractDescriptor,
+    /// The host view this plugin mounts. Single source for target, view and options.
+    pub mount: MountDeclaration,
+}
+
+/// Which sealed plugins the view projects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginSelectionMode {
+    Include,
+    Exclude,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PluginSelection {
+    pub mode: PluginSelectionMode,
+    pub plugins: Vec<String>,
+}
+
+/// Kernel/FUSE mount options. `3tched-fs mount` always applies
+/// default_permissions,nodev,nosuid,noexec,noatime and is rw for a lungs-backed
+/// view, so those are declared for the record and checked, not toggled.
+/// The backing store is a content-addressed object store on /dev/shm (tmpfs):
+/// btrfs subvol/compress options do not apply and are deliberately absent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MountOptions {
+    pub allow_other: bool,
+    pub auto_unmount: bool,
+    pub default_permissions: bool,
+    pub read_only: bool,
+    pub nodev: bool,
+    pub nosuid: bool,
+    pub noexec: bool,
+    pub noatime: bool,
+}
+
+/// Inputs to the existing `3tched-fs capture`/`mount` entry points.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MountBacking {
+    pub binary: String,
+    /// Object store the projection is captured into (tmpfs).
+    pub store: String,
+    /// Persisted sealed catalog read by `capture --schema-only`.
+    pub capture_catalog: String,
+    /// Active SHM catalog the mounted view must keep matching.
+    pub catalog: String,
+    pub state: String,
+    pub lungs_socket: String,
+}
+
+/// Where the host identity is read from; values are never in public state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MountIdentitySource {
+    pub session_file: String,
+    pub call_owner_uid_file: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MountDeclaration {
+    /// Kernel mount source label (`--fs-name`) and view name.
+    pub view: String,
+    /// `3tched-fs mount --surface`.
+    pub surface: String,
+    pub target: String,
+    pub target_mode: u32,
+    pub plugin_selection: PluginSelection,
+    pub options: MountOptions,
+    pub backing: MountBacking,
+    pub identity: MountIdentitySource,
+    /// Root-only runtime dir for capture output, daemon log and pid.
+    pub runtime_dir: String,
+    pub unmount_command: String,
+    pub ready_timeout_ms: u64,
+}
+
+impl Default for MountDeclaration {
+    fn default() -> Self {
+        Self {
+            view: "3tchedFS".into(),
+            surface: "3tched".into(),
+            target: "/run/mounts/3tchedFS".into(),
+            target_mode: 0o755,
+            plugin_selection: PluginSelection {
+                mode: PluginSelectionMode::Exclude,
+                plugins: vec!["threetched".into()],
+            },
+            options: MountOptions {
+                allow_other: true,
+                auto_unmount: true,
+                default_permissions: true,
+                read_only: false,
+                nodev: true,
+                nosuid: true,
+                noexec: true,
+                noatime: true,
+            },
+            backing: MountBacking {
+                binary: "/usr/local/libexec/op-dbus/bin/3tched-fs".into(),
+                store: "/dev/shm/3tchedfs-3tchedFS".into(),
+                capture_catalog: "/usr/share/op-dbus/plugin-blobs".into(),
+                catalog: "/dev/shm/opdbus/plugin-blobs".into(),
+                state: "/dev/shm/opdbus/state".into(),
+                lungs_socket: "/run/opdbus/lungs/lungs.sock".into(),
+            },
+            identity: MountIdentitySource {
+                session_file: "/etc/op-dbus/human-lungs-session".into(),
+                call_owner_uid_file: "/etc/op-dbus/human-lungs-call-owner-uid".into(),
+            },
+            runtime_dir: "/run/opdbus/host-fuse/3tchedFS".into(),
+            unmount_command: "fusermount3".into(),
+            ready_timeout_ms: 10_000,
+        }
+    }
 }
 
 impl Default for FilesystemProtocol {
@@ -154,6 +282,7 @@ impl Default for FilesystemProtocol {
                 source_commit: _3tched_fs_contract::source_commit().into(),
                 method: "get_contract".into(),
             },
+            mount: MountDeclaration::default(),
         }
     }
 }
@@ -253,6 +382,7 @@ pub fn _3tched_fs_schema() -> PluginSchema {
         "/mount_metadata".into(),
         "/invocation".into(),
         "/contract".into(),
+        "/mount".into(),
     ];
     // Only the public protocol is global. No session, file content, or mount
     // readiness is fabricated or copied into shared public state.
@@ -300,6 +430,83 @@ pub fn _3tched_fs_schema() -> PluginSchema {
             "obs.storage.3tchedfs.protocol.get@v1",
         ),
     );
+    for (name, input, side_effect, idempotent, capability, subid) in [
+        (
+            "mount",
+            true,
+            SideEffect::Mutation,
+            true,
+            WRITE_MOUNT,
+            "mut.storage.3tchedfs.mount@v1",
+        ),
+        (
+            "start",
+            true,
+            SideEffect::Mutation,
+            true,
+            WRITE_MOUNT,
+            "mut.storage.3tchedfs.start@v1",
+        ),
+        (
+            "unmount",
+            false,
+            SideEffect::Mutation,
+            true,
+            WRITE_MOUNT,
+            "mut.storage.3tchedfs.unmount@v1",
+        ),
+        (
+            "stop",
+            false,
+            SideEffect::Mutation,
+            true,
+            WRITE_MOUNT,
+            "mut.storage.3tchedfs.stop@v1",
+        ),
+    ] {
+        let decl = if input {
+            method_decl_from_schemars_with_output::<MountInput, MountStatus>(
+                name,
+                side_effect,
+                idempotent,
+                capability,
+                subid,
+            )
+        } else {
+            method_decl_from_schemars_with_output::<UnmountInput, MountStatus>(
+                name,
+                side_effect,
+                idempotent,
+                capability,
+                subid,
+            )
+        };
+        schema.methods.insert(name.into(), decl);
+    }
+    schema.methods.insert(
+        "status".into(),
+        method_decl_from_schemars_with_output::<StatusInput, MountStatus>(
+            "status",
+            SideEffect::Read,
+            true,
+            READ_MOUNT,
+            "obs.storage.3tchedfs.status@v1",
+        ),
+    );
+    schema.capabilities.insert(
+        WRITE_MOUNT.into(),
+        CapabilityDecl {
+            id: WRITE_MOUNT.into(),
+            description: "Mount or unmount the declared host 3tchedFS view at its declared target with its declared options; no caller-chosen paths, options or identity.".into(),
+        },
+    );
+    schema.capabilities.insert(
+        READ_MOUNT.into(),
+        CapabilityDecl {
+            id: READ_MOUNT.into(),
+            description: "Read whether the declared 3tchedFS view is mounted; grants no operation or file access.".into(),
+        },
+    );
     schema.capabilities.insert(
         READ_CONTRACT.into(),
         CapabilityDecl {
@@ -330,6 +537,16 @@ pub fn dispatch(method: &str, arguments: &serde_json::Value) -> Result<serde_jso
             Ok(serde_json::to_value(GetContractOutput {
                 contract: FilesystemContract::get(),
             })?)
+        }
+        "mount" | "start" => Ok(serde_json::to_value(mount::mount(
+            serde_json::from_value(arguments.clone())?,
+        )?)?),
+        "unmount" | "stop" => Ok(serde_json::to_value(mount::unmount(
+            serde_json::from_value(arguments.clone())?,
+        )?)?),
+        "status" => {
+            let _: StatusInput = serde_json::from_value(arguments.clone())?;
+            Ok(serde_json::to_value(mount::status()?)?)
         }
         _ => bail!("unknown 3tchedFS method: {method}"),
     }

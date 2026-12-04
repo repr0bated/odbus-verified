@@ -216,6 +216,14 @@ impl ChatbotBackend {
                     "embedding dimensions differ from chatbot contract"
                 );
                 let completed = complete_vectorization(&episode, embedded)?;
+                let compliance = prepare_compliance_vector_input(&episode)?;
+                publish_compliance_vector(
+                    self.store.clone(),
+                    config.qdrant_collection.clone(),
+                    compliance,
+                    completed.vector.clone(),
+                )
+                .await;
                 let replacement = op_cozo_store::EpisodeEmbeddingRecord {
                     vector: completed.vector.clone(),
                     provider: serde_json::to_value(completed.provider)?
@@ -416,4 +424,40 @@ pub(super) fn episode_state(snapshot: EpisodeSnapshot) -> Result<Value> {
     Ok(
         json!({"episodes": episodes, "episode_count": snapshot.episode_count, "episode_revision": snapshot.revision, "episodes_truncated": snapshot.truncated, "knowledge": knowledge, "knowledge_count": snapshot.knowledge_count, "knowledge_truncated": snapshot.knowledge_truncated}),
     )
+}
+
+/// Write compliance-shaped Cozo edges and upsert the Qdrant point.
+/// Failures are logged and never fail the `vectorize` method: the episode
+/// row embedding is still committed, and a later retry is idempotent
+/// because `vector_id` is deterministic.
+async fn publish_compliance_vector(
+    store: Arc<CozoGraphShuttle>,
+    collection: String,
+    input: op_cozo_store::ComplianceVectorInput,
+    vector: Vec<f32>,
+) {
+    let vector_id = input.vector_id.clone();
+    let actor_id = input.actor_id.clone();
+    let rows = input.relationship_rows();
+    if let Err(error) = blocking(move || Ok(store.put_cc_relationships(&rows)?)).await {
+        tracing::warn!(
+            %error,
+            vector_id,
+            actor_id,
+            "compliance relationship write failed"
+        );
+    }
+    let dim = vector.len() as u64;
+    let point = qdrant_point_for_vector(&input, &vector);
+    if let Err(error) =
+        op_plugins::state_plugins::qdrant::upsert_points_http(&collection, dim, vec![point]).await
+    {
+        tracing::warn!(
+            %error,
+            vector_id,
+            actor_id,
+            collection,
+            "compliance Qdrant upsert failed"
+        );
+    }
 }

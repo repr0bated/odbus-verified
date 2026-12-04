@@ -1,6 +1,6 @@
 # Dev cycle: blob → mount → identity
 
-**The method is the blob.** In 3tched a plugin *is* its schema, sealed into a
+**The method is the blob.** In the identity layer a plugin *is* its schema, sealed into a
 blob; a method exists if and only if its blob is in the sealed catalog. The
 identity (the chatbot / the subsidiary) never calls code directly: it sees the
 sealed methods as typed files in its own 3tchedFS mount, calls them there, and

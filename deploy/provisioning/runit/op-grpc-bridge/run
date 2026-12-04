@@ -21,7 +21,7 @@ if [ -d /etc/sv/threetched-gateway ]; then
   sv check threetched-gateway >/dev/null 2>&1 || { echo "waiting for threetched-gateway"; sleep 3; exit 1; }
   [ -e /run/threetched-paired ] || { echo "waiting for threetched pairing"; sleep 3; exit 1; }
 fi
-export THREETCHED_RUNTIME_ENDPOINT="${THREETCHED_RUNTIME_ENDPOINT:-http://127.0.0.1:8084}"
+export THREETCHED_RUNTIME_ENDPOINT=http://127.0.0.1:844
 export THREETCHED_RUNTIME_AGENT="${THREETCHED_RUNTIME_AGENT:-dashboard}"
 # Runtime token: written by pair-threetched-gateway.sh, never generated here,
 # never logged. Same checks as deploy/runit/op-grpc-bridge/run:86-109.

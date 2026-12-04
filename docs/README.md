@@ -6,6 +6,8 @@ intentionally excluded.
 
 ## Start here
 
+- [Kiroween 2026](../KIROWEEN.md) — personal-project framing and pre-existing-work
+  disclosure for this submission.
 - [Architecture](overview/architecture.md) — system layers, crate map, service
   boundaries, and the schema-to-reflection pipeline.
 - [API reference](reference/api-reference.md) — D-Bus, gRPC, MCP, schema, and

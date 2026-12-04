@@ -18,7 +18,9 @@ checkout at the exact commit or `--source-archive` for an uncompressed archive
 matching `source.pin`; the maintained working checkout is never an implicit
 input. If the vendored archive is unavailable, it accepts a verified cache and
 finally fetches the exact tag. It builds directly from the verified source tree
-with the patched lockfile and emits `threetched` plus `manifest.json`.
+after applying the digest-pinned native stateless-generation patch and emits
+the upstream `zeroclaw` executable under the release compatibility name
+`threetched` plus `manifest.json`.
 The manifest binds the upstream commit/source archive and resulting binary.
 It never writes `/usr/bin`, starts a service or changes runtime configuration.
 
@@ -31,14 +33,13 @@ The build also verifies `config schema` against an empty, disposable
 configuration directory: it expects a valid JSON object with no side-effects
 on disk.
 
-threetched inference additionally requires the original identity-sled-authored
-SID1 credential. The gateway verifies that opaque credential against the
-configured OP-DBUS MCP door before WebSocket, A2A, or live-catalog admission;
-the OpenCode adapter rechecks it immediately before session creation and the
-message request. threetched code neither decodes nor mints SID1. Configure
-`OPDBUS_SLED_AUTH_URL` and `OPDBUS_SLED_CA_FILE` for the authoritative TLS
-callback. The OpenCode Basic password is a local channel credential and never
-substitutes for the caller identity.
+Provider-only chat additionally requires the original identity-sled-authored
+SID1 credential and a bridge-owned one-use admission. The root ZeroClaw gateway
+binds to the forwarded identity through the shared pidfd-backed Lungs socket,
+prepares the exact session, agent, provider, and model before acknowledging the
+WebSocket, then consumes that admission when the prompt arrives and immediately
+before provider egress. The gateway neither mints an identity nor calls the
+retired MCP door.
 
 threetched startup accepts canonical `THREETCHED_*` environment names by forwarding
 their opaque values into the existing upstream `ZEROCLAW_*` readers before
@@ -72,8 +73,9 @@ verifies version/help/schema/update-rejection boundaries; the build itself is
 not evidence that this test has run.
 
 The artifact manifest uses `opdbus.threetched.v2` with `artifact.name = "threetched"`
-and `source.mode = "unmodified-upstream"`. Preparation must validate these fields
-against `source.pin`; a legacy manifest without provenance cannot establish the
+and `source.mode = "reviewed-patches"`. It records the exact native-generation
+patch digest from `source.pin`. Preparation must validate these fields; a legacy
+manifest without provenance cannot establish the
 distribution.
 Golden preparation stages provenance under `/usr/share/op-dbus/threetched-manifests`.
 

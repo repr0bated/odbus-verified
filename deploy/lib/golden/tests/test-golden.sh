@@ -8,6 +8,7 @@ export GOLDEN_HOST_MOUNT=$tmp/disk
 export GOLDEN_WORK=$tmp/disk/@opdbus-system-a
 export GOLDEN_ROOT=$tmp/disk/@upper
 export GOLDEN_FSID=fixture GOLDEN_WORK_UUID=fixture GOLDEN_UPPER_UUID=fixture
+export GOLDEN_SOURCE_REPO=$(CDPATH='' cd -- "$HERE/../../../.." && pwd)
 GOLDEN_LIB=1 source "$HERE/../golden.sh"
 resolve_layout
 

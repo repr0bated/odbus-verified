@@ -497,6 +497,7 @@ impl Runtime {
         if adopted > 0 { tracing::info!(adopted, "indexed identity sled volumes"); }
         crate::runtime_identity::recover_startup(identity_store.clone(), catalog_dir.clone()).await?;
         let core = BridgeCore::open(catalog, database_path)?;
+        crate::runtime_snowball_identity::install(&core, identity_store.clone())?;
         // Only an explicit initialization reads the durable head (the newest
         // public journal event); normal starts skip the scan entirely.
         let head = if std::env::var("OP_LOCAL_HUMAN_INITIALIZE_SESSION").is_ok_and(|v| !v.trim().is_empty()) {
@@ -561,6 +562,7 @@ impl Runtime {
         if caller.execution.is_some() {
             return Err(RuntimeError::denied("new FUSE operation requires released ancestor root").at_operation(operation_id));
         }
+        let arguments = self.declared_arguments(plugin, method, arguments);
         caller.authority.revalidate().await.map_err(RuntimeError::from)?;
         let mut caller = caller.for_background();
         caller.attach_checkpoint(Arc::new(checkpoint))?;
@@ -918,6 +920,19 @@ impl Runtime {
         }))
     }
 
+    /// Arguments with their declared integers restored (browser door Values carry every number
+    /// as a double). Applied at every entry before the first argument digest, so the checkpoint,
+    /// the FUSE-bound call and the receipt all digest the same arguments; idempotent.
+    fn declared_arguments(&self, plugin: &str, method: &str, args: Value) -> Value {
+        match self.pinned_method(plugin, method) {
+            Ok((_, declaration)) => {
+                crate::schema_integer_arguments::restore_declared_integers(&declaration, args)
+            }
+            // The unchanged arguments meet the same refusal further on.
+            Err(_) => args,
+        }
+    }
+
     pub(crate) fn call<'a>(
         &'a self,
         mut caller: VerifiedCaller,
@@ -927,6 +942,7 @@ impl Runtime {
         operation_id: Uuid,
     ) -> Pin<Box<dyn Future<Output = Result<RuntimeResult, RuntimeError>> + Send + 'a>> {
         Box::pin(async move {
+            let args = self.declared_arguments(plugin, method, args);
             if crate::runtime_chat::is_checkpointed_chat_entry(plugin, method) {
                 caller.require_execution_checkpoint();
             }
@@ -1055,6 +1071,7 @@ impl Runtime {
         // The effect boundary is after queueing, not the transport's first check.
         self.authorize_nested(&caller, &plugin, &method).await?;
         let (pinned, declaration) = self.pinned_method(&plugin, &method)?;
+        let args = crate::schema_integer_arguments::restore_declared_integers(&declaration, args);
         op_state_store::method_receipt::validate_json_size(
             &args,
             op_state_store::method_receipt::MAX_METHOD_ARGUMENT_BYTES,

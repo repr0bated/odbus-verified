@@ -15,6 +15,13 @@ pub use external_mcp_sessions::ExternalMcpSessionRecord;
 mod point_index;
 pub use point_index::{PointIndexEntry, VOYAGE_POINT_DIM, VOYAGE_POINT_FAMILY, vector_point_id};
 
+mod compliance_vector;
+pub use compliance_vector::{
+    COMPLIANCE_POINT_NAMESPACE, ComplianceRelationship, ComplianceVectorInput,
+    REL_ACTED_BY, REL_BELONGS_TO, REL_HAS_VECTOR, REL_PROVENANCE_CHATBOT,
+    compliance_point_id, scoped_record_point_id,
+};
+
 mod system_graph;
 pub use system_graph::*;
 

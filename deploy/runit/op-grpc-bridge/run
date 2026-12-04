@@ -81,11 +81,54 @@ set +a
 # bridge's other runtime sockets. The bridge authenticates host callers or
 # derives guest identity from kernel peer credentials and native Incus state.
 export OPDBUS_LUNGS_SOCKET=/run/opdbus/lungs/lungs.sock
+# The chatbot may own the listener while this runtime retains kernel admission.
+lungs_owner=/etc/op-dbus/env/OPDBUS_LUNGS_OWNER
+if [ -e "$lungs_owner" ] || [ -L "$lungs_owner" ]; then
+    [ -f "$lungs_owner" ] && [ ! -L "$lungs_owner" ] &&
+        [ "$(stat -c %u:%g:%a "$lungs_owner")" = 0:0:600 ] || exit 78
+    OPDBUS_LUNGS_OWNER=$(cat "$lungs_owner")
+    export OPDBUS_LUNGS_OWNER
+fi
+# The shared raw browser entry (spec ui-networking-authoritative-2026-11-27):
+# accepted sockets go, unread, to the identity container waiting on lungs.
+ingress_listen=/etc/op-dbus/env/OP_BROWSER_INGRESS_LISTEN
+if [ -e "$ingress_listen" ] || [ -L "$ingress_listen" ]; then
+    [ -f "$ingress_listen" ] && [ ! -L "$ingress_listen" ] &&
+        [ "$(stat -c %u:%g:%a "$ingress_listen")" = 0:0:600 ] || exit 78
+    OP_BROWSER_INGRESS_LISTEN=$(cat "$ingress_listen")
+    export OP_BROWSER_INGRESS_LISTEN
+fi
+# Optional plain-port alias (default derived as <ingress-ip>:8085 when unset).
+alias_listen=/etc/op-dbus/env/OP_BROWSER_ALIAS_LISTEN
+if [ -e "$alias_listen" ] || [ -L "$alias_listen" ]; then
+    [ -f "$alias_listen" ] && [ ! -L "$alias_listen" ] &&
+        [ "$(stat -c %u:%g:%a "$alias_listen")" = 0:0:600 ] || exit 78
+    OP_BROWSER_ALIAS_LISTEN=$(cat "$alias_listen")
+    export OP_BROWSER_ALIAS_LISTEN
+fi
+alias_port=/etc/op-dbus/env/OP_BROWSER_ALIAS_PORT
+if [ -e "$alias_port" ] || [ -L "$alias_port" ]; then
+    [ -f "$alias_port" ] && [ ! -L "$alias_port" ] &&
+        [ "$(stat -c %u:%g:%a "$alias_port")" = 0:0:600 ] || exit 78
+    OP_BROWSER_ALIAS_PORT=$(cat "$alias_port")
+    export OP_BROWSER_ALIAS_PORT
+fi
+# Named-host entry (typically 0.0.0.0:88). Path only; the file itself is not secret.
+hostmap=/etc/op-dbus/env/OP_BROWSER_HOSTMAP_PATH
+if [ -e "$hostmap" ] || [ -L "$hostmap" ]; then
+    [ -f "$hostmap" ] && [ ! -L "$hostmap" ] &&
+        [ "$(stat -c %u:%g:%a "$hostmap")" = 0:0:600 ] || exit 78
+    OP_BROWSER_HOSTMAP_PATH=$(cat "$hostmap")
+    export OP_BROWSER_HOSTMAP_PATH
+elif [ -f /etc/op-dbus/browser-ingress-hosts.json ]; then
+    OP_BROWSER_HOSTMAP_PATH=/etc/op-dbus/browser-ingress-hosts.json
+    export OP_BROWSER_HOSTMAP_PATH
+fi
 
 # The native router's provider-only generation protocol requires a real paired
 # subject. Consume the operator-provisioned token from a root-only file; never
 # accept the secret itself from the broad environment file.
-export THREETCHED_RUNTIME_ENDPOINT="${THREETCHED_RUNTIME_ENDPOINT:-http://127.0.0.1:8084}"
+export THREETCHED_RUNTIME_ENDPOINT=http://127.0.0.1:844
 export THREETCHED_RUNTIME_AGENT="${THREETCHED_RUNTIME_AGENT:-dashboard}"
 # Door selection is not limited to OpenCode profiles.
 export THREETCHED_REQUIRE_OPENCODE=0
@@ -162,7 +205,10 @@ FABRIC_BIND="127.0.0.1:8090"
 export OP_GRPC_BRIDGE_LISTEN="$FABRIC_BIND"
 export OP_TUNNEL_DOOR="10.0.0.2:8090"
 export OP_TUNNEL_SOCKET=/run/opdbus/tunnel/tunnel.sock
-export OP_BROWSER_DOOR=10.0.0.2
+# Browsers enter only at the shared :8080 ingress (OP_BROWSER_INGRESS_LISTEN)
+# and are pushed over each identity's lungs connection. No per-identity
+# browser ports, no browser waiter socket.
+unset OP_BROWSER_DOOR OP_BROWSER_SOCKET
 # Socketless bridge-hosted FUSE mounts (spec fusefs-socketless-dispatch):
 # container:3tched_mount:threetched_mount:call_owner_uid[:store_root], ';'-separated.
 # Optional override/disable knob only: unset or empty = auto-enumerate every

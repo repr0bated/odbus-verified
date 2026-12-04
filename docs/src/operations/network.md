@@ -1,6 +1,6 @@
 # Network Operations
 
-This is the authoritative documentation for the current network state.
+This file is a dated log. The current map for agents is `AGENTS.md` section Network, and `/srv/git/kiroween/.kiro/steering/network-topology.md`. Do not treat the sections below as the live topology, and do not re-probe the host to rebuild that map.
 
 ## Settled Design (2026-10-19)
 **Architecture:** One two-way WARP tunnel (`wgcf-ingress`) from the decoy to the host.

@@ -297,7 +297,7 @@ fn config_property_kind_path_and_nullable_fields_survive_both_descriptors() {
     }
 
     for value in [
-        json!({"kind":"value","path":"gateway.port","value":"8084"}),
+        json!({"kind":"value","path":"gateway.port","value":"844"}),
         json!({"kind":"secret","path":"providers.models.openai.fixture.api_key","populated":true}),
     ] {
         let typed: ConfigPropertyOutput = serde_json::from_value(value.clone()).unwrap();

@@ -1,9 +1,9 @@
 # Etched in Schema — brief for Muse Spark
 
-Hackathon: Meta Model API, **Startup Track — judged on a working product**.
-Builder: Jeremy Hobson (3tched).
+Hackathon: Meta Model API, Jeremy Hobson's personal project — judged on a working product.
+Builder: Jeremy Hobson (personal project).
 
-**Scope (owner, 2026-10-28):** the identity/3tched platform predates the
+**Scope (owner, 2026-10-28):** the identity layer predates the
 hackathon and is used through its interfaces. The new, judged development is
 (1) compliance routing, (2) rule enforcement, (3) policy, and (4) a drop-in
 consumer app (team chat first). The UI is optional. See README "Goals" for the
@@ -14,8 +14,8 @@ host that day; everything else is planned.
 
 ## The project in one paragraph
 
-A self-contained 3tched identity — the "twin", the living embodiment of a
-3tched subsidiary — turns a business goal into deployed, verified
+A self-contained personal identity — the "twin", the living embodiment of a
+subsidiary identity — turns a business goal into deployed, verified
 infrastructure. It acts only through its own typed filesystem (3tchedFS),
 every action is authorised against its capabilities and leaves a
 tamper-evident receipt, and a Web3 index anchored on-chain lets anyone verify
@@ -39,7 +39,7 @@ gap blocking Web3 adoption.
   (create/start/stop/snapshot/devices), `ovsdb_bridge/*` (bridges, ports,
   transact), plus ~70 plugins. Each call is checked against the identity's
   grants.
-- **No network path to 3tched**: the twin talks to 3tched only through its FUSE
+- **No network path to the identity layer**: the twin talks to that layer only through its FUSE
   mount. Its only network will be the internet (Meta API, blockchain).
 - **Chat path**: UI (`http://<door-ip>:8080`) → door `<door-ip>:8090` →
   `chat_router.Chat` → zeroclaw router on `127.0.0.1:8084` (protocol
@@ -54,7 +54,7 @@ gap blocking Web3 adoption.
 | Backend (Rust workspace) | `/srv/git/odbus-verified` — read its `AGENTS.md` and `HANDOFF.md` first |
 | UI (SvelteKit + json-render) | `/srv/git/3tched.com` (has uncommitted WIP — do not publish it as-is) |
 | UI build actually live | scratch worktree of 3tched.com HEAD + `tched_router`→`chat_router` + avatar |
-| This repo | `/srv/git/etched-in-schema` — Web3 index schema, LLC declaration schema |
+| This repo | `/srv/git/etched-in-schema` — Web3 index schema and `schema/llc-declaration.schema.json` |
 | Recovered execution tracker | branch `recover/execution-tracker`, worktree `/srv/git/odbus-tracker-recover` (compiles; not deployed) |
 | Router config | `/var/lib/tched-router/config.toml` (root; backups `*.bak-20261028-*`) |
 | Qdrant | `127.0.0.1:6333` — `repos_specs_docs_voyage_4_lite`, `repos_repomix_voyage_context_4`, `snowball_footprints`, `blockchain_footprints` |
@@ -76,7 +76,7 @@ gap blocking Web3 adoption.
 
 ## Plan (10 days)
 
-1. OSCAL catalog of 3tched capabilities with a tag taxonomy; component
+1. OSCAL catalog of identity-layer capabilities with a tag taxonomy; component
    definitions for 3–5 plugins (Compliance Trestle is installed: `trestle`).
 2. Tag routing: profile → components → plugin operations.
 3. Boundary rules compiled into capability grants and budgets (the bridge
@@ -99,7 +99,7 @@ it only if it fits the flow.
 
 ## Known open issues
 
-- ~~Meta model not wired~~ — resolved 2026-10-28: Meta's Model API (`https://api.meta.ai/v1`, `muse-spark-1.3`) is wired for development (`~/.bash_secrets`) and the running service (`/home/3tched/.config/etched/env`); see `docs/RUNTIME.md`. 3tched's own chat router still uses a Qwen model.
+- ~~Meta model not wired~~ — resolved 2026-10-28: Meta's Model API (`https://api.meta.ai/v1`, `muse-spark-1.3`) is wired for development (`~/.bash_secrets`) and the running service (`/home/3tched/.config/etched/env`); see `docs/RUNTIME.md`. The identity layer's chat router still uses a Qwen model.
 - Router turn costs ~15k tokens (skills bundle removed to halve it). Qwen does
   not reliably emit text tool calls. (MCP is retired — replaced by the 3tchedFS
   mount — so do not rely on the router's MCP tools.)

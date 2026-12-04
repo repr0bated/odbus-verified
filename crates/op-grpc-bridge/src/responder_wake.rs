@@ -1,16 +1,5 @@
-//! Responder wake: notifies designated responders of pending requests.
-//!
-//! When a human opens a chat turn (or any request via RequestRegistry),
-//! the designated responder principal needs to be notified so it can claim
-//! and fulfill the request. This module provides that notification channel.
-//!
-//! The responder wake is separate from the human's doorbell wake:
-//! - Human doorbell: `opdbus/wake/<sha256(principal)>` — notifies the human
-//!   that their scope has new content (e.g., an agent's response)
-//! - Responder wake: `opdbus/responder-wake/<sha256(responder_principal)>` —
-//!   notifies an agent that a request awaits their response
-//!
-//! Payload includes the request_id so the responder can claim it.
+//! Queue a turn identifier for the designated container's FUSE responder.
+//! The datagram carries no message, selection or identity credential.
 
 use serde::{Deserialize, Serialize};
 
@@ -29,19 +18,38 @@ pub(crate) struct ResponderWake {
     pub conversation_id: Option<String>,
 }
 
-/// Publish on the responder's existing authenticated owner topic. Failure is
-/// returned after input commit and must never trigger a submit replay.
-pub(crate) async fn publish_responder_wake(wake: ResponderWake,
-    responder: &op_identity::sealed_id::SealedId) -> anyhow::Result<()> {
-    let owner_key = crate::runtime_mqtt::owner_key_for_claims(responder)?;
-    op_plugins::state_plugins::emqx::dispatch_emqx_method("publish_responder_wake",
-        &serde_json::json!({
-            "responder_owner_key": owner_key,
-            "request_id": wake.request_id,
-            "owner_key": wake.owner_key,
-            "owner_principal_id": wake.owner_principal_id,
-            "conversation_id": wake.conversation_id,
-        })).await?;
+/// Notify the provisioned responder after the human turn is committed.
+pub(crate) async fn publish_responder_wake(
+    wake: ResponderWake,
+    responder_principal_id: &str,
+) -> anyhow::Result<()> {
+    use anyhow::{Context, ensure};
+    let principal = std::env::var("OP_CONTROL_PLANE_CHATBOT_PRINCIPAL_ID")
+        .context("designated responder is not configured")?;
+    ensure!(
+        responder_principal_id == principal,
+        "responder is not the provisioned service identity"
+    );
+    let turn = uuid::Uuid::parse_str(&wake.request_id)?;
+    ensure!(turn.to_string() == wake.request_id, "invalid responder turn identifier");
+
+    let socket = tokio::net::UnixDatagram::unbound()?;
+    let bytes = wake.request_id.as_bytes();
+    let sent = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        socket.send_to(bytes, "/run/opdbus/lungs/chat-responder.sock"),
+    )
+    .await
+    .context("responder queue deadline")?
+    .context("container responder queue is unavailable")?;
+    ensure!(sent == bytes.len(), "responder queue accepted a partial identifier");
+    tracing::info!(
+        target: "op_grpc_bridge::responder_wake",
+        turn_id = %wake.request_id,
+        conversation_id = ?wake.conversation_id,
+        responder_principal_id = %responder_principal_id,
+        "Rust-only chat turn queued for chat-route --process-pending-turn"
+    );
     Ok(())
 }
 
@@ -66,7 +74,6 @@ pub(crate) fn chat_turn_wake(
 mod tests {
     use super::*;
 
-
     #[test]
     fn responder_wake_serializes() {
         let wake = ResponderWake {
@@ -89,5 +96,44 @@ mod tests {
         let json_minimal = serde_json::to_string(&wake_minimal).unwrap();
         assert!(!json_minimal.contains("conversation_id"));
         assert!(!json_minimal.contains("preview"));
+    }
+
+    /// Turns must wake the Rust chat-route socket path, never ChatLink Node workers.
+    #[test]
+    fn turn_wake_path_is_rust_chat_route_only() {
+        let conversations = include_str!("runtime_chat_conversations.rs");
+        let chat_link = include_str!("chat_link.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("chat_link.rs keeps production code above the test module");
+        assert!(
+            conversations.contains("publish_responder_wake("),
+            "submit_turn must publish the Rust responder wake"
+        );
+        assert!(
+            conversations.contains("current_exact_selection()"),
+            "submit_turn must pin the exact native selection for chat-route"
+        );
+        assert!(
+            !chat_link.contains("Command::new("),
+            "ChatLink must not spawn Node workers for turns"
+        );
+        assert!(
+            !chat_link.contains("IDENTITY_CHAT_WORKERS_FILE")
+                || chat_link.contains("retired"),
+            "workers file must only appear as a retired/fail-closed guard"
+        );
+        let wake_source = include_str!("responder_wake.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("responder_wake.rs keeps production code above the test module");
+        assert!(
+            wake_source.contains("/run/opdbus/lungs/chat-responder.sock"),
+            "wake must target the chat-responder socket that runs chat-route"
+        );
+        assert!(
+            wake_source.contains("chat-route --process-pending-turn"),
+            "wake log must name the Rust chat-route process path"
+        );
     }
 }

@@ -4,6 +4,7 @@ set -eu
 package_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$package_dir/source.pin"
 source_pin_sha256=$(sha256sum "$package_dir/source.pin" | awk '{print $1}')
+native_generation_patch="$package_dir/patches/0001-native-stateless-lungs-admission.patch"
 
 output_dir=target/threetched-artifacts/threetched
 cache_dir=
@@ -91,13 +92,23 @@ verify_build_inputs() {
         echo "missing source pin" >&2
         exit 1
     fi
+    case "${NATIVE_GENERATION_PATCH_SHA256:-}" in
+        *[!0-9a-f]*|'')
+            echo "invalid native generation patch digest" >&2
+            exit 2 ;;
+    esac
+    if [ "${#NATIVE_GENERATION_PATCH_SHA256}" -ne 64 ]; then
+        echo "invalid native generation patch digest" >&2
+        exit 2
+    fi
+    verify_package_file "$native_generation_patch" "$NATIVE_GENERATION_PATCH_SHA256"
 }
 
 case "$cache_dir" in /*) ;; *) cache_dir=$(pwd)/$cache_dir ;; esac
 case "$output_dir" in /*) ;; *) output_dir=$(pwd)/$output_dir ;; esac
 mkdir -p -- "$cache_dir" "$output_dir"
 cache_archive="$cache_dir/zeroclaw-${UPSTREAM_TAG}-${UPSTREAM_COMMIT}.tar"
-cargo_target_dir="$cache_dir/cargo-target-${UPSTREAM_COMMIT}"
+cargo_target_dir="$cache_dir/cargo-target-${UPSTREAM_COMMIT}-${NATIVE_GENERATION_PATCH_SHA256}"
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/threetched-threetched.XXXXXX")
 cleanup() {
     _status=$?
@@ -172,6 +183,8 @@ fi
 source_root="$work_dir/source"
 mkdir -p -- "$source_root"
 tar -xf "$cache_archive" -C "$source_root"
+git -C "$source_root" apply --check "$native_generation_patch"
+git -C "$source_root" apply "$native_generation_patch"
 
 export CARGO_TARGET_DIR="$cargo_target_dir"
 (cd "$source_root" && cargo build --locked --release --bin zeroclaw --features plugins-wasm-cranelift)
@@ -222,7 +235,8 @@ jq -n \
     --arg rust_version "$rust_version" \
     --arg cargo_version "$cargo_version" \
     --arg cargo_lock_sha256 "$cargo_lock_sha256" \
-    '{format:$format,source:{mode:"unmodified-upstream",cargo_lock_sha256:$cargo_lock_sha256},upstream:{url:$upstream_url,tag:$upstream_tag,commit:$upstream_commit,source_archive_sha256:$source_archive_sha256,vendored_source_gzip_sha256:$vendored_source_gzip_sha256},artifact:{name:"threetched",upstream_binary:"zeroclaw",sha256:$binary_sha256,bytes:$binary_bytes,rust_target:$rust_target},toolchain:{rustc:$rust_version,cargo:$cargo_version}}' \
+    --arg native_generation_patch_sha256 "$NATIVE_GENERATION_PATCH_SHA256" \
+    '{format:$format,source:{mode:"reviewed-patches",cargo_lock_sha256:$cargo_lock_sha256},patches:{native_generation_sha256:$native_generation_patch_sha256},upstream:{url:$upstream_url,tag:$upstream_tag,commit:$upstream_commit,source_archive_sha256:$source_archive_sha256,vendored_source_gzip_sha256:$vendored_source_gzip_sha256},artifact:{name:"threetched",upstream_binary:"zeroclaw",sha256:$binary_sha256,bytes:$binary_bytes,rust_target:$rust_target},toolchain:{rustc:$rust_version,cargo:$cargo_version}}' \
     > "$manifest_tmp"
 mv -f -- "$artifact_tmp" "$output_dir/threetched"
 mv -f -- "$manifest_tmp" "$output_dir/manifest.json"

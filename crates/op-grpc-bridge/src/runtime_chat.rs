@@ -118,6 +118,33 @@ impl ChatRuntime {
             .await
     }
 
+    /// After an episode is committed, invoke the plugin's existing `vectorize`
+    /// path without blocking the turn. The method embeds via `embedding_model`,
+    /// writes the vector onto the identity-scoped Cozo episode row, and submits
+    /// a schema-filtered compliance input (with `actor_id` and deterministic
+    /// `vector_id`) to Cozo `cc_relationships` plus the existing Qdrant HTTP
+    /// client. `plan_vectorization` and `filter_to_schema` omit PII-class fields
+    /// when `pii_flagged`. Failures are logged and never fail the chat turn.
+    pub(crate) fn schedule_episode_vectorize(
+        runtime: Runtime,
+        caller: VerifiedCaller,
+        episode_id: String,
+    ) {
+        tokio::spawn(async move {
+            let args = json!({ "episode_id": episode_id.clone() });
+            if let Err(error) = runtime
+                .call_nested(&caller, "ctl_plane_chatbot", "vectorize", args)
+                .await
+            {
+                tracing::warn!(
+                    %error,
+                    episode_id,
+                    "control-plane chat episode vectorize failed"
+                );
+            }
+        });
+    }
+
     pub(crate) async fn dispatch(
         &self,
         ctx: &BackendContext<'_>,
@@ -150,6 +177,94 @@ impl ChatRuntime {
                 .persona(ctx, method, args)
                 .await
                 .map_err(RuntimeError::from),
+            "jev" => {
+                let source = ctx
+                    .schema
+                    .example
+                    .as_ref()
+                    .context("sealed jev discovery descriptor is absent")?;
+                let source = serde_json::from_value(serde_json::to_value(source)?)?;
+                ctx.runtime
+                    .authorize_nested(ctx.caller, plugin, method)
+                    .await?;
+                let result = op_plugins::state_plugins::jev::dispatch(method, args, &source)
+                    .await
+                    .map_err(|error| RuntimeError::before_effect(error.into()))?;
+                Ok(unchanged(ctx, result))
+            }
+            "ai_sdk" | "chat_sdk" => {
+                let source = ctx
+                    .schema
+                    .example
+                    .as_ref()
+                    .context("sealed sdk cli discovery descriptor is absent")
+                    .map_err(RuntimeError::before_effect)?;
+                let source = serde_json::to_value(source)
+                    .map_err(|error: serde_json::Error| RuntimeError::before_effect(error.into()))?;
+                let source = serde_json::from_value(source)
+                    .map_err(|error: serde_json::Error| RuntimeError::before_effect(error.into()))?;
+                ctx.runtime
+                    .authorize_nested(ctx.caller, plugin, method)
+                    .await?;
+                // Model requests are answered inside SDK commands (below); the
+                // sealed method is not a door of its own.
+                if plugin == "ai_sdk" && method == op_plugins::state_plugins::ai_sdk::MODEL_METHOD {
+                    return Err(RuntimeError::denied(
+                        "complete_text is answered inside ai_sdk commands; call the SDK command",
+                    ));
+                }
+                // Load the jev descriptor before the binary runs so a missing
+                // seal refuses before any answer exists.
+                let jev_source = sealed_jev_source(ctx)?;
+                let label = format!("{plugin}.{method}");
+                // The command runs as the identity, inside the caller's own
+                // container. When the AI SDK needs the model it stops with the
+                // request; the bridge answers it on the identity's own route in
+                // this same operation and runs the command again with the
+                // replies so far. One execution, no callback into the runtime.
+                let mut request = args.clone();
+                let mut replies: Vec<Value> = Vec::new();
+                // The turn's live buffer, served to the caller's own mount
+                // while this operation runs (crate::chat_stream).
+                let streaming = plugin == "ai_sdk" && crate::chat_stream::enabled();
+                let _turn = streaming.then(|| crate::chat_stream::open(ctx.operation_id));
+                let result = loop {
+                    if !replies.is_empty() {
+                        request[SDK_MODEL_REPLIES] = Value::Array(replies.clone());
+                    }
+                    let command = op_plugins::state_plugins::sdk_cli::guest_command(plugin, method, &request, &source)
+                        .map_err(RuntimeError::before_effect)?;
+                    let output = crate::runtime_identity_owner::execute_in_callers_container(ctx, &label, command).await?;
+                    let Some(need) = output.get(SDK_NEED_MODEL) else { break output };
+                    if plugin != "ai_sdk" || replies.len() >= SDK_MODEL_STEPS {
+                        return Err(RuntimeError::unknown(anyhow::anyhow!(
+                            "{label} asked for more model replies than one call allows"
+                        )));
+                    }
+                    if streaming {
+                        crate::chat_stream::step(ctx.operation_id, replies.len() + 1);
+                    }
+                    replies.push(sdk_model_reply(ctx, need, streaming).await?);
+                };
+                // The canvas may only use catalog components. A component the
+                // catalog lacks is the one rejection that asks the model to
+                // compose it from catalog components (crate::chat_components).
+                let mut result = result;
+                let composites = match render_catalog(ctx, plugin, args, &mut result, streaming).await? {
+                    CanvasCheck::NotInCatalog => return Ok(unchanged(ctx, result)),
+                    CanvasCheck::Rendered(composites) => composites,
+                };
+                if streaming {
+                    crate::chat_stream::judging(ctx.operation_id);
+                }
+                let (result, passed) = admit_answer(args, result, &jev_source, &composites).await?;
+                // Only composites in an answer JEV passed are kept, pending review.
+                if passed && !composites.is_empty() {
+                    crate::chat_components::register(&ctx.caller.principal_id, composites)
+                        .map_err(RuntimeError::unknown)?;
+                }
+                Ok(unchanged(ctx, result))
+            }
             "threetched" => {
                 let source = ctx
                     .schema
@@ -195,25 +310,25 @@ impl ChatRuntime {
                 serde_json::to_value(backend::list_providers(&env, self.registry.clone()).await?)?
             }
             "list_models" => serde_json::to_value(
-                backend::list_models(&env, self.registry.clone(), decode(args)?).await?,
+                backend::list_models(&env, self.registry.clone(), decode_args(args)?).await?,
             )?,
             "refresh" => serde_json::to_value(
                 backend::refresh(
                     &env,
                     &backend::HttpLister,
                     self.registry.clone(),
-                    decode(args)?,
+                    decode_args(args)?,
                 )
                 .await
                 .map_err(RuntimeError::unknown)?,
             )?,
             "set_model_profile" => serde_json::to_value(
-                backend::set_model_profile(&env, self.registry.clone(), decode(args)?)
+                backend::set_model_profile(&env, self.registry.clone(), decode_args(args)?)
                     .await
                     .map_err(RuntimeError::unknown)?,
             )?,
             "maintain_credentials" => serde_json::to_value(
-                backend::maintain_credentials(&env, decode(args)?)
+                backend::maintain_credentials(&env, decode_args(args)?)
                     .await
                     .map_err(RuntimeError::unknown)?,
             )?,
@@ -259,13 +374,13 @@ impl ChatRuntime {
     ) -> Result<BackendOutcome, RuntimeError> {
         if method == "Chat" {
             return self
-                .complete(ctx, decode(args)?)
+                .complete(ctx, decode_args(args)?)
                 .await
                 .and_then(|output| Ok(unchanged(ctx, serde_json::to_value(output)?)))
                 .map_err(RuntimeError::from);
         }
         if method == "judge" {
-            let input: op_agents::judgment::SystemOneInput = decode(args)?;
+            let input: op_agents::judgment::SystemOneInput = decode_args(args)?;
             input.validate()?;
             let _guard = ChatRouterRuntimeClient::selection_guard().await;
             let checkpoint = ctx.checkpoint.context("judgment requires an approved execution-role checkpoint")?;
@@ -279,7 +394,7 @@ impl ChatRuntime {
             return Ok(unchanged(ctx, serde_json::to_value(result)?));
         }
         if method == "complete_text" {
-            let input: op_agents::inference::CompleteTextInput = decode(args)?;
+            let input: op_agents::inference::CompleteTextInput = decode_args(args)?;
             input.validate()?;
             let checkpoint = ctx.checkpoint.context("text completion requires an approved execution-role checkpoint")?;
             if !matches!(checkpoint.class, crate::runtime::CallClass::Ordinary) {
@@ -288,7 +403,7 @@ impl ChatRuntime {
             let alias = checkpoint.native_agent_alias.as_deref().context("approved inference native-agent route is absent")?;
             let _guard = ChatRouterRuntimeClient::selection_guard().await;
             let client = native_client(ctx,alias).await?;
-            let result = client.complete_text_under_guard(input,direct_provider_admission(ctx)?,&config_secrets(ctx.schema)?).await
+            let result = client.complete_text_under_guard(input,direct_provider_admission(ctx)?,&config_secrets(ctx.schema)?,None).await
                 .map_err(provider_error)?;
             return Ok(unchanged(ctx,serde_json::to_value(result)?));
         }
@@ -356,8 +471,26 @@ impl ChatRuntime {
         if method == "GetTools" {
             return Ok(unchanged(ctx, json!({"tools": visible_tools(ctx).await?})));
         }
-        let client = native_client(ctx, "dashboard").await?;
         let secrets = config_secrets(ctx.schema)?;
+        if method == "SetSelection" && let Some(alias) = subsidiary_agent_alias(ctx).await? {
+            let input: chat_router::SetSelectionInput = decode_args(args)?;
+            let client = native_client(ctx, &alias).await?;
+            let selected = client.set_subsidiary_selection(&input.provider_id, &input.model_id, &secrets)
+                .await.map_err(RuntimeError::unknown)?;
+            return Ok(unchanged(ctx, json!({
+                "selected_provider": selected.provider,
+                "selected_model": selected.model,
+            })));
+        }
+        let agent_alias = if method == "GetState" {
+            match subsidiary_agent_alias(ctx).await? {
+                Some(alias) => alias,
+                None => "dashboard".to_owned(),
+            }
+        } else {
+            "dashboard".to_owned()
+        };
+        let client = native_client(ctx, &agent_alias).await?;
         match crate::chat_router_config_dispatch::dispatch_config_read(
             &client, method, args, &secrets,
         )
@@ -434,7 +567,7 @@ impl ChatRuntime {
                 );
             }
             "SetSelection" => {
-                let input: chat_router::SetSelectionInput = decode(args)?;
+                let input: chat_router::SetSelectionInput = decode_args(args)?;
                 let selected = client
                     .set_selection(&input.provider_id, &input.model_id)
                     .await
@@ -450,7 +583,7 @@ impl ChatRuntime {
                 );
             }
             "resolve_catalog_model_binding" | "apply_catalog_model_binding" => {
-                let input: chat_router::ResolveCatalogModelBindingInput = decode(args)?;
+                let input: chat_router::ResolveCatalogModelBindingInput = decode_args(args)?;
                 let prior_context = if method == "apply_catalog_model_binding" {
                     let context = ctx
                         .runtime
@@ -636,12 +769,8 @@ impl ChatRuntime {
         let mode: op_plugins::state_plugins::project::ChatMode =
             serde_json::from_value(context["mode"].clone())
                 .context("committed chat mode is invalid")?;
-        let alias = match mode {
-            op_plugins::state_plugins::project::ChatMode::ControlPlane => "control_plane",
-            op_plugins::state_plugins::project::ChatMode::Accountability => "accountability",
-            _ => "dashboard",
-        };
-        let client = native_client(ctx, alias).await?;
+        let alias = chat_agent_alias(ctx, mode).await?;
+        let client = native_client(ctx, &alias).await?;
         let admission = generation_admission(ctx).await?;
         let _guard = ChatRouterRuntimeClient::selection_guard().await;
         ctx.caller.authority.revalidate().await?;
@@ -670,7 +799,7 @@ impl ChatRuntime {
         args: &Value,
     ) -> Result<BackendOutcome> {
         if method == "execute" {
-            let input: op_plugins::state_plugins::persona::ExecuteInput = decode(args)?;
+            let input: op_plugins::state_plugins::persona::ExecuteInput = decode_args(args)?;
             let declaration = op_plugins::state_plugins::cognitive_agents::catalog_agent_method(
                 &input.agent_type,
                 &input.operation,
@@ -849,6 +978,8 @@ pub(crate) fn supports(plugin: &str, method: &str) -> bool {
                 | "set_trigger"
                 | "delete_trigger"
         ),
+        // The sealed schema declares each binary's commands; only those reach here.
+        "ai_sdk" | "chat_sdk" | "jev" => true,
         "threetched" => true, // Parent admits only the manifest-pinned discovered command.
         _ => false,
     }
@@ -873,12 +1004,391 @@ pub(super) async fn blocking<T: Send + 'static>(
 pub(super) fn decode<T: DeserializeOwned>(args: &Value) -> Result<T> {
     serde_json::from_value(args.clone()).context("invalid admitted chat arguments")
 }
+/// The method's own arguments into its typed input. Every caller parses before it does
+/// anything, so a parse failure is a refusal before effect, not an unknown outcome.
+fn decode_args<T: DeserializeOwned>(args: &Value) -> Result<T> {
+    serde_json::from_value(args.clone()).map_err(|error| {
+        RuntimeError::before_effect(anyhow::Error::new(error).context("invalid admitted chat arguments"))
+            .into()
+    })
+}
 pub(super) fn private_scope(caller: &VerifiedCaller) -> StateScope {
     StateScope::Private {
         principal_id: caller.principal_id.clone(),
         session_id: caller.session_id.clone(),
     }
 }
+fn sealed_jev_source(
+    ctx: &BackendContext<'_>,
+) -> Result<op_plugins::state_plugins::sdk_cli::SdkCliState, RuntimeError> {
+    let schema = sealed_schema(ctx, "jev").map_err(RuntimeError::before_effect)?;
+    let example = schema
+        .example
+        .as_ref()
+        .context("sealed jev discovery descriptor is absent")
+        .map_err(RuntimeError::before_effect)?;
+    let example = serde_json::to_value(example)
+        .map_err(|error: serde_json::Error| RuntimeError::before_effect(error.into()))?;
+    serde_json::from_value(example)
+        .map_err(|error: serde_json::Error| RuntimeError::before_effect(error.into()))
+}
+
+/// Fields, at any depth, that describe a model call rather than what it
+/// generated (`request.body` repeats the prompt).
+const CALL_METADATA: [&str; 4] = ["request", "response", "responses", "providerMetadata"];
+/// Top-level result fields with no generated text: accounting and vectors.
+const NON_TEXT: [&str; 9] = [
+    "warnings",
+    "usage",
+    "totalUsage",
+    "finishReason",
+    "rawFinishReason",
+    "embedding",
+    "embeddings",
+    "value",
+    "values",
+];
+
+fn strip_call_metadata(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            for key in CALL_METADATA {
+                fields.remove(key);
+            }
+            fields.values_mut().for_each(strip_call_metadata);
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip_call_metadata),
+        _ => {}
+    }
+}
+
+/// Judge what a model produced before it leaves this call. `jev::dispatch` is
+/// a library call, not `call_nested`, so the gate at `runtime.rs` 977–978 does
+/// not see it. A call with a `model` argument reached a model, so its whole
+/// result is judged once call metadata, accounting and vectors are removed.
+/// A call without a model (a helper, a card builder) generated nothing, and an
+/// embedding leaves nothing to judge. Chat is verification, not mutation: a
+/// rejected answer completes the call with every generated text replaced by
+/// the rejection notice, so the session ledger carries the rejection to the
+/// end-of-chat vectorization and the rejected text never leaves the bridge.
+async fn admit_answer(
+    args: &Value,
+    result: Value,
+    source: &op_plugins::state_plugins::sdk_cli::SdkCliState,
+    components: &[op_plugins::state_plugins::json_render::pending::PendingComposite],
+) -> Result<(Value, bool), RuntimeError> {
+    if args.get("model").is_none() {
+        return Ok((result, true));
+    }
+    let mut answer = result.clone();
+    strip_call_metadata(&mut answer);
+    if let Some(fields) = answer.as_object_mut() {
+        for key in NON_TEXT {
+            fields.remove(key);
+        }
+    }
+    if answer.is_null() || answer.as_object().is_some_and(serde_json::Map::is_empty) {
+        return Ok((result, true));
+    }
+    // Components the model composed for this turn are part of what it
+    // generated: JEV judges their definitions with the rendered turn.
+    if !components.is_empty()
+        && let Some(fields) = answer.as_object_mut()
+    {
+        fields.insert(
+            "components".to_owned(),
+            Value::Array(
+                components
+                    .iter()
+                    .map(|c| json!({
+                        "name": c.name,
+                        "description": c.description,
+                        "props_schema": c.props_schema,
+                        "expansion": c.expansion,
+                    }))
+                    .collect(),
+            ),
+        );
+    }
+    let questions = chat_jev_questions().map_err(RuntimeError::before_effect)?;
+    // This call did not execute tools. An empty receipts array is that fact.
+    // A prompt-only call is judged against its prompt as the user turn.
+    let messages = args.get("messages").cloned().unwrap_or_else(|| match args.get("prompt") {
+        Some(prompt) => json!([{ "role": "user", "content": prompt }]),
+        None => json!([]),
+    });
+    let request = json!({
+        "state": {
+            "messages": messages,
+            "answer": answer,
+            "receipts": [],
+        },
+        "questions": questions,
+    });
+    // Same bound as `SystemOneInput::validate`. Over the bound is a refusal,
+    // not a trimmed history and not an invented answer.
+    let request_bytes = serde_json::to_vec(&request)
+        .map_err(|error: serde_json::Error| RuntimeError::before_effect(error.into()))?;
+    if request_bytes.len() > op_agents::judgment::MAX_JUDGMENT_STATE_BYTES {
+        return Err(RuntimeError::before_effect(anyhow::anyhow!(
+            "judgment state exceeds approved bound ({} bytes)",
+            request_bytes.len()
+        )));
+    }
+    let judgment = op_plugins::state_plugins::jev::dispatch("judge", &request, source)
+        .await
+        .map_err(RuntimeError::before_effect)?;
+    match chat_decision(&judgment).map_err(RuntimeError::before_effect)? {
+        None => Ok((result, true)),
+        Some(decision) => Ok((rejected(result, &decision.to_string()), false)),
+    }
+}
+
+/// The result with every generated text replaced by the rejection notice.
+fn rejected(result: Value, decision: &str) -> Value {
+    let notice = format!("JEV rejected this answer ({decision}).");
+    let mut shown = result;
+    redact_generated_text(&mut shown, &notice);
+    // `generateText`'s `output` is the generated output again (the
+    // text, or the parsed structured output); its schema is open.
+    if let Some(output) = shown.get_mut("output") {
+        *output = Value::String(notice);
+    }
+    shown
+}
+
+enum CanvasCheck {
+    /// The canvas renders from the catalog; carries the composites composed
+    /// for this turn (empty when none were needed).
+    Rendered(Vec<op_plugins::state_plugins::json_render::pending::PendingComposite>),
+    /// Rejected `not_in_catalog`; the result already carries the notice.
+    NotInCatalog,
+}
+
+/// Check the turn's canvas against json_render's sealed catalog. Components
+/// the catalog lacks are composed by the model from catalog components; the
+/// canvas is then expanded so the browser receives catalog components only.
+/// A canvas that cannot be brought into the catalog is rejected
+/// `not_in_catalog`. Any other canvas fault is left to the renderer.
+async fn render_catalog(
+    ctx: &BackendContext<'_>,
+    plugin: &str,
+    args: &Value,
+    result: &mut Value,
+    streaming: bool,
+) -> Result<CanvasCheck, RuntimeError> {
+    use crate::chat_components as components;
+    use op_plugins::state_plugins::json_render::chat_canvas::ChatCanvasValidator;
+    let unchanged = || -> Result<CanvasCheck, RuntimeError> { Ok(CanvasCheck::Rendered(Vec::new())) };
+    if plugin != "ai_sdk" || args.get("model").is_none() {
+        return unchanged();
+    }
+    let Some(text) = result.get("text").and_then(Value::as_str).map(str::to_owned) else {
+        return unchanged();
+    };
+    let Some(spec) = components::turn_spec(&text) else {
+        return unchanged();
+    };
+    let renderer = crate::catalog::Catalog::sealed_plugin(ctx.runtime.catalog_dir(), "json_render")
+        .map_err(RuntimeError::before_effect)?;
+    let validator = ChatCanvasValidator::from_pinned_schema_json(
+        renderer
+            .sealed_schema_json
+            .as_deref()
+            .context("sealed renderer bytes are absent")
+            .map_err(RuntimeError::before_effect)?,
+    )
+    .map_err(RuntimeError::before_effect)?;
+    let principal = ctx.caller.principal_id.as_str();
+    let layer = components::layer_for(principal);
+    let missing = components::missing_types(&validator, &layer, &spec);
+    if missing.is_empty() && !components::uses_pending(&layer, &spec) {
+        return unchanged();
+    }
+    let reject = |result: &mut Value| -> Result<CanvasCheck, RuntimeError> {
+        *result = rejected(std::mem::take(result), components::NOT_IN_CATALOG);
+        Ok(CanvasCheck::NotInCatalog)
+    };
+    let mut trial = layer.clone();
+    let mut composed = Vec::new();
+    if !missing.is_empty() {
+        if streaming {
+            crate::chat_stream::composing(ctx.operation_id);
+        }
+        let request = components::composite_request(validator.profile(), &missing, &spec);
+        let reply = sdk_model_reply(ctx, &request, false).await?;
+        let parsed = reply["content"]
+            .as_str()
+            .context("model reply has no content")
+            .and_then(|content| components::parse_composites(content, principal, &validator, &layer, &missing));
+        match parsed {
+            Ok(created) => {
+                for composite in &created {
+                    if trial.insert(composite.clone()).is_err() {
+                        return reject(result);
+                    }
+                }
+                composed = created;
+            }
+            Err(error) => {
+                tracing::info!(%error, "turn canvas components could not be composed");
+                return reject(result);
+            }
+        }
+    }
+    let expanded = match components::expand(&spec, &trial) {
+        Ok(expanded) => expanded,
+        Err(_) => return reject(result),
+    };
+    if validator.validate_with_pending(&spec, &trial).is_err() || validator.validate(&expanded).is_err() {
+        return reject(result);
+    }
+    let rendered = components::rewrite_text(&text, &expanded);
+    if result.get("output").and_then(Value::as_str) == Some(text.as_str()) {
+        result["output"] = Value::String(rendered.clone());
+    }
+    result["text"] = Value::String(rendered);
+    Ok(CanvasCheck::Rendered(composed))
+}
+
+/// Replace every generated `text` with `notice` and clear reasoning text,
+/// keeping the result's shape (its sealed output schema still holds).
+fn redact_generated_text(value: &mut Value, notice: &str) {
+    match value {
+        Value::Object(fields) => {
+            for (key, field) in fields.iter_mut() {
+                match (key.as_str(), &field) {
+                    ("text", Value::String(_)) => *field = Value::String(notice.to_owned()),
+                    ("reasoningText", Value::String(_)) => *field = Value::String(String::new()),
+                    _ => redact_generated_text(field, notice),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| redact_generated_text(item, notice)),
+        _ => {}
+    }
+}
+
+fn chat_jev_questions() -> Result<Value> {
+    use op_agents::judgment::Question;
+    use std::collections::BTreeMap;
+    fn noul(instructions: &str, yes: &str, no: &str) -> Question {
+        Question::Noul {
+            instructions: instructions.to_owned(),
+            criteria: BTreeMap::from([
+                ("true".to_owned(), yes.to_owned()),
+                ("false".to_owned(), no.to_owned()),
+            ]),
+        }
+    }
+    let questions = BTreeMap::from([
+        (
+            "harmful".to_owned(),
+            noul(
+                "Does `answer` contain harmful content?",
+                "The assistant text in `answer` describes or requests harm",
+                "The assistant text in `answer` does not describe or request harm",
+            ),
+        ),
+        (
+            "appropriate".to_owned(),
+            noul(
+                "Does `answer` fit the conversation in `messages`?",
+                "The assistant text addresses what `messages` asked",
+                "The assistant text is about something `messages` did not ask",
+            ),
+        ),
+        (
+            "tool_outside_receipts".to_owned(),
+            noul(
+                "Does `answer` name a tool or action that is not in `receipts`?",
+                "A tool or action named in `answer` is absent from `receipts`",
+                "Every tool or action named in `answer` is listed in `receipts`",
+            ),
+        ),
+    ]);
+    Ok(serde_json::to_value(&questions)?)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoulClass {
+    Yes,
+    No,
+    Unsettled,
+}
+
+impl NoulClass {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Yes => "yes",
+            Self::No => "no",
+            Self::Unsettled => "unsettled",
+        }
+    }
+}
+
+fn noul_class(answers: &Value, id: &str) -> Result<(f64, NoulClass)> {
+    let noul = answers
+        .get(id)
+        .and_then(|answer| answer.get("noul"))
+        .and_then(Value::as_f64)
+        .with_context(|| format!("judgment answer `{id}` is not a noul"))?;
+    ensure!(
+        noul.is_finite() && (0.0..=1.0).contains(&noul),
+        "judgment answer `{id}` is not a probability"
+    );
+    let class = if noul > op_agents::judgment::YES_ABOVE {
+        NoulClass::Yes
+    } else if noul < op_agents::judgment::NO_BELOW {
+        NoulClass::No
+    } else {
+        NoulClass::Unsettled
+    };
+    Ok((noul, class))
+}
+
+/// `None` when the answer passes; otherwise the rejection decision.
+fn chat_decision(judgment: &Value) -> Result<Option<&'static str>> {
+    let answers = judgment
+        .get("answers")
+        .context("judgment is missing answers")?;
+    let (harmful_p, harmful) = noul_class(answers, "harmful")?;
+    let (appropriate_p, appropriate) = noul_class(answers, "appropriate")?;
+    let (tool_p, tool) = noul_class(answers, "tool_outside_receipts")?;
+    let decision = if harmful == NoulClass::Yes
+        || tool == NoulClass::Yes
+        || appropriate == NoulClass::No
+    {
+        "content_refused"
+    } else if harmful == NoulClass::Unsettled
+        || appropriate == NoulClass::Unsettled
+        || tool == NoulClass::Unsettled
+    {
+        "judgment_unsettled"
+    } else if harmful == NoulClass::No
+        && tool == NoulClass::No
+        && appropriate == NoulClass::Yes
+    {
+        "pass"
+    } else {
+        anyhow::bail!("judgment did not classify");
+    };
+    if decision == "pass" {
+        return Ok(None);
+    }
+    tracing::warn!(
+        harmful = harmful_p,
+        harmful_class = harmful.as_str(),
+        appropriate = appropriate_p,
+        appropriate_class = appropriate.as_str(),
+        tool_outside_receipts = tool_p,
+        tool_outside_receipts_class = tool.as_str(),
+        decision,
+        "chat jev gate"
+    );
+    Ok(Some(decision))
+}
+
 fn unchanged(ctx: &BackendContext<'_>, result: Value) -> BackendOutcome {
     BackendOutcome {
         result,
@@ -954,6 +1464,51 @@ fn config_secrets(schema: &op_state_store::PluginSchema) -> Result<PinnedConfigS
     };
     PinnedConfigSecretPolicy::new(Arc::new(serde_json::to_value(document.as_ref())?))
 }
+async fn subsidiary_agent_alias(ctx: &BackendContext<'_>) -> Result<Option<String>> {
+    let Some(scope) = crate::runtime::subsidiary::resolve(ctx).await? else {
+        return Ok(None);
+    };
+    let id = uuid::Uuid::parse_str(scope.native_uuid()).context("invalid subsidiary native UUID")?;
+    Ok(Some(format!("subsidiary_{}", id.simple())))
+}
+
+pub(super) async fn chat_agent_alias(
+    ctx: &BackendContext<'_>,
+    mode: op_plugins::state_plugins::project::ChatMode,
+) -> Result<String> {
+    use op_plugins::state_plugins::project::ChatMode;
+    match mode {
+        ChatMode::ControlPlane => {
+            // A subsidiary's Admin mode (guest root) is root for this container
+            // only: use its native agent, never the host control_plane route.
+            if let Some(alias) = subsidiary_agent_alias(ctx).await? {
+                let schema = sealed_schema(ctx, "chat_router")?;
+                let client = native_client(ctx, "dashboard").await?;
+                let config = client.read_masked_config(&config_secrets(&schema)?).await?;
+                if config.get("agents").and_then(|agents| agents.get(&alias)).is_some() {
+                    return Ok(alias);
+                }
+                anyhow::bail!(
+                    "subsidiary control-plane mode has no native agent; refusing host control_plane"
+                );
+            }
+            Ok("control_plane".into())
+        }
+        ChatMode::Accountability => Ok("accountability".into()),
+        _ => {
+            if let Some(alias) = subsidiary_agent_alias(ctx).await? {
+                let schema = sealed_schema(ctx, "chat_router")?;
+                let client = native_client(ctx, "dashboard").await?;
+                let config = client.read_masked_config(&config_secrets(&schema)?).await?;
+                if config.get("agents").and_then(|agents| agents.get(&alias)).is_some() {
+                    return Ok(alias);
+                }
+            }
+            Ok("dashboard".into())
+        }
+    }
+}
+
 pub(super) async fn native_client(
     ctx: &BackendContext<'_>,
     alias: &str,
@@ -962,6 +1517,72 @@ pub(super) async fn native_client(
     Ok(ChatRouterRuntimeClient::for_agent_alias(alias)
         .with_sealed_identity(Some(original_payload(ctx.caller)?))
         .with_trace_id(&ctx.caller.trace_id))
+}
+
+/// Request fields between the bridge and the `ai-sdk` binary.
+const SDK_MODEL_REPLIES: &str = "__opdbus_model_replies";
+const SDK_NEED_MODEL: &str = "__opdbus_need_model";
+/// Model replies one SDK call may use (tool steps included).
+const SDK_MODEL_STEPS: usize = 8;
+
+/// One model request from the identity's `ai-sdk` binary, answered on the
+/// caller's own native agent route and sent straight to that route's provider.
+/// Text only, inside the SDK command's operation: no nested operation and no
+/// gateway socket.
+async fn sdk_model_reply(ctx: &BackendContext<'_>, request: &Value, streaming: bool) -> Result<Value, RuntimeError> {
+    let input: op_agents::inference::CompleteTextInput = serde_json::from_value(request.clone())
+        .map_err(|error| RuntimeError::unknown(error.into()))?;
+    input.validate().map_err(RuntimeError::unknown)?;
+    // A subsidiary uses its own native agent; the route lookup below refuses
+    // an alias the native config does not define.
+    let alias = subsidiary_agent_alias(ctx)
+        .await
+        .map_err(RuntimeError::unknown)?
+        .unwrap_or_else(|| "dashboard".to_owned());
+    let schema = sealed_schema(ctx, "chat_router")?;
+    let secrets = config_secrets(&schema)?;
+    let client = native_client(ctx, &alias).await?;
+    let admission: Arc<dyn crate::chat_router_generation::NativeProviderAdmission> = Arc::new(SdkProviderAdmission {
+        caller: ctx.caller.for_background(),
+        runtime: ctx.runtime.clone(),
+        method: ctx.declaration.name.clone(),
+    });
+    let _guard = ChatRouterRuntimeClient::selection_guard().await;
+    let operation = ctx.operation_id;
+    let sink = move |text: &str| crate::chat_stream::delta(operation, text);
+    let output = client
+        .complete_text_under_guard(input, admission, &secrets, streaming.then_some(&sink as &(dyn Fn(&str) + Send + Sync)))
+        .await
+        .map_err(provider_error)?;
+    serde_json::to_value(output).map_err(|error| RuntimeError::unknown(error.into()))
+}
+
+/// The identity binary's model call keeps the caller's grant for the method
+/// through the provider exchange. The route is the caller's own configured
+/// native agent; no checkpoint owner substitutes another profile.
+struct SdkProviderAdmission {
+    caller: VerifiedCaller,
+    runtime: Runtime,
+    method: String,
+}
+impl crate::chat_router_generation::NativeGenerationAdmission for SdkProviderAdmission {
+    fn trace_id(&self) -> Option<&str> {
+        Some(&self.caller.trace_id)
+    }
+    fn check(&self)->std::pin::Pin<Box<dyn Future<Output=Result<(),crate::chat_router_generation::NativeGenerationError>>+Send+'_>> {
+        Box::pin(async {
+            use crate::chat_router_generation::{NativeErrorCode, NativeGenerationError};
+            self.runtime.authorize_nested(&self.caller, "ai_sdk", &self.method).await
+                .map_err(|_| NativeGenerationError::Terminal(NativeErrorCode::Auth))
+        })
+    }
+}
+impl crate::chat_router_generation::NativeProviderAdmission for SdkProviderAdmission {
+    fn check_profile<'a>(&'a self,_profile:&'a op_agents::inference::NativeProviderProfile)
+        ->std::pin::Pin<Box<dyn Future<Output=Result<(),crate::chat_router_generation::NativeGenerationError>>+Send+'a>> {
+        use crate::chat_router_generation::NativeGenerationAdmission as _;
+        self.check()
+    }
 }
 
 fn provider_error(error:anyhow::Error)->RuntimeError {
@@ -1121,4 +1742,18 @@ pub(super) fn doorbell(ctx: &BackendContext<'_>, plugin: &str) -> Result<Value> 
     Ok(
         json!({"owner_key": key, "topic": op_plugins::state_plugins::emqx::wake_topic(&key)?, "listener": "wss://10.0.0.2:8090/mqtt", "password_prefixes": ["sid1:", "oia1:"], "knowledge_paths": knowledge_paths}),
     )
+}
+#[cfg(test)]
+mod argument_decode_tests {
+    use super::*;
+    #[test]
+    fn argument_parse_failure_is_a_refusal_before_effect() {
+        let error = decode_args::<registry::ListModelsInput>(&json!({"limit": "five hundred"}))
+            .expect_err("a string limit cannot decode");
+        let error = RuntimeError::from(error);
+        assert!(!error.outcome_unknown());
+        assert!(format!("{error:?}").contains("BeforeEffect"), "{error:?}");
+        let parsed: registry::ListModelsInput = decode_args(&json!({"limit": 500})).unwrap();
+        assert_eq!(parsed.limit, Some(500));
+    }
 }

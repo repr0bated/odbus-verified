@@ -96,6 +96,8 @@ RELEASE_HELPER_INPUTS='0755 runit/libexec-3tched/emqx-prepare emqx-prepare
 0755 runit/libexec-3tched/runit-ready-signal runit-ready-signal
 0755 runit/libexec-3tched/prepare-salad-control-plane prepare-salad-control-plane
 0755 runit/libexec-3tched/opdbus-rundirs-up opdbus-rundirs-up
+0755 runit/libexec-3tched/http-entry-relay.py http-entry-relay.py
+0755 runit/libexec-3tched/socket-relay socket-relay
 0755 runit/libexec-3tched/mount-3tchedfs mount-3tchedfs
 0755 scripts/provision-workspace-subscriber.sh provision-workspace-subscriber
 0755 scripts/prepare-instance-disk.sh prepare-instance-disk
@@ -249,8 +251,10 @@ done
 BINARIES=$(find "$RELEASE_DIR" -maxdepth 1 -type f -executable ! -name '*.d' ! -name '*.so' | sort |
     while IFS= read -r bin; do
         # Container, decoy, storage and release owners have separate artifacts.
+        # chat-route is guest-only (/usr/local/bin inside Incus); seed finalize
+        # reads it from RELEASE_DIR, not the host golden bin tree.
         case "$(basename "$bin")" in
-            op-mail-admin|op-decoy-*|op-wgcf*|op-ovs*|op-rtnetlink*|op-storage*|op-release*) continue ;;
+            op-mail-admin|op-decoy-*|op-wgcf*|op-ovs*|op-rtnetlink*|op-storage*|op-release*|chat-route) continue ;;
         esac
         is_retired_binary "$(basename "$bin")" || printf '%s\n' "$bin"
     done)
@@ -258,6 +262,8 @@ BINARIES=$(find "$RELEASE_DIR" -maxdepth 1 -type f -executable ! -name '*.d' ! -
 printf '%s\n' "$BINARIES" | grep -Fxq "$RELEASE_DIR/3tched-fs" ||
     die "release is missing 3tched-fs required by identity provisioning"
 [ -x "$RELEASE_DIR/opblob" ] || die "release is missing opblob"
+[ -x "$RELEASE_DIR/chat-route" ] ||
+    die "release is missing chat-route; rebuild workspace with crates/op-chat-interface"
 [ -x "$RELEASE_DIR/system_graph_inventory" ] ||
     die "release is missing system_graph_inventory; rebuild the workspace"
 
@@ -270,8 +276,9 @@ printf '%s\n' "$BINARIES" | grep -Fxq "$RELEASE_DIR/3tched-fs" ||
 THREETCHED_SHA256=$(sha256sum "$THREETCHED_BIN" | cut -d' ' -f1)
 THREETCHED_MANIFEST_SHA256=$(sha256sum "$THREETCHED_MANIFEST" | cut -d' ' -f1)
 jq -e --arg sha "$THREETCHED_SHA256" --arg tag "${UPSTREAM_TAG:-}" \
-    '.format == "opdbus.threetched.v2" and .source.mode == "unmodified-upstream" and
-     (has("patches") | not) and .artifact.name == "threetched" and
+    --arg patch "${NATIVE_GENERATION_PATCH_SHA256:-}" \
+    '.format == "opdbus.threetched.v2" and .source.mode == "reviewed-patches" and
+     .patches.native_generation_sha256 == $patch and .artifact.name == "threetched" and
      .artifact.sha256 == $sha and .upstream.tag == $tag' \
     "$THREETCHED_MANIFEST" >/dev/null ||
     die "threetched provenance does not match its pinned source and binary"
@@ -475,6 +482,22 @@ build_golden() {
     done
     printf '%s\n' "$RELEASE_HELPER_INPUTS" | while read -r mode source helper; do
         install_file "$mode" "$SCRIPT_DIR/../$source" "$GOLDEN_DIR/libexec/3tched/$helper"
+        # Host path used by runit units (/usr/local/libexec/3tched/...).
+        case "$helper" in
+            http-entry-relay.py|socket-relay|runit-ready-signal)
+                ensure_directory "$GOLDEN_DIR/usr/local/libexec/3tched"
+                install_file "$mode" "$SCRIPT_DIR/../$source" \
+                    "$GOLDEN_DIR/usr/local/libexec/3tched/$helper"
+                ;;
+        esac
+    done
+    # Plain-HTTP browser entry unit at the host runit path.
+    ensure_directory "$GOLDEN_DIR/etc/sv/op-web-entry/log"
+    for component in run check log/run; do
+        if [ -f "$SCRIPT_DIR/op-web-entry/$component" ]; then
+            install_file 0755 "$SCRIPT_DIR/op-web-entry/$component" \
+                "$GOLDEN_DIR/etc/sv/op-web-entry/$component"
+        fi
     done
     for helper in notebook-sync notebook-sources-sync-up notebook-sources-upload \
                   export-llm-sessions-to-notebooklm-sources.py uv-tools/notebook_sync.py; do
@@ -554,6 +577,8 @@ build_golden() {
         run rm -r -- "$old"
     done
     install_file 0644 "$SCRIPT_DIR/../config/agent-mcp.json" "$GOLDEN_DIR/usr/share/op-dbus/agent-mcp.json"
+    install_file 0644 "$SCRIPT_DIR/../config/browser-ingress-hosts.json" "$GOLDEN_DIR/usr/share/op-dbus/browser-ingress-hosts.json"
+    install_file 0644 "$SCRIPT_DIR/../config/browser-ingress-hosts.schema.json" "$GOLDEN_DIR/usr/share/op-dbus/browser-ingress-hosts.schema.json"
 
     ensure_directory "$GOLDEN_DIR/opt/op-dbus"
     [ ! -L "$GOLDEN_DIR/opt/op-dbus/execution-python" ] || die "symlink execution environment in golden"

@@ -13,7 +13,7 @@
 # (old token stays valid until revoked with `gateway get-paircode --rotate-device`).
 # Never uses zeroclaw-gateway.token.
 set -eu
-GW=${THREETCHED_RUNTIME_ENDPOINT:-http://127.0.0.1:8084}
+GW=http://127.0.0.1:844
 OUT=${THREETCHED_RUNTIME_TOKEN_FILE:-/etc/op-dbus/secrets/threetched-runtime-token}
 DIR=$(dirname "$OUT")
 fail() { echo "pair-threetched-gateway: $*" >&2; exit 1; }

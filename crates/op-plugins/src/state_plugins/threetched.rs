@@ -126,13 +126,16 @@ fn manifest_version(manifest: &Value, binary_hash: &str) -> Result<String> {
         "unsupported threetched manifest format"
     );
     ensure!(
-        manifest.pointer("/source/mode").and_then(Value::as_str) == Some("unmodified-upstream"),
-        "threetched manifest is not unmodified upstream"
+        manifest.pointer("/source/mode").and_then(Value::as_str) == Some("reviewed-patches"),
+        "threetched manifest does not identify reviewed patches"
     );
-    ensure!(
-        manifest.get("patches").is_none(),
-        "threetched manifest still carries the retired patch contract"
-    );
+    let patch = manifest
+        .pointer("/patches/native_generation_sha256")
+        .and_then(Value::as_str)
+        .context("threetched manifest has no native generation patch digest")?;
+    ensure!(patch.len() == 64 && patch.bytes().all(|byte|
+        byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')),
+        "threetched native generation patch digest is invalid");
     ensure!(
         manifest.pointer("/artifact/name").and_then(Value::as_str) == Some("threetched"),
         "manifest is not for the threetched executable"

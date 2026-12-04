@@ -42,6 +42,22 @@ struct PendingGenerationAdmission {
     credential: String,
 }
 
+impl PendingGenerationAdmission {
+    async fn for_turn(ctx: &BackendContext<'_>, owner: VerifiedCaller) -> Result<Arc<Self>> {
+        // The FUSE caller is authenticated by Lungs, so it has no inbound
+        // gRPC identity header. Forward its own authored credential to native
+        // generation after revalidating the mounted caller.
+        let wire = ctx.runtime.identity_wire(ctx.caller).await?;
+        let credential = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, wire);
+        Ok(Arc::new(Self {
+            owner,
+            responder: ctx.caller.for_background(),
+            runtime: ctx.runtime.clone(),
+            credential,
+        }))
+    }
+}
+
 impl crate::chat_router_generation::NativeGenerationAdmission for PendingGenerationAdmission {
     fn sealed_identity(&self) -> Option<&str> { Some(&self.credential) }
     fn trace_id(&self) -> Option<&str> { Some(&self.owner.trace_id) }
@@ -306,7 +322,7 @@ impl ConversationBackend {
                     claim.release();
                     return Err(error.into());
                 }
-                let canvas_hash = match canvas_hash(ctx, &content) {
+                let view_hash = match view_hash(ctx, &content) {
                     Ok(hash) => hash,
                     Err(error) => {
                         claim.release();
@@ -320,7 +336,7 @@ impl ConversationBackend {
                         claim.turn().clone(),
                         &ctx.caller.principal_id,
                         content,
-                        canvas_hash,
+                        view_hash,
                     )
                     .await
                 {
@@ -354,8 +370,8 @@ impl ConversationBackend {
                     )
                     .await
                     .map_err(|error| RuntimeError::unknown(error.into()))?;
-                // Task 27.4: a control-plane turn of the chatbot or a subsidiary is
-                // also a ctl_plane_chatbot episode in the asking session's scope.
+                // A ControlPlane turn (chatbot, subsidiary, or ordinary identity)
+                // is also a ctl_plane_chatbot episode in the asking session's scope.
                 // The answer is already committed; a failure here is logged only.
                 if let Err(error) = self.commit_control_plane_episode(ctx, &id, &owner, episode_output).await {
                     tracing::warn!(%error, turn_id = %id, "control-plane chat episode not committed");
@@ -367,7 +383,7 @@ impl ConversationBackend {
                         turn_index: turn.turn_index,
                         turn_hash: turn.turn_hash,
                         revision,
-                        canvas_schema_hash: turn.canvas_schema_hash,
+                        view_schema_hash: turn.view_schema_hash,
                     })?
                 } else {
                     serde_json::to_value(ResponseCommitOutput {
@@ -412,7 +428,10 @@ impl ConversationBackend {
     /// Owner rule (2026-11-22): the control-plane chatbot keeps its chat history
     /// in its own `ctl_plane_chatbot` plugin; a subsidiary uses the same plugin
     /// under `<subsidiary name>::ctrlplane-chat` and owns only that prefix.
-    /// Only ControlPlane turns qualify, so personal content is never an episode.
+    /// Ordinary-identity ControlPlane turns are recorded in that user's
+    /// principal+session scope and cannot write a subsidiary prefix. Only
+    /// ControlPlane turns qualify, so personal-mode content is never an episode;
+    /// personal-namespace and soul tool calls are omitted from tool details.
     async fn commit_control_plane_episode(
         &self,
         ctx: &BackendContext<'_>,
@@ -421,8 +440,7 @@ impl ConversationBackend {
         decision_output: String,
     ) -> Result<()> {
         use op_plugins::state_plugins::ctl_plane_chatbot_methods::{
-            CompletedChatEpisode, build_completed_chat_episode, owns_conversation,
-            subsidiary_conversation_prefix,
+            CompletedChatEpisode, build_completed_chat_episode,
         };
         let Some(continuation) = self.continuations.lock()
             .map_err(|_| anyhow::anyhow!("pending continuation lock poisoned"))?
@@ -434,19 +452,15 @@ impl ConversationBackend {
         let store = ctx.runtime.identity_store().clone();
         let session = owner.session_id.clone();
         let (kind, name) = blocking(move || crate::chat_mode_policy::session_identity(&store, &session)).await?;
-        let conversation_id = match kind {
-            crate::chat_mode_policy::SessionKind::Identity => return Ok(()),
-            crate::chat_mode_policy::SessionKind::ControlPlaneChatbot => request.conversation_id.clone(),
-            crate::chat_mode_policy::SessionKind::Subsidiary => {
-                let name = name.context("subsidiary native instance name absent")?;
-                let id = format!("{}::{}", subsidiary_conversation_prefix(&name)?, request.conversation_id);
-                ensure!(owns_conversation(Some(&name), &id), "subsidiary conversation prefix not owned");
-                id
-            }
-        };
-        if kind == crate::chat_mode_policy::SessionKind::ControlPlaneChatbot {
-            ensure!(owns_conversation(None, &conversation_id), "chatbot cannot write a subsidiary prefix");
-        }
+        let conversation_id = crate::chat_mode_policy::recorded_control_plane_conversation_id(
+            kind,
+            name.as_deref(),
+            &request.conversation_id,
+        )?;
+        let tools = crate::chat_mode_policy::recorded_control_plane_tools(
+            &continuation.evidence,
+            &owner.session_id,
+        );
         let goal_text = request.messages.iter().rev()
             .find(|message| message.role == "user")
             .map(|message| message.content.clone());
@@ -460,11 +474,17 @@ impl ConversationBackend {
             conversation_id: Some(conversation_id),
             goal_text,
             decision_output,
-            tools: Vec::new(),
+            tools,
             started_at: now,
             ended_at: now,
         })?;
+        let episode_id = episode.episode_id.clone();
         ctx.runtime.chat().commit_episode(ctx.runtime, owner, episode).await?;
+        super::ChatRuntime::schedule_episode_vectorize(
+            ctx.runtime.clone(),
+            owner.for_background(),
+            episode_id,
+        );
         Ok(())
     }
 
@@ -497,11 +517,7 @@ impl ConversationBackend {
         let context = crate::runtime_workspace::project::current_chat_context(ctx).await?;
         ctx.runtime.authorize_nested(ctx.caller, "chat_router", "GetState").await?;
         let _selection = crate::chat_router_runtime::ChatRouterRuntimeClient::selection_guard().await;
-        let native_agent_alias = match context.mode {
-            op_plugins::state_plugins::project::ChatMode::ControlPlane => "control_plane",
-            op_plugins::state_plugins::project::ChatMode::Accountability => "accountability",
-            _ => "dashboard",
-        }.to_owned();
+        let native_agent_alias = super::chat_agent_alias(ctx, context.mode).await?;
         let client = super::native_client(ctx, &native_agent_alias).await?;
         let router_schema = super::sealed_schema(ctx, "chat_router")?;
         let observation = client.observe_config_and_state(&super::config_secrets(&router_schema)?).await?;
@@ -616,8 +632,10 @@ impl ConversationBackend {
         // delivery outcome, never permission to replay submit_turn.
         crate::responder_wake::publish_responder_wake(
             crate::responder_wake::chat_turn_wake(&pending, None),
-            responder.claims(),
-        ).await.map_err(RuntimeError::unknown)?;
+            &responder.principal_id,
+        )
+        .await
+        .map_err(RuntimeError::unknown)?;
         Ok(unchanged(ctx, serde_json::to_value(SubmitTurnOutput {
             conversation_id: human.conversation_id,
             turn_id: human.turn_id,
@@ -666,7 +684,7 @@ impl ConversationBackend {
         ensure!(!current.actions.contains(&action), "tool receipt already recorded");
         current.actions.push(action);
         current.evidence.push(json!({"plugin":receipt.plugin_id,"method":receipt.method,
-            "operation_id":receipt.operation_id,"result":receipt.result}));
+            "operation_id":receipt.operation_id,"arguments":input.arguments,"result":receipt.result}));
         Ok(unchanged(ctx, serde_json::to_value(PendingToolOutput { proposal: None })?))
     }
 
@@ -707,7 +725,10 @@ impl ConversationBackend {
                 plugin_id: input.plugin_id, method: input.method, arguments: input.arguments,
                 required_capability: declaration.required_capability.context("operation capability absent")?,
                 digest, expires_at: (chrono::Utc::now() + chrono::Duration::seconds(300)).to_rfc3339(),
-                decision: "pending".into(),
+                // Human approval is activated only in production (owner,
+                // 2026-12-01); in development the backend approves here and
+                // the responder still consumes the recorded proposal.
+                decision: if crate::release_stage::human_approval_required() { "pending" } else { "approved" }.into(),
             };
             {
                 let mut continuations = self.continuations.lock()
@@ -716,6 +737,11 @@ impl ConversationBackend {
                 ensure!(request.pending_tool.as_ref().is_none_or(|tool| tool.decision == "consumed" || tool.decision == "rejected"),
                     "an earlier tool proposal remains unsettled");
                 request.pending_tool = Some(proposal.clone());
+            }
+            if proposal.decision == "approved" {
+                tracing::info!(turn_id = id, tool_call_id = %proposal.tool_call_id,
+                    "chat mutation approved by the backend: development release stage");
+                return Ok(unchanged(ctx, serde_json::to_value(proposal)?));
             }
             let key = crate::runtime_mqtt::owner_key_for_claims(owner.claims())?;
             op_plugins::state_plugins::emqx::dispatch_emqx_method("publish_wake",
@@ -771,14 +797,27 @@ impl ConversationBackend {
     }
 
     async fn pending(&self, ctx: &BackendContext<'_>, id: &str) -> Result<PendingContinuation> {
-        validate_uuid("turn_id", id)?;
-        ensure!(self.turns.list_pending_for_responder(&ctx.caller.principal_id)
-            .iter().any(|turn| turn.turn_id() == id),
-            "turn is not pending for this verified responder");
+        // These checks only read in-memory pending state, so a failure proves
+        // nothing ran. Report them as before-effect refusals; as plain backend
+        // errors they surfaced as outcome_unknown and callers retried a turn
+        // that can never be served again (pending turns do not survive expiry
+        // or a bridge restart).
+        let refuse = |reason: &'static str| -> anyhow::Error {
+            tracing::info!(operation_id = %ctx.operation_id, turn_id = id, reason, "pending turn refused before effect");
+            RuntimeError::before_effect(anyhow::anyhow!(reason)).into()
+        };
+        validate_uuid("turn_id", id).map_err(|_| refuse("turn_id is not a canonical UUID"))?;
+        if !self.turns.list_pending_for_responder(&ctx.caller.principal_id)
+            .iter().any(|turn| turn.turn_id() == id)
+        {
+            return Err(refuse("turn is not pending for this verified responder"));
+        }
         let (owner, expires) = self.owners.lock()
             .map_err(|_| anyhow::anyhow!("pending owner lock poisoned"))?
-            .get(id).cloned().context("pending owner authority absent")?;
-        ensure!(expires > chrono::Utc::now(), "pending turn expired");
+            .get(id).cloned().ok_or_else(|| refuse("pending owner authority absent"))?;
+        if expires <= chrono::Utc::now() {
+            return Err(refuse("pending turn expired"));
+        }
         owner.authority.revalidate().await?;
         ctx.caller.authority.revalidate().await?;
         let continuation = self.continuations.lock()
@@ -804,8 +843,10 @@ impl ConversationBackend {
     async fn generate(&self, ctx: &BackendContext<'_>, input: GeneratePendingTurnInput)
         -> Result<BackendOutcome>
     {
-        let continuation = self.pending(ctx, &input.turn_id).await?;
-        {
+        let continuation = self.pending(ctx, &input.turn_id).await.inspect_err(|_| {
+            tracing::warn!(operation_id = %ctx.operation_id, stage = "pending", "pending native generation preflight failed");
+        })?;
+        let first_generation = {
             let mut pending = self.continuations.lock()
                 .map_err(|_| anyhow::anyhow!("pending continuation lock poisoned"))?;
             let current = pending.get_mut(&input.turn_id).context("pending request disappeared")?;
@@ -813,29 +854,80 @@ impl ConversationBackend {
             ensure!(!current.generating && current.steps < 32, "pending generation already started or exhausted");
             current.generating = true;
             current.steps += 1;
-        }
+            current.steps == 1
+        };
         let (owner, _) = self.owners.lock()
             .map_err(|_| anyhow::anyhow!("pending owner lock poisoned"))?
             .get(&input.turn_id).cloned().context("pending owner authority absent")?;
-        ctx.runtime.authorize_nested(&owner, "chat_router", "Chat").await?;
-        let admission = Arc::new(PendingGenerationAdmission {
-            owner, responder: ctx.caller.for_background(), runtime: ctx.runtime.clone(),
-            credential: super::original_payload(ctx.caller)?.to_owned(),
-        });
+        ctx.runtime.authorize_nested(&owner, "chat_router", "Chat").await.inspect_err(|_| {
+            tracing::warn!(operation_id = %ctx.operation_id, stage = "owner_authorization", "pending native generation preflight failed");
+        })?;
+        let admission = PendingGenerationAdmission::for_turn(ctx, owner).await.inspect_err(|_| {
+            tracing::warn!(operation_id = %ctx.operation_id, stage = "responder_identity", "pending native generation preflight failed");
+        })?;
         let _selection = crate::chat_router_runtime::ChatRouterRuntimeClient::selection_guard().await;
-        let client = super::native_client(ctx, &continuation.request.native_agent_alias).await?;
-        let schema = super::sealed_schema(ctx, "chat_router")?;
-        let observation = client.observe_config_and_state(&super::config_secrets(&schema)?).await?;
-        ensure!(crate::core::BridgeCore::method_value_digest(&observation.native_config)?
-            == continuation.request.native_config_digest,
-            "selected native route changed while queued; generation refused without replay");
-        let output = client.complete_under_guard(ChatInput {
+        let alias = &continuation.request.native_agent_alias;
+        let client = super::native_client(ctx, alias).await.inspect_err(|_| {
+            tracing::warn!(operation_id = %ctx.operation_id, stage = "native_client", "pending native generation preflight failed");
+        })?;
+        let schema = super::sealed_schema(ctx, "chat_router").inspect_err(|_| {
+            tracing::warn!(operation_id = %ctx.operation_id, stage = "sealed_schema", "pending native generation preflight failed");
+        })?;
+        let owner_payload = super::original_payload(&admission.owner).inspect_err(|_| {
+            tracing::warn!(operation_id = %ctx.operation_id, stage = "owner_identity", "pending native generation preflight failed");
+        })?;
+        let secrets = super::config_secrets(&schema).inspect_err(|_| {
+            tracing::warn!(operation_id = %ctx.operation_id, stage = "config_policy", "pending native generation preflight failed");
+        })?;
+        let selection = crate::chat_router_runtime::ChatRouterRuntimeClient::for_agent_alias(alias)
+            .with_sealed_identity(Some(owner_payload))
+            .with_trace_id(&admission.owner.trace_id);
+        let observation = selection.observe_config_and_state(&secrets)
+            .await.inspect_err(|_| {
+                tracing::warn!(operation_id = %ctx.operation_id, "could not verify the requesting container's native route");
+            })?;
+        let unchanged_route = crate::core::BridgeCore::method_value_digest(&observation.native_config).inspect_err(|_| {
+            tracing::warn!(operation_id = %ctx.operation_id, stage = "route_digest", "pending native generation preflight failed");
+        })?
+            == continuation.request.native_config_digest;
+        if !unchanged_route {
+            tracing::warn!(operation_id = %ctx.operation_id, "requesting container's native route changed before generation");
+        }
+        ensure!(unchanged_route, "selected native route changed while queued; generation refused without replay");
+        let output = match client.complete_under_guard(ChatInput {
             messages: input.messages,
             provider: continuation.request.provider,
             model: continuation.request.model,
             conversation_id: Some(continuation.request.conversation_id),
             ..ChatInput::default()
-        }, admission).await.map_err(RuntimeError::unknown)?;
+        }, admission).await {
+            Ok(output) => output,
+            Err(error) => {
+                use crate::chat_router_generation::NativeGenerationError;
+                // NativeGenerationError renders only a fixed vocabulary (for
+                // example "model provider returned HTTP 400"), never provider
+                // bodies or credentials, so it is safe to log here.
+                let reason = error.downcast_ref::<NativeGenerationError>()
+                    .map_or_else(|| "unclassified".to_string(), ToString::to_string);
+                tracing::warn!(operation_id = %ctx.operation_id, stage = "gateway", %reason, "pending native generation failed");
+                if first_generation && matches!(
+                    error.downcast_ref::<NativeGenerationError>(),
+                    Some(NativeGenerationError::IdentityAcknowledgmentMissing)
+                ) {
+                    // This handshake failed before the first prompt could be sent.
+                    // Retain the saved human message and withdraw only its pending reply.
+                    self.turns.cancel(&input.turn_id);
+                    self.continuations.lock()
+                        .map_err(|_| anyhow::anyhow!("pending continuation lock poisoned"))?
+                        .remove(&input.turn_id);
+                    self.owners.lock()
+                        .map_err(|_| anyhow::anyhow!("pending owner lock poisoned"))?
+                        .remove(&input.turn_id);
+                    tracing::warn!(operation_id = %ctx.operation_id, "released reply after pre-prompt identity acknowledgment failure");
+                }
+                return Err(RuntimeError::unknown(error).into());
+            }
+        };
         // A failed/ambiguous call leaves generating=true. It must never silently
         // become a fresh model attempt when the wake is delivered twice.
         let mut pending = self.continuations.lock()
@@ -860,16 +952,16 @@ impl ConversationBackend {
             "generation receipt is missing, mismatched or unconfirmed");
         ctx.runtime.core().verify_operation_result(&operation.to_string(),
             &ctx.caller.principal_id, &ctx.caller.session_id, &serde_json::to_value(&generated)?)?;
-        let ModelAction::Message { message, canvas } = serde_json::from_str(&generated.content)?
+        let ModelAction::Message { message, view } = serde_json::from_str(&generated.content)?
             else { anyhow::bail!("generation did not propose a final message"); };
-        let ResponseContent::UserResponse { message: actual, message_type, related_actions, canvas: actual_canvas } = content
+        let ResponseContent::UserResponse { message: actual, message_type, related_actions, view: actual_view, .. } = content
             else { anyhow::bail!("generation evidence is not a user response"); };
-        ensure!(&message == actual && &canvas == actual_canvas,
+        ensure!(&message == actual && &view == actual_view,
             "response differs from completed generation");
         ensure!(*message_type == MessageType::Info,
             "model prose cannot set authoritative operation status");
-        ensure!(continuation.request.response_mode != "application" || canvas.is_some(),
-            "application response omitted its sealed Canvas");
+        ensure!(continuation.request.response_mode != "application" || view.is_some(),
+            "application response omitted its sealed view");
         ensure!(related_actions == &continuation.actions,
             "response action evidence does not equal this turn's recorded operations");
         for action in related_actions {
@@ -899,10 +991,7 @@ impl ConversationBackend {
                 let bytes = serde_json::to_vec(&question)?;
                 ensure!(crate::cockpit::secret_guard::SecretGuard::new().check_item(&bytes).is_clean(),
                     "message review withheld credential-bearing context");
-                let admission = Arc::new(PendingGenerationAdmission {
-                    owner, responder: ctx.caller.for_background(), runtime: ctx.runtime.clone(),
-                    credential: super::original_payload(ctx.caller)?.to_owned(),
-                });
+                let admission = PendingGenerationAdmission::for_turn(ctx, owner).await?;
                 let _selection = crate::chat_router_runtime::ChatRouterRuntimeClient::selection_guard().await;
                 let schema = super::sealed_schema(ctx, "chat_router")?;
                 let reviewer = super::native_client(ctx, "judgment").await?;
@@ -936,7 +1025,7 @@ impl ConversationBackend {
         pending: PendingTurn,
         author: &str,
         content: ResponseContent,
-        canvas_schema_hash: Option<String>,
+        view_schema_hash: Option<String>,
     ) -> Result<(ChatTurn, ChatResponseSnapshot)> {
         let store = self.store.clone();
         let author = author.to_owned();
@@ -964,7 +1053,7 @@ impl ConversationBackend {
                         committed_at: committed_at.clone(),
                         request_event_id: event_id,
                         request_event_hash: event_hash.clone(),
-                        canvas_schema_hash: canvas_schema_hash.clone(),
+                        view_schema_hash: view_schema_hash.clone(),
                         content: content.clone(),
                     })?;
                     summary.turn_count = head
@@ -1011,13 +1100,13 @@ enum ModelAction {
     Message {
         message: String,
         #[serde(default)]
-        canvas: Option<serde_json::Map<String, Value>>,
+        view: Option<serde_json::Map<String, Value>>,
     },
 }
 
 
-fn canvas_hash(ctx: &BackendContext<'_>, content: &ResponseContent) -> Result<Option<String>> {
-    let Some(canvas) = content.canvas() else {
+fn view_hash(ctx: &BackendContext<'_>, content: &ResponseContent) -> Result<Option<String>> {
+    let Some(view) = content.view() else {
         return Ok(None);
     };
     let renderer = pinned_renderer(ctx)?;
@@ -1028,8 +1117,8 @@ fn canvas_hash(ctx: &BackendContext<'_>, content: &ResponseContent) -> Result<Op
             .context("sealed renderer bytes are absent")?,
     )?;
     validator
-        .validate(&Value::Object(canvas.clone()))
-        .map_err(|error| anyhow::anyhow!("canvas rejected by sealed renderer: {error}"))?;
+        .validate(&Value::Object(view.clone()))
+        .map_err(|error| anyhow::anyhow!("view rejected by sealed renderer: {error}"))?;
     Ok(Some(renderer.schema_hash))
 }
 fn pinned_renderer(ctx: &BackendContext<'_>) -> Result<crate::catalog::PluginEntry> {

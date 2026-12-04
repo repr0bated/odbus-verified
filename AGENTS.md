@@ -164,9 +164,42 @@ Do not edit `/run/runit/service` directly. Do not invoke `runsv`/`runsvdir` by h
 
 ## Network
 
-Network topology, Xray policy, decoy/WARP transport and network-critical
-service rules are in `docs/src/operations/network.md`. Read it before any
-network work; it is not needed otherwise.
+Read this section. Do not skip it and re-derive the topology. Do not probe
+listeners, flows, or namespaces to relearn it. Re-check only the one claim
+you are about to change. `docs/src/operations/network.md` is a dated log;
+sections in it are superseded. It is not the current map.
+
+Checked 2026-11-27, read-only. The same map is injected for kiroween sessions
+from `/srv/git/kiroween/.kiro/steering/network-topology.md`.
+
+- The container is the identity is the WireGuard key. There is no mux. A mux
+  exists only to find the container, and the connection was already handed the
+  identity. Do not select by listener port, peer IP, or request bytes. The
+  browser is never authenticated again.
+- First step: the identifier already in the identity sled, then OpenFlow to
+  that container. No route, or an inactive, unanchored, or expired identity:
+  nowhere. No NORMAL fallback.
+- The browser UI is the container's own `https://127.0.0.1:8443/` (HTTP 200
+  `text/html` on 2026-11-27 in both kiroween, lxc, asset `start.B3vC46NB.js`,
+  and Jeremy, incus, asset `start.Bz_1mM2m`). `:8080` is not this UI. Do not
+  change ports.
+- Not the UI: host `op-grpc-bridge` on `10.0.0.2:20000` and `:20001`; host
+  `op-web-server` on `10.0.0.2:8080`; socat `100.96.0.5:8080` → `10.0.0.2:20000`;
+  socat `100.96.0.5:8090` → `10.0.0.2:8090`; incusd on `100.96.0.5:8443`.
+  `10.0.0.2:8090` inside a container is the identity door.
+- Running, not the design: `op-tunnel-door` splices to `127.0.0.1:8443` in
+  kiroween and Jeremy. `3tchedChatbot` splices to `10.0.0.2:8090`. The splice
+  delivers bytes. It does not find the container.
+- Target, not built: OpenFlow on `ovsbr0` into the container netns. No container
+  NIC. Door stays `127.0.0.1:8443`. Linux drops `127.0.0.0/8` arriving on a
+  non-`lo` interface unless `route_localnet` is set there (`all=1`, `ovsbr0=0`).
+- OpenFlow is not carrying this. `ovsbr0` ports are `eth0` and the internal
+  port. One flow: cookie `0`, priority `0`, action `NORMAL`.
+- Do not put `CloudflareWARP` on `ovsbr0`. Layer-3 tun, not a bridge port. Host
+  egress uses the WARP table (`not from all fwmark 0x100cf lookup 65743`).
+  Bridging it cuts every outbound path.
+- Flow writes only through sealed plugins (`openflow`, `ovsdb_bridge`,
+  `rovs_commands`, `rtnetlink`) via zcall. Never `ovs-*` writes.
 
 
 **Owner clarification (2026-09-13): there is no deployment script. Deployment
@@ -261,9 +294,17 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 **Build gotchas**:
 - **Release builds need `CXXFLAGS="-include cstdint"`** — vendored RocksDB in `cozorocks` fails on modern GCC without it.
 
-**Frontend — single Vite app, external repo**:
+**Frontend — single Vite app (Kiroween hackathon primary)**:
 
-The production UI is **`/srv/git/3tched.com`** (github.com/repr0bated/3tched.com; not in this repo). It is a SvelteKit + Svelte + Vite chat app using `@json-render/svelte` that talks only to the `:8090` door (one generic `PluginService/CallMethod` over gRPC-Web, exactly one OIA1 or SID1 credential) and that op-web serves as static files from `/usr/local/share/op-dbus/dashboard/` — the dashboard root, `http://<host>:8080/`. Golden builds it directly from that repo (see the 2026-10-29 decision below); there is no pinned release archive.
+On `hackathon/kiroween`, Golden's **default** GUI is the vendored pop-art chat
+canvas at `vendor/kiroween-ui/` (BIG WAVE palette; pin
+`vendor/kiroween-ui/golden.pin.json`). Set `GOLDEN_UI_SOURCE=3tched.com` for the
+former external checkout at `/srv/git/3tched.com`
+(github.com/repr0bated/3tched.com). Both are SvelteKit + Vite + `@json-render/svelte`
+and talk only to the `:8090` door (one generic `PluginService/CallMethod` over
+gRPC-Web, exactly one OIA1 or SID1 credential). op-web serves the staged SPA
+from `/usr/local/share/op-dbus/dashboard/` — the dashboard root,
+`http://<host>:8080/`. See `deploy/lib/golden/PRODUCTION-UI.md`.
 
 **Owner UI stack rule (2026-10-11):** implement application interfaces only
 with Svelte/SvelteKit, Vite and json-render's Svelte renderer. This applies to
@@ -289,13 +330,13 @@ cd /srv/git/3tched.com && npm run dev
 
 On the configured HTTP pages at `10.0.0.2:8080` and `10.0.0.4:8080`, the UI uses op-web's existing same-origin Axum gRPC-Web connector, which forwards the unchanged identity metadata to the TLS door at `10.0.0.2:8090`. Other origins keep the direct HTTPS door. The generic `PluginService/CallMethod`, sealed capabilities, and interceptor identity checks remain the admission path; the connector does not mint or select an identity.
 
-**Owner decision (2026-10-29): there is no vendored UI.** Golden preparation
-builds the UI directly from the `/srv/git/3tched.com` repository: a clean
-HEAD checkout (tracked files from HEAD, untracked build inputs overlaid,
-worktree never modified) built with Node 22, staged at the dashboard root.
-`build-golden.sh` records repo HEAD and the staged tree hash in the golden
-MANIFEST and `usr/share/op-dbus/ui-manifests/3tched-ui.json`. The former
-pinned archive at `vendor/3tched-json-render-ui` is retired for golden use.
+**Owner decision (2026-11-29, Kiroween): vendored pop-art is Golden primary.**
+Default `GOLDEN_UI_SOURCE=kiroween` builds `vendor/kiroween-ui/` from its
+lockfile pin into host dashboard / guest `op-browser-ui`, preserving
+`dashboard/compliance`. The 2026-10-29 “no vendored UI / build 3tched.com HEAD”
+rule remains the **fallback** path (`GOLDEN_UI_SOURCE=3tched.com` → pin
+`vendor/3tched-ui/source.pin.json`, manifest `3tched-ui.json`). The former
+pinned archive at `vendor/3tched-json-render-ui` stays retired.
 
 **Deprecated** (do not use for new work):
 - `crates/op-web/ui/` and `crates/zeroclaw-gui/` — deleted 2026-09-18 together with the device-pairing path they existed to call (`/pair`, `/admin/paircode/new`, removed 2026-09-04). Do not resurrect either.

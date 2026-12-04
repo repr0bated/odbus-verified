@@ -15,6 +15,7 @@ use crate::{
     mutation_engine::MutationEngine, project_dispatch, specialist::CognitiveCaller,
     chat_router_runtime::ChatRouterRuntimeClient,
 };
+use crate::chat_mode_policy::SessionKind;
 
 pub(crate) const CONTROL_PLANE_AGENT: &str = "control_plane";
 pub(crate) const ACCOUNTABILITY_AGENT: &str = "accountability";
@@ -27,6 +28,15 @@ pub(crate) struct ResolvedChatRoute {
 }
 
 pub(crate) fn dedicated_alias(mode: ChatMode) -> Option<&'static str> {
+    dedicated_alias_for(mode, SessionKind::Identity)
+}
+
+/// Host role routes stay on their dedicated aliases. A subsidiary ControlPlane
+/// must not inherit the host control_plane agent.
+pub(crate) fn dedicated_alias_for(mode: ChatMode, kind: SessionKind) -> Option<&'static str> {
+    if kind == SessionKind::Subsidiary {
+        return None;
+    }
     match mode {
         ChatMode::ControlPlane => Some(CONTROL_PLANE_AGENT),
         ChatMode::Accountability => Some(ACCOUNTABILITY_AGENT),
@@ -35,14 +45,23 @@ pub(crate) fn dedicated_alias(mode: ChatMode) -> Option<&'static str> {
 }
 
 fn apply_mode_route(mode: ChatMode, mut input: ChatInput) -> (Option<&'static str>, ChatInput) {
-    if dedicated_alias(mode).is_some() {
+    apply_mode_route_for(mode, SessionKind::Identity, input)
+}
+
+fn apply_mode_route_for(
+    mode: ChatMode,
+    kind: SessionKind,
+    mut input: ChatInput,
+) -> (Option<&'static str>, ChatInput) {
+    let alias = dedicated_alias_for(mode, kind);
+    if alias.is_some() {
         // Role routes inherit their dedicated native provider profiles,
         // never a dashboard override. Control Plane may use any configured
         // provider selected by its operator.
         input.provider.clear();
         input.model.clear();
     }
-    (dedicated_alias(mode), input)
+    (alias, input)
 }
 
 /// Resolve the route after re-reading the caller's persisted mode. Normal
@@ -57,15 +76,40 @@ pub(crate) async fn resolve(
     let grants: BTreeSet<String> = crate::interceptor::load_capability_grants(caller.actor_id)
         .into_iter()
         .collect();
+    let session = caller
+        .session_id
+        .ok_or_else(|| anyhow::anyhow!("verified session is required"))?;
     let context = project_dispatch::current_chat_context(
         engine,
-        caller
-            .session_id
-            .ok_or_else(|| anyhow::anyhow!("verified session is required"))?,
+        session,
         &grants,
     )
     .await?;
-    let (alias, input) = apply_mode_route(context.mode, input);
+    let kind = match engine.identity_sled_store() {
+        Ok(store) => {
+            let store = store.cozo().clone();
+            let session = session.to_owned();
+            tokio::task::spawn_blocking(move || {
+                crate::chat_mode_policy::session_identity(&store, &session)
+            })
+            .await
+            .ok()
+            .and_then(|result| result.ok())
+            .map(|(kind, _)| kind)
+            .unwrap_or(SessionKind::Identity)
+        }
+        Err(_) => SessionKind::Identity,
+    };
+    // A failed identity lookup must not escalate a subsidiary to the host
+    // control_plane agent: container-scoped binds stay unaliased.
+    let kind = if context.authority_scope
+        == op_plugins::state_plugins::project::ChatAuthorityScope::Container
+    {
+        SessionKind::Subsidiary
+    } else {
+        kind
+    };
+    let (alias, input) = apply_mode_route_for(context.mode, kind, input);
     let (mode, client) = match alias {
         Some(alias) => (
             context.mode,
@@ -112,6 +156,14 @@ mod tests {
         assert_eq!(
             dedicated_alias(ChatMode::Accountability),
             Some(ACCOUNTABILITY_AGENT)
+        );
+        assert_eq!(
+            dedicated_alias_for(ChatMode::ControlPlane, SessionKind::Subsidiary),
+            None
+        );
+        assert_eq!(
+            dedicated_alias_for(ChatMode::Accountability, SessionKind::Subsidiary),
+            None
         );
     }
 

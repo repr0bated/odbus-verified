@@ -8,19 +8,20 @@ category: ui
 
 # UI authoring
 
-Use Svelte, SvelteKit, Vite and the json-render Svelte renderer. A request to
-draw an interface can be fulfilled by composing existing registered elements;
-a request to change component implementation requires project file access.
-Keep those tasks distinct when checking grants. This skill does not select a
-chat mode, grant permissions, install tools, or authorize deployment.
+SvelteKit on Svelte 5 is the only supported UI framework. Use Vite and the
+json-render Svelte renderer (`@json-render/svelte`). A request to draw an
+interface can be fulfilled by composing existing registered elements; a request
+to change component implementation requires project file access. Keep those
+tasks distinct when checking grants. This skill does not select a chat mode,
+grant permissions, install tools, or authorize deployment.
 
 This stack and the preflight below apply to every user and every chat mode.
-Use only Svelte/SvelteKit, Vite and json-render's Svelte renderer for application
-UI code. All retained skill entrypoints are loaded as public guidance across
-modes. Apply their relevant advice within this application's stack.
-Do not add React/JSX/Next.js components,
-another renderer, or framework dependencies; use only guidance compatible with
-this stack. Each mode and caller retains its existing capabilities.
+When scaffolding application files, follow SvelteKit layout (`routes/+page.svelte`,
+components under `src/lib`). All retained skill entrypoints are loaded as public
+guidance across modes. Apply their relevant advice within this application's stack.
+Do not add React/JSX/Next.js components, plain-Svelte-only app shells outside
+SvelteKit, another renderer, or framework dependencies; use only guidance
+compatible with this stack. Each mode and caller retains its existing capabilities.
 
 The shared guide includes `svelte-code-writer`, `vite`, `core`, `remotion`,
 `remotion-best-practices`, `web-design-guidelines`, `building-components`,

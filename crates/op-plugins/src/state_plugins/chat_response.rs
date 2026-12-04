@@ -83,7 +83,18 @@ pub enum ResponseContent {
             description = "json-render Canvas spec validated against the sealed json_render Canvas profile [PII]",
             extend("x-opdbus-private" = true)
         )]
-        canvas: Option<serde_json::Map<String, serde_json::Value>>,
+        // Stored and sealed as `canvas`: renaming it would invalidate pinned
+        // records (deny_unknown_fields). In code it is the view.
+        #[serde(rename = "canvas")]
+        view: Option<serde_json::Map<String, serde_json::Value>>,
+        /// The same answer as an AI SDK (`ai` v7) UI message stream, for the `@ai-sdk/svelte`
+        /// client. Absent from older records, so their content hash is unchanged.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(
+            description = "AI SDK v7 UIMessageChunk stream for this answer: its text must equal `message`, its only data part is `data-spec` carrying `canvas` [PII]",
+            extend("x-opdbus-private" = true)
+        )]
+        ui_message_chunks: Vec<serde_json::Value>,
     },
     /// `request_clarification`: the agent needs more from the user.
     Clarification {
@@ -225,7 +236,8 @@ pub struct ChatTurn {
         description = "Sealed json_render schema hash the canvas was validated against",
         extend("readOnly" = true)
     )]
-    pub canvas_schema_hash: Option<String>,
+    #[serde(rename = "canvas_schema_hash")]
+    pub view_schema_hash: Option<String>,
     #[schemars(
         description = "The authored turn content [PII]",
         extend("readOnly" = true),
@@ -785,7 +797,7 @@ mod tests {
             crate::state_plugins::common::oscal::validate_subid(&schema.subids["__schema__"])
                 .is_ok()
         );
-        // The respond output carries canvas_schema_hash; the others do not.
+        // The respond output carries view_schema_hash; the others do not.
         let respond = serde_json::to_value(schema.methods["respond_to_user"].returns.as_ref())
             .unwrap()
             .to_string();

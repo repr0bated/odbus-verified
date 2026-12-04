@@ -12,7 +12,11 @@ ACT_KIT_LEDGER=${GOLDEN_KIT_LEDGER:-/var/lib/opdbus-release/slots.json}
 ACT_SV=${GOLDEN_SV:-sv}
 ACT_PREFIX=${GOLDEN_INSTALL_PREFIX:-}
 ACT_TABLE=${GOLDEN_ACTIVATE_TABLE:-}
-ACT_RESTART_WAIT=${GOLDEN_RESTART_WAIT:-30}
+ACT_RESTART_WAIT=${GOLDEN_RESTART_WAIT:-90}
+# op-grpc-bridge readiness (./check) observed at 5-12 min on antix1; give it its own wait.
+ACT_BRIDGE_RESTART_WAIT=${GOLDEN_BRIDGE_RESTART_WAIT:-1200}
+# How long to wait for the host FUSE views to be running and mounted before the bridge restarts.
+ACT_FUSE_READY_WAIT=${GOLDEN_FUSE_READY_WAIT:-180}
 ACT_GRANTS_SOURCE=${GOLDEN_GRANTS_SOURCE:-/etc/opdbus/capability-grants.json}
 ACT_GRANTS_PATH=${GOLDEN_GRANTS_PATH:-/dev/shm/opdbus/capability-grants.json}
 ACT_GRANTS_FRESH_WAIT=${GOLDEN_GRANTS_FRESH_WAIT:-30}
@@ -173,7 +177,7 @@ act_print_plan() {
     local rid src svc bin path health decision detail cur resolved cursha new newsha
     rid=$(act_release_id || true)
     src=$(act_artifact_dir)
-    printf 'plan: activate (stage release binaries from the live slot, flip services one at a time)\n'
+    printf 'plan: activate (stage release binaries + pinned 3tched.com UI from the live slot, flip services one at a time)\n'
     printf '  live slot: %s (commit %s, id %s)\n' "$LIVE" "$(act_state_field '.live.commit')" "$(act_state_field '.live.id')"
     printf '  release binaries from: %s\n' "$src"
     printf '  versioned install dir: %s/%s/bin  (only the binaries below; no target/, source or toolchain)\n' "$ACT_RELEASES" "${rid:-<no live slot>}"
@@ -182,6 +186,8 @@ act_print_plan() {
     printf '  boot projection: %s%s -> %s/%s/bin/opblob (stage-shm on boot)\n' "$ACT_PREFIX" "$ACT_OPBLOB" "$ACT_RELEASES" "${rid:-?}"
     printf '  admin-down FUSE views: stage live 3tched-fs and rewrite the conf pin only; never started, down file kept\n'
     act_print_grants_plan
+    act_print_ui_plan
+    act_print_web_entry_plan
     while IFS='|' read -r svc bin path health decision detail; do
         printf '\n  service %s: %s\n' "$svc" "$decision"
         printf '    reason: %s\n' "$detail"
@@ -252,10 +258,51 @@ act_project_opblob() {
     log "projected boot opblob: $path -> $new (previous ${prev:-absent}) sha256=$sha"
 }
 
+# act_restart_wait <service>: per-service `sv -w` bound.
+act_restart_wait() {
+    case "$1" in
+        op-grpc-bridge) printf '%s' "$ACT_BRIDGE_RESTART_WAIT" ;;
+        *) printf '%s' "$ACT_RESTART_WAIT" ;;
+    esac
+}
+
+# act_fuse_views_ready: the bridge does not become ready while the host FUSE
+# views are down, so every enabled, not administratively down view
+# (3tched-fs / threetched-fs) must be running (sv status) and mounted with a
+# readable 3tchedfs declaration before op-grpc-bridge is restarted.
+act_fuse_views_ready() {
+    local view svc dir deadline
+    deadline=$(( $(date +%s) + ACT_FUSE_READY_WAIT ))
+    for view in 3tchedFS threetched; do
+        case "$view" in
+            3tchedFS) svc=3tched-fs ;;
+            threetched) svc=threetched-fs ;;
+        esac
+        dir=$ACT_ENABLED_DIR/$svc
+        [ -f "$dir/conf" ] || continue
+        [ ! -e "$dir/down" ] || continue
+        until "$ACT_SV" status "$dir" 2>/dev/null | grep -q '^run:' &&
+            mountpoint -q "/run/mounts/$view" &&
+            timeout 10 jq -e '.format == "3tchedfs/1"' "/run/mounts/$view/.3tchedfs.json" >/dev/null 2>&1; do
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+                warn "$svc ($view) is not running and mounted after ${ACT_FUSE_READY_WAIT}s"
+                return 1
+            fi
+            sleep 3
+        done
+        log "FUSE view ready before bridge restart: $("$ACT_SV" status "$dir" | cut -d';' -f1)"
+    done
+}
+
 act_flip() {
     # act_flip <path> <target>: atomic replace of <path> with a symlink.
+    # Does not replace a real directory — callers that may hit a directory
+    # (dashboard-release first conversion) must move it aside first; see act_flip_ui.
     local path=$1 target=$2
     install -d -m 0755 -- "$(dirname -- "$path")"
+    if [ -d "$path" ] && [ ! -L "$path" ]; then
+        die "act_flip cannot replace directory $path; move it aside first (act_flip_ui)"
+    fi
     ln -sfn -- "$target" "$path.golden-new"
     mv -T -- "$path.golden-new" "$path"
 }
@@ -339,17 +386,23 @@ do_activate() {
     stamp=$(date +%Y%m%d-%H%M%S)
     pre=$ACT_RELEASES/pre-golden-$stamp/bin
     act_print_plan
-    # 1. stage only the binaries that will be swapped
+    # 1. stage only the binaries that will be swapped, plus the pinned GUI tree
     while IFS='|' read -r svc bin path health decision detail; do
         [ "$decision" = swap ] || continue
         act_excluded_binary "$bin" && die "refusing excluded binary $bin"
         act_stage_binary "$src" "$stage" "$bin"
     done < <(act_rows)
-    # Validate existing authority before any service flip; never generate grants.
+    act_stage_ui "$rid" "$(act_live_os)"
+    # Validate existing authority before any service/UI flip; never generate grants.
     if ! act_validate_grants; then
         act_write_ledger "$rid" "rolled-back:grants-validation" "$services"
         die "activation aborted: existing grants validation/Fresh failed; no services flipped"
     fi
+    # 2. flip UI before services so a failed service restart still rolls the GUI back
+    #    through the transaction journal (static assets need no op-web restart).
+    act_flip_ui "$rid"
+    # Named-host ingress map must be on the host before the new bridge binds :88.
+    act_ensure_browser_hostmap
     # 3. flip one service at a time
     while IFS='|' read -r svc bin path health decision detail; do
         [ "$decision" = swap ] || continue
@@ -364,9 +417,14 @@ do_activate() {
             prev=
         fi
         new=$stage/$bin
+        if [ "$svc" = op-grpc-bridge ] && ! act_fuse_views_ready; then
+            failed=$svc
+            warn "host FUSE views are not up; op-grpc-bridge not flipped"
+            break
+        fi
         log "flip $svc: $cur -> $new (previous ${prev:-none})"
         act_flip "$cur" "$new"
-        if "$ACT_SV" -w "$ACT_RESTART_WAIT" restart "$ACT_ENABLED_DIR/$svc" </dev/null && act_healthy "$svc" "$health"; then
+        if "$ACT_SV" -w "$(act_restart_wait "$svc")" restart "$ACT_ENABLED_DIR/$svc" </dev/null && act_healthy "$svc" "$health"; then
             sha=$(act_sha "$new")
             services=$(jq -c --arg s "$svc" --arg p "$cur" --arg t "$new" --arg prev "$prev" --arg sha "$sha" \
                 '. + [{service:$s,path:$p,target:$t,previous:$prev,sha256:$sha}]' <<<"$services")
@@ -382,6 +440,11 @@ do_activate() {
         die "activation failed (service: $failed); transaction owner must verify the complete restore"
     fi
     act_write_ledger "$rid" active "$services"
+    act_project_ui "$rid"
     act_project_opblob "$rid"
-    log "activation complete: release $rid; ledger $ACT_LEDGER"
+    # Owner, 2026-12-01: the only listener is the bridge and its door on
+    # 127.0.0.1:8090 and 10.0.0.2:8090. The plain-HTTP :8080 relay
+    # (op-web-entry) is no longer installed or enabled by activate; its
+    # restart wait also made every activation roll back.
+    log "activation complete: release $rid (binaries + UI); ledger $ACT_LEDGER"
 }

@@ -121,7 +121,7 @@ container has egress.
 
 The container bridge does not own the door tunnel: the seed's `bridge.env` leaves
 `OP_TUNNEL_DOOR` unset, so `op-grpc-bridge` only serves its own TLS door on
-`10.0.0.2:8090` (lo). Only the host sets `OP_TUNNEL_DOOR` and `OP_BROWSER_DOOR`.
+`10.0.0.2:8090` (lo). Only the host sets `OP_TUNNEL_DOOR` and `OP_BROWSER_INGRESS_LISTEN`.
 See `deploy/provisioning/README.md` for socket selection and existing-guest rollout.
 
 Base-OS fixes in the seed (antiX trixie rootfs, applied 2026-11-22):

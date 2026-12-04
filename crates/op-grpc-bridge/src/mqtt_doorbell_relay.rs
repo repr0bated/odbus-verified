@@ -50,6 +50,10 @@ fn mqtt_subprotocol(headers: &HeaderMap) -> bool {
 
 /// The browser authenticates to EMQX after this upgrade with its own SID1 or
 /// OIA1 MQTT password. Never inspect or log MQTT frames here.
+///
+/// Retired: EMQX is deprecated and the door no longer routes `/mqtt`
+/// (owner 2026-11-29). Kept until the module is removed with EMQX.
+#[allow(dead_code)]
 pub(crate) async fn upgrade(
     ws: WebSocketUpgrade,
     headers: HeaderMap,

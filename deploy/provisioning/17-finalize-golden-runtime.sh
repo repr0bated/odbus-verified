@@ -45,8 +45,65 @@ while IFS= read -r -d '' file; do
   case ${file##*/} in .manifest.json|*.blob) install -m 0644 "$file" "$staged/";; *) echo 'unexpected catalog member' >&2; exit 1;; esac
 done < <(find "$catalog" -mindepth 1 -maxdepth 1 -print0)
 [[ $(sha256sum "$staged/.manifest.json" | cut -d' ' -f1) == "$catalog_sha" ]] || exit 1
+# Guest browser UI: same SPA Golden staged into the build OS. Prefer the
+# kiroween pop-art manifest; accept the 3tched.com fallback name when present.
+# The container door serves CHAT_UI_DIR=/usr/local/share/op-browser-ui.
+ui_src=${GOLDEN_WORK:-/mnt/@opdbus-system-a}/usr/local/share/op-browser-ui
+ui_manifests=${GOLDEN_WORK:-/mnt/@opdbus-system-a}/usr/share/op-dbus/ui-manifests
+ui_manifest=
+ui_manifest_name=
+if [[ -f $ui_manifests/kiroween-ui.json ]]; then
+  ui_manifest=$ui_manifests/kiroween-ui.json
+  ui_manifest_name=kiroween-ui.json
+elif [[ -f $ui_manifests/3tched-ui.json ]]; then
+  ui_manifest=$ui_manifests/3tched-ui.json
+  ui_manifest_name=3tched-ui.json
+fi
+ui_tree_sha=
+if [[ -f $ui_src/index.html && -d $ui_src/assets && -n $ui_manifest ]]; then
+  jq -e '
+    (.format=="opdbus.kiroween-ui-repo.v1"
+      and .source.provider=="vendored"
+      and (.source.lockfile_sha256|test("^[0-9a-f]{64}$"))
+      and (.artifact.tree_sha256|test("^[0-9a-f]{64}$")))
+    or
+    (.format=="opdbus.3tched-ui-repo.v1"
+      and (.source.commit|test("^[0-9a-f]{40}$"))
+      and (.artifact.tree_sha256|test("^[0-9a-f]{64}$")))
+  ' "$ui_manifest" >/dev/null || { echo 'UI manifest failed schema contract' >&2; exit 1; }
+  install -d -m 0755 "$R/usr/local/share/op-browser-ui" "$R/usr/share/op-dbus/ui-manifests"
+  find "$R/usr/local/share/op-browser-ui" -mindepth 1 -maxdepth 1 -print0 2>/dev/null |
+    while IFS= read -r -d '' old; do rm -rf -- "$old"; done
+  cp -a -- "$ui_src/." "$R/usr/local/share/op-browser-ui/"
+  install -m 0644 "$ui_manifest" "$R/usr/share/op-dbus/ui-manifests/$ui_manifest_name"
+  ui_tree_sha=$(
+    CDPATH='' cd -- "$R/usr/local/share/op-browser-ui" &&
+      find . -type f ! -path './compliance' ! -path './compliance/*' -print | sort |
+      while IFS= read -r rel; do sha256sum -- "$rel"; done |
+      sha256sum | cut -d' ' -f1
+  )
+  [[ $ui_tree_sha == "$(jq -er .artifact.tree_sha256 "$ui_manifest")" ]] || {
+    echo 'guest UI tree differs from Golden manifest' >&2; exit 1
+  }
+  printf '%s\n' /usr/local/share/op-browser-ui >"$R/etc/op-dbus/env/CHAT_UI_DIR"
+  chmod 0600 "$R/etc/op-dbus/env/CHAT_UI_DIR"
+fi
+# chat-route: required guest responder binary (workspace crates/op-chat-interface).
+# Host Golden bin staging excludes it; this seed path is the delivery into Incus.
+[[ -x $artifacts/chat-route && ! -L $artifacts/chat-route ]] || {
+  echo 'chat-route missing from ARTIFACT_DIR; rebuild workspace with op-chat-interface' >&2
+  exit 1
+}
+install -m 0755 "$artifacts/chat-route" "$R/usr/local/bin/chat-route.new"
+chat_route_sha=$(sha256sum "$artifacts/chat-route" | cut -d' ' -f1)
+[[ $(sha256sum "$R/usr/local/bin/chat-route.new" | cut -d' ' -f1) == "$chat_route_sha" ]] || exit 1
+mv -T "$R/usr/local/bin/chat-route.new" "$R/usr/local/bin/chat-route"
+manifest=$(jq -c --arg sha "$chat_route_sha" '. + {"chat-route":{path:"/usr/local/bin/chat-route",sha256:$sha}}' <<<"$manifest")
 jq --argjson binaries "$manifest" --arg catalog_sha "$catalog_sha" --arg at "$(date -u +%FT%TZ)" \
-  '.binaries=$binaries | .catalog_manifest_sha256=$catalog_sha | .runtime_staged=true | .payload_prepared=true | .finalized_at=$at | .guest_readiness_verified=false' \
+  --arg ui_tree "${ui_tree_sha:-}" --arg chat_route "${chat_route_sha:-}" \
+  '.binaries=$binaries | .catalog_manifest_sha256=$catalog_sha | .runtime_staged=true | .payload_prepared=true | .finalized_at=$at | .guest_readiness_verified=false
+   | if $ui_tree != "" then .ui={guest_browser_ui:"/usr/local/share/op-browser-ui",tree_sha256:$ui_tree} else . end
+   | if $chat_route != "" then .chat_route={path:"/usr/local/bin/chat-route",sha256:$chat_route} else . end' \
   "$R/usr/share/op-dbus/golden-runtime.json" >"$R/usr/share/op-dbus/golden-runtime.json.new"
 mv -T "$R/usr/share/op-dbus/golden-runtime.json.new" "$R/usr/share/op-dbus/golden-runtime.json"
 sync -f "$seed"

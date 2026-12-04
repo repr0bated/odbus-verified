@@ -25,6 +25,10 @@ for c in /var/lib/incus/containers/*; do
 	install -d -o root -g root -m 0755 "/run/opdbus" "/run/opdbus/ct" \
 		"/run/opdbus/ct/$n" "/run/opdbus/ct/$n/lungs" "/run/opdbus/ct/$n/tunnel"
 	install -d -o root -g root -m 0755 "/run/opdbus/ct/$n/tunnel-browser" /run/opdbus/tunnel-browser
+	# Host door tunnel dir (the chatbot's `tunnel` disk source; the host
+	# bridge's OP_TUNNEL_SOCKET lives here). Missing after the 2026-12-01
+	# reboot, 3tchedChatbot could not start.
+	install -d -o root -g root -m 0755 /run/opdbus/tunnel
 	# The container's /dev/shm disk (shm) with the catalog mount target inside it.
 	install -d -o root -g root -m 0755 "/run/opdbus/shm"
 	install -d -o root -g root -m 1777 "/run/opdbus/shm/$n"

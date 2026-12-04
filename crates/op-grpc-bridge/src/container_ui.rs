@@ -1,6 +1,7 @@
 //! Optional container-owned browser assets. They are served on the container's
-//! own UI door (`container_ui_door.rs`) when `OP_UI_LISTEN` enables it, else on
-//! the identity door. No host HTTP listener, desktop, identity endpoint or
+//! own UI door (`container_ui_door.rs`) when `OP_UI_LISTEN` enables it (and the
+//! identity door hands browser requests to that same app), else on the
+//! identity door. No host HTTP listener, desktop, identity endpoint or
 //! credential injection.
 use std::path::{Path, PathBuf};
 use _3tched_fs::mounted::MountedNamespace;
@@ -67,8 +68,11 @@ pub(crate) fn assets(app: axum::Router) -> Result<axum::Router> {
     // The identity door still validates every credential and declared grant.
     let namespace = open_own_mount(&mount)?;
     namespace.verify()?;
-    Ok(app
-        .route_service("/", ServeFile::new(root.join("index.html")))
-        .route_service("/chat", ServeFile::new(root.join("index.html")))
-        .nest_service("/assets", ServeDir::new(root.join("assets"))))
+    // Static SvelteKit SPA (`fallback: 'index.html'`): every client route
+    // boots from index.html; the client router renders the page.
+    let index = root.join("index.html");
+    let app = ["/", "/chat", "/models", "/grpc", "/demo", "/gallery", "/preview"]
+        .into_iter()
+        .fold(app, |app, page| app.route_service(page, ServeFile::new(&index)));
+    Ok(app.nest_service("/assets", ServeDir::new(root.join("assets"))))
 }

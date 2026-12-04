@@ -43,6 +43,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     // Dynamic declarations use the sealer's verified, isolated capture, never
     // a runtime catalog pretending to be this binary's compiled contract.
+    // As with threetched, ai_sdk and chat_sdk methods are what their installed
+    // binary reports, captured here exactly as opblob seals them, so each
+    // sealed command has its compiled contract. Without the binary the build
+    // compiles none of them and dispatch refuses them. jev is declared in Rust.
+    for (capture, fallback, binary) in [
+        (
+            op_plugins::state_plugins::ai_sdk::prepare_schema_capture
+                as fn() -> Result<(), op_plugins::state_plugins::sdk_cli::PrepareError>,
+            op_plugins::state_plugins::ai_sdk::prepare_build_contract as fn(),
+            "/usr/local/libexec/op-dbus/sdk/ai-sdk",
+        ),
+        (
+            op_plugins::state_plugins::chat_sdk::prepare_schema_capture,
+            op_plugins::state_plugins::chat_sdk::prepare_build_contract,
+            "/usr/local/libexec/op-dbus/sdk/chat-sdk",
+        ),
+    ] {
+        println!("cargo:rerun-if-changed={binary}");
+        match capture() {
+            Ok(()) => {}
+            Err(op_plugins::state_plugins::sdk_cli::PrepareError::Unavailable(_)) => fallback(),
+            Err(op_plugins::state_plugins::sdk_cli::PrepareError::Failed(error)) => {
+                return Err(format!("capture sdk binary {binary}: {error}").into());
+            }
+        }
+    }
+    op_plugins::state_plugins::jev::prepare_build_contract();
     op_plugins::state_plugins::threetched::prepare_schema_capture()?;
     let registry = op_plugins::DefaultPluginRegistry::new(std::sync::Arc::new(
         op_state_store::MemoryStore::new(),

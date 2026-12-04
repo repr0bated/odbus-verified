@@ -223,8 +223,13 @@ impl Projects {
             }
             "get_context" => {
                 let _: GetContextInput = serde_json::from_value(args.clone())?;
+                let kind = session_kind(ctx).await?;
                 let selection = selection_or_default(ctx, &grants).await?;
-                return Ok(serde_json::to_value(
+                let context = if let Some(bound) = selection.bound.clone().filter(|bound| {
+                    crate::chat_mode_policy::bound_still_valid(bound, &grants, kind)
+                }) {
+                    crate::chat_mode_policy::tighten_bound_capabilities(bound, &grants)
+                } else {
                     resolve(
                         ctx,
                         &grants,
@@ -234,15 +239,22 @@ impl Projects {
                             personal_namespace: selection.personal_namespace,
                         },
                     )
-                    .await?,
-                )?);
+                    .await?
+                };
+                // The Models surface (picker) offers exactly what admission allows.
+                let context = op_plugins::state_plugins::project::GetContextOutput {
+                    allowed_modes: crate::chat_mode_policy::allowed_modes(&grants, kind),
+                    context,
+                };
+                return Ok(serde_json::to_value(context)?);
             }
             "select_context" => {
                 let input: SelectContextInput = serde_json::from_value(args.clone())?;
-                let selection = ChatContextSelection {
+                let mut selection = ChatContextSelection {
                     mode: input.mode,
                     project_id: input.project_id,
                     personal_namespace: input.personal_namespace,
+                    bound: None,
                 };
                 let context = resolve(
                     ctx,
@@ -254,6 +266,7 @@ impl Projects {
                     },
                 )
                 .await?;
+                selection.bound = Some(context.clone());
                 query(ctx, "?[session_id, document] <- [[$session, $document]] :put chat_context_selection {session_id => document}", json!({"session":session,"document":serde_json::to_string(&selection)?}), true).await?;
                 return Ok(serde_json::to_value(context)?);
             }
@@ -504,13 +517,15 @@ pub(crate) async fn session_kind(ctx: &BackendContext<'_>) -> Result<crate::chat
 /// The stored selection, or the session kind's default when none was made
 /// (Personal for an identity; never Personal for a subsidiary).
 async fn selection_or_default(ctx: &BackendContext<'_>, grants: &BTreeSet<String>) -> Result<ChatContextSelection> {
-    match stored_selection(ctx).await? {
-        Some(selection) => Ok(selection),
-        None => Ok(ChatContextSelection {
-            mode: crate::chat_mode_policy::default_mode(grants, session_kind(ctx).await?),
+    let kind = session_kind(ctx).await?;
+    let selection = match stored_selection(ctx).await? {
+        Some(selection) => selection,
+        None => ChatContextSelection {
+            mode: crate::chat_mode_policy::default_mode(grants, kind),
             ..ChatContextSelection::default()
-        }),
-    }
+        },
+    };
+    Ok(crate::chat_mode_policy::admitted_or_fallback(selection, grants, kind))
 }
 
 /// Modes this session may select and its default; the exchange point reads
@@ -548,7 +563,13 @@ async fn stored_selection(ctx: &BackendContext<'_>) -> Result<Option<ChatContext
 pub(crate) async fn current_chat_context(ctx: &BackendContext<'_>) -> Result<ResolvedChatContext> {
     ctx.runtime.authorize_nested(ctx.caller, "project", "get_context").await?;
     let grants = ctx.runtime.current_grants(ctx.caller).await?.into_iter().collect();
+    let kind = session_kind(ctx).await?;
     let selection = selection_or_default(ctx, &grants).await?;
+    if let Some(bound) = selection.bound {
+        if crate::chat_mode_policy::bound_still_valid(&bound, &grants, kind) {
+            return Ok(crate::chat_mode_policy::tighten_bound_capabilities(bound, &grants));
+        }
+    }
     resolve(ctx, &grants, ResolveContextInput {
         mode: selection.mode,
         project_id: selection.project_id,
@@ -586,6 +607,7 @@ async fn resolve(
         effective_capabilities: BTreeSet::new(),
         allowed_agents: BTreeSet::new(),
         selected_agent: None,
+        ..ResolvedChatContext::default()
     };
     let admitted: &[&str] = match input.mode {
         ChatMode::Project => {
@@ -601,7 +623,12 @@ async fn resolve(
             context.allowed_agents = project.allowed_agents;
             context.selected_agent = project.selected_agent;
             ctx.caller.authority.revalidate().await?;
-            return Ok(context);
+            return Ok(crate::chat_mode_policy::bind_at_pick(
+                context,
+                grants,
+                session_kind(ctx).await?,
+                &ctx.caller.principal_id,
+            ));
         }
         ChatMode::Personal => {
             context.memory_namespace = memory_namespace_for(
@@ -659,5 +686,10 @@ async fn resolve(
         .cloned()
         .collect();
     ctx.caller.authority.revalidate().await?;
-    Ok(context)
+    Ok(crate::chat_mode_policy::bind_at_pick(
+        context,
+        grants,
+        session_kind(ctx).await?,
+        &ctx.caller.principal_id,
+    ))
 }

@@ -81,6 +81,7 @@ libc = "0.2"
 libloading = "0.8"
 zeroize = "1"
 sha2 = { workspace = true }
+schemars = { workspace = true }
 blake3 = { workspace = true }
 ed25519-dalek = "2.2"
 
@@ -123,6 +124,8 @@ tokio-test = "0.4"
 tempfile = { workspace = true }
 serde_json = { workspace = true }
 rustls = { version = "0.23", features = ["aws_lc_rs"] }
+# Fake OpenFlow 1.5 switch for the openflow_methods tests.
+op-network = { path = "../op-network", features = ["fake-switch"] }
 
 [[bin]]
 name = "op-grpc-bridge"

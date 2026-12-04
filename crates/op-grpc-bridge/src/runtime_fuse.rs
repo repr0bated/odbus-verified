@@ -440,6 +440,11 @@ struct FuseExecutor {
 }
 
 impl LocalExecutor for FuseExecutor {
+    /// A running chat turn publishes its live buffer to this mount's caller.
+    /// The operation id is the one this mount allocated for the descriptor.
+    fn progress(&self, operation_id: uuid::Uuid) -> Option<Vec<u8>> {
+        crate::chat_stream::snapshot(operation_id)
+    }
     fn authorize(&self, plugin: &str, method: &str, declaration: &MethodDecl) -> Result<(), LungsError> {
         self.handle.block_on(async {
             self.caller.authority.revalidate().await.map_err(|_| LungsError::Refused("native mounted identity changed".into()))?;
@@ -519,7 +524,9 @@ fn runtime_error(error: &RuntimeError, operation: uuid::Uuid) -> LungsError {
         ))
     } else if error.is_denied() {
         LungsError::Refused(format!("method admission refused; operation_id={operation}"))
-    } else if error.failed_before_effect() || error.is_unsupported() {
+    } else if error.failed_before_effect() {
+        LungsError::Unsupported(format!("method_failed_before_effect; operation_id={operation}"))
+    } else if error.is_unsupported() {
         LungsError::Unsupported(format!("method not admitted; operation_id={operation}"))
     } else {
         LungsError::OutcomeUnknown(format!(

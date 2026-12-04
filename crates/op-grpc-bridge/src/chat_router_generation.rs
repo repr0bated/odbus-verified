@@ -48,8 +48,8 @@ pub(crate) struct NativeGenerationRequest {
 
 pub(crate) trait NativeGenerationAdmission: Send + Sync {
     /// Canonical SID1 payload to forward in native transport metadata.
-    /// Legacy test admissions return `None`; production admissions must carry
-    /// the projection-owned credential.
+    /// Callers without the projection-owned credential fail closed before a
+    /// native connection is opened.
     fn sealed_identity(&self) -> Option<&str> {
         None
     }
@@ -138,6 +138,8 @@ impl std::fmt::Display for NativeErrorCode {
 pub(crate) enum NativeGenerationError {
     #[error("invalid native generation request: {0}")]
     InvalidRequest(&'static str),
+    #[error("native gateway did not authenticate the identity before prompt delivery")]
+    IdentityAcknowledgmentMissing,
     #[error("native generation transport failed")]
     Transport,
     #[error("native generation timed out")]
@@ -202,11 +204,91 @@ impl Drop for NativeGenerationTask {
     }
 }
 
+struct TransportAdmission {
+    token: String,
+    identity_session: String,
+    guard: TransportAdmissionGuard,
+}
+
+enum TransportAdmissionGuard {
+    Registered(crate::native_generation_admission::NativeGenerationTicket),
+    #[cfg(test)]
+    Fixture,
+}
+
+impl TransportAdmission {
+    async fn register(request: &NativeGenerationRequest) -> Result<Self, NativeGenerationError> {
+        let sealed_identity = request
+            .sealed_identity
+            .as_deref()
+            .ok_or(NativeGenerationError::IdentityAcknowledgmentMissing)?;
+        let ticket = crate::native_generation_admission::register(
+            sealed_identity,
+            &request.native_session_id,
+            &request.agent_alias,
+            request.expected_provider.as_deref(),
+            request.expected_model.as_deref(),
+        )
+        .await
+        .map_err(|_| NativeGenerationError::IdentityAcknowledgmentMissing)?;
+        Ok(Self {
+            token: ticket.token().to_owned(),
+            identity_session: ticket.identity_session().to_owned(),
+            guard: TransportAdmissionGuard::Registered(ticket),
+        })
+    }
+
+    fn acknowledge(
+        &self,
+        request: &NativeGenerationRequest,
+        provider: &str,
+        model: &str,
+    ) -> Result<(), NativeGenerationError> {
+        match &self.guard {
+            TransportAdmissionGuard::Registered(_ticket) => {
+                crate::native_generation_admission::acknowledge(
+                    &self.token,
+                    &request.native_session_id,
+                    &request.agent_alias,
+                    provider,
+                    model,
+                )
+                .map_err(|_| NativeGenerationError::IdentityAcknowledgmentMissing)
+            }
+            #[cfg(test)]
+            TransportAdmissionGuard::Fixture => Ok(()),
+        }
+    }
+
+    #[cfg(test)]
+    fn fixture() -> Self {
+        Self {
+            token: "11111111-1111-4111-8111-111111111111".to_owned(),
+            identity_session: "22222222-2222-4222-8222-222222222222".to_owned(),
+            guard: TransportAdmissionGuard::Fixture,
+        }
+    }
+}
+
 async fn run_native(
+    request: NativeGenerationRequest,
+    cancel_rx: oneshot::Receiver<()>,
+    events_tx: mpsc::Sender<NativeGenerationEvent>,
+) -> Result<NativeGenerationTerminal, NativeGenerationError> {
+    let admission = TransportAdmission::register(&request).await?;
+    run_native_admitted(request, cancel_rx, events_tx, admission).await
+}
+
+async fn run_native_admitted(
     request: NativeGenerationRequest,
     mut cancel_rx: oneshot::Receiver<()>,
     events_tx: mpsc::Sender<NativeGenerationEvent>,
+    admission: TransportAdmission,
 ) -> Result<NativeGenerationTerminal, NativeGenerationError> {
+    let sealed_identity = request
+        .sealed_identity
+        .as_deref()
+        .ok_or(NativeGenerationError::IdentityAcknowledgmentMissing)?;
     let url = ws_url(&request)?;
     let mut handshake = url.into_client_request().map_err(|_| {
         NativeGenerationError::InvalidRequest("failed to construct WebSocket request")
@@ -226,12 +308,25 @@ async fn run_native(
             .headers_mut()
             .insert("Authorization", authorization);
     }
-    if let Some(sealed_identity) = request.sealed_identity.as_deref() {
-        let header = sid1_header_value(sealed_identity)?;
-        handshake
-            .headers_mut()
-            .insert("x-opdbus-sealed-id-bin", header);
-    }
+    let header = sid1_header_value(sealed_identity)?;
+    handshake
+        .headers_mut()
+        .insert("x-opdbus-sealed-id-bin", header);
+    let mut token_header = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(
+        &admission.token,
+    )
+    .map_err(|_| NativeGenerationError::InvalidRequest("invalid admission metadata"))?;
+    token_header.set_sensitive(true);
+    handshake
+        .headers_mut()
+        .insert("x-opdbus-generation-admission", token_header);
+    let session_header = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(
+        &admission.identity_session,
+    )
+    .map_err(|_| NativeGenerationError::InvalidRequest("invalid identity session metadata"))?;
+    handshake
+        .headers_mut()
+        .insert("x-opdbus-identity-session", session_header);
     if let Some(trace_id) = request.before_prompt.trace_id() {
         let header = trace_id
             .parse()
@@ -277,36 +372,54 @@ async fn run_native(
     let mut events = 0usize;
     let session_start = recv_message(&mut socket, &mut cancel_rx, deadline).await?;
     let session_start = parse_json_frame(session_start)?;
-    // Upstream assigns its own session id and has no stateless marker; a
-    // resumed session with history would still leak context, so refuse it.
     if session_start.get("type").and_then(Value::as_str) != Some("session_start")
+        || session_start.get("session_id").and_then(Value::as_str)
+            != Some(request.native_session_id.as_str())
         || session_start.get("resumed").and_then(Value::as_bool) != Some(false)
         || session_start.get("message_count").and_then(Value::as_u64) != Some(0)
+        || session_start
+            .get("stateless_generation")
+            .and_then(Value::as_u64)
+            != Some(1)
     {
         let _ = close_socket(&mut socket).await;
         return Err(NativeGenerationError::Terminal(NativeErrorCode::Protocol));
     }
     let connected = parse_json_frame(recv_message(&mut socket, &mut cancel_rx, deadline).await?)?;
-    if connected.get("type").and_then(Value::as_str) != Some("connected") {
+    if connected.get("type").and_then(Value::as_str) != Some("connected")
+        || connected
+            .get("stateless_generation")
+            .and_then(Value::as_u64)
+            != Some(1)
+    {
         let _ = close_socket(&mut socket).await;
         return Err(NativeGenerationError::Terminal(NativeErrorCode::Protocol));
     }
     // Stateless ACK must authenticate a forwarded SID1 and retain the
     // selection the bridge admitted before prompt release.
-    if !identity_ack_is_authenticated(request.sealed_identity.is_some(), &connected) {
+    if !identity_ack_is_authenticated(&connected) {
         let _ = close_socket(&mut socket).await;
-        return Err(NativeGenerationError::Terminal(NativeErrorCode::Protocol));
+        return Err(NativeGenerationError::IdentityAcknowledgmentMissing);
     }
+    let bound_provider = bounded_label(connected.get("provider"))
+        .ok_or(NativeGenerationError::Terminal(NativeErrorCode::Protocol))?;
+    let bound_model = bounded_label(connected.get("model"))
+        .ok_or(NativeGenerationError::Terminal(NativeErrorCode::Protocol))?;
     if let Err(error) = verify_selection(
         &request,
-        connected.get("provider").and_then(Value::as_str),
-        connected.get("model").and_then(Value::as_str),
+        Some(&bound_provider),
+        Some(&bound_model),
     ) {
         let _ = close_socket(&mut socket).await;
         return Err(error);
     }
-    // Upstream does not re-verify SID1; identity stays enforced by bridge
-    // admission before this loopback, bearer-authenticated connection.
+    if let Err(error) = admission.acknowledge(&request, &bound_provider, &bound_model) {
+        let _ = close_socket(&mut socket).await;
+        return Err(error);
+    }
+    // The gateway prepared this exact one-use route through its pidfd-bound
+    // Lungs connection, and the bridge registry just acknowledged that exact
+    // prepared route. Recheck the turn owner before releasing the prompt.
     tokio::select! {
         _ = &mut cancel_rx => {
             let _ = close_socket(&mut socket).await;
@@ -434,12 +547,8 @@ async fn run_native(
                 }
                 let provider = bounded_label(value.get("provider"));
                 let model = bounded_label(value.get("model"));
-                // Upstream reports the provider family, not the profile, so
-                // only the model is comparable.
-                if request
-                    .expected_model
-                    .as_deref()
-                    .is_some_and(|expected| model.as_deref() != Some(expected))
+                if provider.as_deref() != Some(bound_provider.as_str())
+                    || model.as_deref() != Some(bound_model.as_str())
                 {
                     return Err(NativeGenerationError::Terminal(NativeErrorCode::Protocol));
                 }
@@ -514,6 +623,8 @@ fn chat_router_connection_failure(
                 Some(b"stateless_generation_invalid_session") => "invalid_session",
                 Some(b"stateless_generation_identity_rejected") => "identity_rejected",
                 Some(b"stateless_generation_identity_required") => "identity_required",
+                Some(b"stateless_generation_admission_required") => "admission_required",
+                Some(b"stateless_generation_admission_rejected") => "admission_rejected",
                 Some(b"stateless_generation_unavailable") => "generation_unavailable",
                 _ => "unspecified",
             };
@@ -559,12 +670,11 @@ fn sid1_header_value(
     Ok(header)
 }
 
-fn identity_ack_is_authenticated(identity_forwarded: bool, connected: &Value) -> bool {
-    !identity_forwarded
-        || connected
-            .get("identity_authenticated")
-            .and_then(Value::as_str)
-            == Some("SID1")
+fn identity_ack_is_authenticated(connected: &Value) -> bool {
+    connected
+        .get("identity_authenticated")
+        .and_then(Value::as_str)
+        == Some("SID1")
 }
 
 async fn send_json<S>(
@@ -708,6 +818,13 @@ fn validate_request(request: &NativeGenerationRequest) -> Result<(), NativeGener
             "bearer token exceeds bound",
         ));
     }
+    #[cfg(not(test))]
+    crate::chat_router_runtime::validate_root_exclusive_loopback_endpoint(&request.endpoint)
+        .map_err(|_| {
+            NativeGenerationError::InvalidRequest(
+                "endpoint is not a root-exclusive loopback origin",
+            )
+        })?;
     Ok(())
 }
 
@@ -807,6 +924,25 @@ mod tests {
         tungstenite::handshake::server::{Request, Response},
     };
 
+    fn spawn_fixture(
+        request: NativeGenerationRequest,
+    ) -> Result<NativeGenerationTask, NativeGenerationError> {
+        validate_request(&request)?;
+        let (cancel, cancel_rx) = oneshot::channel();
+        let (event_tx, events) = mpsc::channel(64);
+        let join = tokio::spawn(run_native_admitted(
+            request,
+            cancel_rx,
+            event_tx,
+            TransportAdmission::fixture(),
+        ));
+        Ok(NativeGenerationTask {
+            cancel: Some(cancel),
+            events,
+            join: Some(join),
+        })
+    }
+
     fn request(endpoint: String) -> NativeGenerationRequest {
         NativeGenerationRequest {
             endpoint,
@@ -816,7 +952,7 @@ mod tests {
             prompt: "hello".to_string(),
             expected_provider: Some("fixture-provider".to_string()),
             expected_model: Some("fixture-model".to_string()),
-            sealed_identity: None,
+            sealed_identity: Some("fixture-sid1".to_string()),
             before_prompt: Arc::new(AllowAdmission),
         }
     }
@@ -990,6 +1126,7 @@ mod tests {
                         serde_json::json!({
                             "type":"connected", "stateless_generation":1,
                             "provider":"fixture-provider", "model":"fixture-model",
+                            "identity_authenticated":"SID1",
                         })
                         .to_string(),
                     ))
@@ -1002,7 +1139,7 @@ mod tests {
                 "message":"private-prompt https://private.example/",
             }).to_string())).await.unwrap();
             });
-        let error = NativeGenerationTask::spawn(request(format!("http://{address}")))
+        let error = spawn_fixture(request(format!("http://{address}")))
             .unwrap()
             .wait()
             .await
@@ -1016,17 +1153,33 @@ mod tests {
     }
 
     #[test]
-    fn identity_ack_is_required_when_sid1_was_forwarded() {
+    fn identity_ack_is_always_required() {
         assert!(identity_ack_is_authenticated(
-            true,
             &serde_json::json!({"identity_authenticated":"SID1"})
         ));
         assert!(!identity_ack_is_authenticated(
-            true,
             &serde_json::json!({"identity_authenticated":"none"})
         ));
-        assert!(!identity_ack_is_authenticated(true, &serde_json::json!({})));
-        assert!(identity_ack_is_authenticated(false, &serde_json::json!({})));
+        assert!(!identity_ack_is_authenticated(&serde_json::json!({})));
+    }
+
+    #[tokio::test]
+    async fn production_spawn_refuses_missing_sid1_before_connect() {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut missing = request(format!("http://{address}"));
+        missing.sealed_identity = None;
+        assert!(matches!(
+            NativeGenerationTask::spawn(missing).unwrap().wait().await,
+            Err(NativeGenerationError::IdentityAcknowledgmentMissing)
+        ));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
     }
 
     #[test]
@@ -1059,6 +1212,21 @@ mod tests {
                     "Bearer fixture-token"
                 );
                 assert_eq!(
+                    request.headers().get("x-opdbus-sealed-id-bin").unwrap(),
+                    "fixture-sid1"
+                );
+                assert_eq!(
+                    request
+                        .headers()
+                        .get("x-opdbus-generation-admission")
+                        .unwrap(),
+                    "11111111-1111-4111-8111-111111111111"
+                );
+                assert_eq!(
+                    request.headers().get("x-opdbus-identity-session").unwrap(),
+                    "22222222-2222-4222-8222-222222222222"
+                );
+                assert_eq!(
                     request.headers().get("sec-websocket-protocol").unwrap(),
                     WS_PROTOCOL
                 );
@@ -1080,7 +1248,7 @@ mod tests {
             ))
             .await
             .unwrap();
-            sink.send(Message::Text(r#"{"type":"connected","stateless_generation":1,"provider":"fixture-provider","model":"fixture-model"}"#.into()))
+            sink.send(Message::Text(r#"{"type":"connected","stateless_generation":1,"provider":"fixture-provider","model":"fixture-model","identity_authenticated":"SID1"}"#.into()))
                 .await
                 .unwrap();
             assert!(matches!(
@@ -1100,7 +1268,7 @@ mod tests {
                 .unwrap();
             sink.send(Message::Text(r#"{"type":"done","full_response":"hello","provider":"fixture-provider","model":"fixture-model","input_tokens":2,"output_tokens":3,"tokens_used":5}"#.into())).await.unwrap();
         });
-        let mut task = NativeGenerationTask::spawn(request(format!("http://{address}"))).unwrap();
+        let mut task = spawn_fixture(request(format!("http://{address}"))).unwrap();
         let mut text = String::new();
         while let Some(NativeGenerationEvent::TextDelta { delta }) = task.recv_event().await {
             text.push_str(&delta);
@@ -1135,13 +1303,13 @@ mod tests {
             ))
             .await
             .unwrap();
-            sink.send(Message::Text(r#"{"type":"connected","stateless_generation":1,"provider":"fixture-provider","model":"fixture-model"}"#.into()))
+            sink.send(Message::Text(r#"{"type":"connected","stateless_generation":1,"provider":"fixture-provider","model":"fixture-model","identity_authenticated":"SID1"}"#.into()))
                 .await
                 .unwrap();
             let _ = stream.next().await;
             sink.send(Message::Text(r#"{"type":"approval_request","request_id":"secret","tool":"secret","arguments_summary":"secret"}"#.into())).await.unwrap();
         });
-        let terminal = NativeGenerationTask::spawn(request(format!("http://{address}")))
+        let terminal = spawn_fixture(request(format!("http://{address}")))
             .unwrap()
             .wait()
             .await;
@@ -1172,7 +1340,7 @@ mod tests {
             let (mut sink, mut stream) = socket.split();
             let _ = stream.next().await;
             sink.send(Message::Text(r#"{"type":"session_start","session_id":"native-fixture-session","resumed":false,"message_count":0,"stateless_generation":1}"#.into())).await.unwrap();
-            sink.send(Message::Text(r#"{"type":"connected","stateless_generation":1,"provider":"fixture-provider","model":"fixture-model"}"#.into()))
+            sink.send(Message::Text(r#"{"type":"connected","stateless_generation":1,"provider":"fixture-provider","model":"fixture-model","identity_authenticated":"SID1"}"#.into()))
                 .await
                 .unwrap();
             let _ = stream.next().await;
@@ -1180,7 +1348,7 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let terminal = NativeGenerationTask::spawn(request(format!("http://{address}")))
+        let terminal = spawn_fixture(request(format!("http://{address}")))
             .unwrap()
             .wait()
             .await;
@@ -1208,7 +1376,7 @@ mod tests {
             .unwrap();
             tokio::time::sleep(Duration::from_secs(2)).await;
         });
-        let mut task = NativeGenerationTask::spawn(request(format!("http://{address}"))).unwrap();
+        let mut task = spawn_fixture(request(format!("http://{address}"))).unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
         task.cancel();
         assert!(matches!(
@@ -1242,7 +1410,7 @@ mod tests {
                     .unwrap_or(false)
             );
         });
-        let terminal = NativeGenerationTask::spawn(request(format!("http://{address}")))
+        let terminal = spawn_fixture(request(format!("http://{address}")))
             .unwrap()
             .wait()
             .await;
@@ -1272,7 +1440,7 @@ mod tests {
             let (mut sink, mut stream) = socket.split();
             let _ = stream.next().await;
             sink.send(Message::Text(r#"{"type":"session_start","session_id":"native-fixture-session","resumed":false,"message_count":0,"stateless_generation":1}"#.into())).await.unwrap();
-            sink.send(Message::Text(r#"{"type":"connected","stateless_generation":1,"provider":"wrong","model":"fixture-model"}"#.into())).await.unwrap();
+            sink.send(Message::Text(r#"{"type":"connected","stateless_generation":1,"provider":"wrong","model":"fixture-model","identity_authenticated":"SID1"}"#.into())).await.unwrap();
             assert!(
                 tokio::time::timeout(Duration::from_millis(200), stream.next())
                     .await
@@ -1280,7 +1448,7 @@ mod tests {
                     .unwrap_or(false)
             );
         });
-        let terminal = NativeGenerationTask::spawn(request(format!("http://{address}")))
+        let terminal = spawn_fixture(request(format!("http://{address}")))
             .unwrap()
             .wait()
             .await;
@@ -1316,7 +1484,7 @@ mod tests {
                 )))
                 .await;
         });
-        let terminal = NativeGenerationTask::spawn(request(format!("http://{address}")))
+        let terminal = spawn_fixture(request(format!("http://{address}")))
             .unwrap()
             .wait()
             .await;
@@ -1347,7 +1515,7 @@ mod tests {
             let (mut sink, mut stream) = socket.split();
             let _ = stream.next().await;
             sink.send(Message::Text(r#"{"type":"session_start","session_id":"native-fixture-session","resumed":false,"message_count":0,"stateless_generation":1}"#.into())).await.unwrap();
-            sink.send(Message::Text(r#"{"type":"connected","stateless_generation":1,"provider":"fixture-provider","model":"fixture-model"}"#.into())).await.unwrap();
+            sink.send(Message::Text(r#"{"type":"connected","stateless_generation":1,"provider":"fixture-provider","model":"fixture-model","identity_authenticated":"SID1"}"#.into())).await.unwrap();
             let _ = stream.next().await;
             for _ in 0..66 {
                 sink.send(Message::Text(r#"{"type":"chunk","content":"x"}"#.into()))
@@ -1356,7 +1524,7 @@ mod tests {
             }
             let _ = tokio::time::timeout(Duration::from_secs(2), stream.next()).await;
         });
-        let mut task = NativeGenerationTask::spawn(request(format!("http://{address}"))).unwrap();
+        let mut task = spawn_fixture(request(format!("http://{address}"))).unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
             while task.events.len() < 64 {
                 tokio::task::yield_now().await;
@@ -1392,7 +1560,7 @@ mod tests {
                 let _ = socket.next().await;
                 for frame in [
                     serde_json::json!({"type":"session_start","session_id":"native-fixture-session","resumed":false,"message_count":0,"stateless_generation":1}),
-                    serde_json::json!({"type":"connected","stateless_generation":1,"provider":"fixture-provider","model":"fixture-model"}),
+                    serde_json::json!({"type":"connected","stateless_generation":1,"provider":"fixture-provider","model":"fixture-model","identity_authenticated":"SID1"}),
                 ] {
                     socket.send(Message::Text(frame.to_string())).await.unwrap();
                 }
@@ -1418,7 +1586,7 @@ mod tests {
                 socket.send(Message::Text(done)).await.unwrap();
             });
             let mut task =
-                NativeGenerationTask::spawn(request(format!("http://{address}"))).unwrap();
+                spawn_fixture(request(format!("http://{address}"))).unwrap();
             tokio::time::timeout(Duration::from_secs(5), async {
                 let mut output = String::new();
                 while let Some(NativeGenerationEvent::TextDelta { delta }) = task.recv_event().await {

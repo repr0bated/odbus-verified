@@ -1,0 +1,17 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "rust-fmt-on-save",
+      "description": "Run cargo fmt on a Rust source file after Kiro saves it.",
+      "enabled": true,
+      "trigger": "PostFileSave",
+      "matcher": "\\.rs$",
+      "action": {
+        "type": "command",
+        "command": "cargo fmt -- {{filePath}}"
+      },
+      "timeout": 60
+    }
+  ]
+}

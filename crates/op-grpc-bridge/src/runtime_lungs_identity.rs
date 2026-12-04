@@ -92,7 +92,7 @@ pub(super) struct ProcessIdentity {
 impl ProcessIdentity {
     pub(super) fn current() -> Result<Self> { Self::read(std::process::id()) }
 
-    fn read(pid: u32) -> Result<Self> {
+    pub(super) fn read(pid: u32) -> Result<Self> {
         ensure!(pid > 0, "peer process is unavailable");
         let start_ticks = read_start_ticks(pid)?;
         let namespace = |name| -> Result<NamespaceIdentity> {
@@ -113,7 +113,7 @@ impl ProcessIdentity {
         self.user_namespace == other.user_namespace && self.pid_namespace == other.pid_namespace
     }
 
-    fn revalidate(&self) -> Result<()> {
+    pub(super) fn revalidate(&self) -> Result<()> {
         ensure!(Self::read(self.pid)? == *self, "peer process changed");
         Ok(())
     }
@@ -163,43 +163,6 @@ pub(super) struct LungsIdentity {
     binding: OnceLock<PinnedBinding>,
     bootstrap: tokio::sync::Mutex<()>,
     bound: tokio::sync::Notify,
-}
-
-/// Browser Accept connections use the same kernel and committed-volume proof as lungs,
-/// but never publish a D-Bus binding or select the configured host identity.
-pub(crate) struct BrowserWaiterIdentity {
-    host: Arc<ProcessIdentity>,
-    catalog_dir: PathBuf,
-    state_dir: String,
-    identity_store: Arc<op_cozo_store::CozoGraphShuttle>,
-}
-
-impl BrowserWaiterIdentity {
-    pub(crate) fn new(catalog_dir: PathBuf, state_dir: String,
-        identity_store: Arc<op_cozo_store::CozoGraphShuttle>) -> Result<Self> {
-        Ok(Self { host: Arc::new(ProcessIdentity::current()?), catalog_dir, state_dir, identity_store })
-    }
-}
-
-#[async_trait::async_trait]
-impl op_tunnel_mux::WaiterIdentity<String> for BrowserWaiterIdentity {
-    async fn identify(&self, stream: &tokio::net::UnixStream) -> Result<op_tunnel_mux::WaiterProof<String>> {
-        let peer = LungsIdentity::capture(stream, self.host.clone(), self.catalog_dir.clone(),
-            self.state_dir.clone(), self.identity_store.clone())?;
-        let binding = tokio::time::timeout(NEGOTIATION_TIMEOUT, peer.current_binding(true))
-            .await.context("browser peer identification timed out")??;
-        let container = require_browser_container(binding)?;
-        peer.revalidate_peer()?;
-        Ok(op_tunnel_mux::WaiterProof { key: container.session_id,
-            revalidate: Box::new(move || peer.revalidate_peer().is_ok() && container.init.revalidate().is_ok()) })
-    }
-}
-
-fn require_browser_container(binding: Binding) -> Result<ContainerBinding> {
-    match binding {
-        Binding::Host => anyhow::bail!("host process has no container binding"),
-        Binding::Container(container) => Ok(container),
-    }
 }
 
 fn host_binding(cmdline: &[u8]) -> Result<Binding> {
@@ -258,7 +221,7 @@ impl LungsIdentity {
         crate::identity_receiver::verify_bound_registry(bound).await
     }
 
-    async fn container_binding(&self, sled: &ContainerIdentitySled, browser: bool) -> Result<ContainerBinding> {
+    async fn container_binding(&self, sled: &ContainerIdentitySled) -> Result<ContainerBinding> {
         self.revalidate_peer()?;
         ensure!(sled.active && sled.is_anchored(), "identity is not active");
         ensure!(sled.expires_at.is_none_or(|expiry| expiry == 0 || expiry > chrono::Utc::now().timestamp()),
@@ -274,7 +237,7 @@ impl LungsIdentity {
             init.revalidate()?;
             Ok(init)
         };
-        let init = if browser && sled.org_relation.as_ref().is_some_and(|r|
+        let init = if sled.org_relation.as_ref().is_some_and(|r|
             r.kind == op_plugins::state_plugins::identity_sled::OrgRelationKind::Subsidiary)
         {
             crate::runtime_identity_owner::lxd_subsidiary::pin_browser_init(
@@ -344,24 +307,24 @@ impl LungsIdentity {
             self.revalidate_peer()?;
             return host_binding(&cmdline);
         }
-        let mut candidate = self.find_container_binding(browser).await?;
+        let mut candidate = self.find_container_binding().await?;
         if candidate.is_none() && !browser {
             // The sled volume is authoritative: adopt unindexed volumes once.
             let adopted = crate::runtime_identity_owner::adopt_identity_volumes(self.identity_store.clone()).await?;
             if adopted > 0 {
                 crate::runtime_identity::recover_startup(self.identity_store.clone(), self.catalog_dir.clone()).await?;
                 self.revalidate_peer()?;
-                candidate = self.find_container_binding(false).await?;
+                candidate = self.find_container_binding().await?;
             }
         }
         committed_binding(candidate)
     }
 
-    async fn find_container_binding(&self, browser: bool) -> Result<Option<ContainerBinding>> {
+    async fn find_container_binding(&self) -> Result<Option<ContainerBinding>> {
         let sessions = self.sessions().await?;
         let mut candidate = None;
         for sled in sessions.iter().filter(|sled| sled.active && sled.is_anchored()) {
-            if let Ok(binding) = self.container_binding(sled, browser).await {
+            if let Ok(binding) = self.container_binding(sled).await {
                 ensure!(candidate.is_none(), "peer has no unique identity container");
                 candidate = Some(binding);
             }
@@ -388,6 +351,24 @@ impl LungsIdentity {
         }).await.context("lungs identity bootstrap timed out")
     }
 
+    pub(super) async fn browser_session_id(&self) -> Result<String> {
+        self.wait_bound().await?;
+        let pinned = self.binding.get().context("lungs identity is not bound")?;
+        let Binding::Container(binding) = &pinned.target else {
+            anyhow::bail!("host lungs connection cannot receive a browser socket");
+        };
+        self.revalidate_native_binding().await?;
+        let session_id = pinned
+            .identity
+            .read()
+            .map_err(|_| anyhow::anyhow!("bound identity poisoned"))?
+            .claims()
+            .session_id
+            .clone();
+        ensure!(session_id == binding.session_id, "lungs browser identity changed");
+        Ok(session_id)
+    }
+
     pub(super) async fn caller(self: &Arc<Self>) -> Result<VerifiedCaller> {
         let pinned = self.binding.get().context("lungs identity is not bound")?;
         let identity = pinned.identity.read().map_err(|_| anyhow::anyhow!("bound identity poisoned"))?.clone();
@@ -405,7 +386,7 @@ impl LungsIdentity {
                 let sled = self.sessions().await?.into_iter()
                     .find(|sled| sled.session_id == binding.session_id)
                     .context("identity container disappeared")?;
-                let current = self.container_binding(&sled, false).await?;
+                let current = self.container_binding(&sled).await?;
                 ensure!(*binding == current, "identity container binding changed");
             }
         }
@@ -504,18 +485,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn browser_waiter_refuses_host_peers() {
-        assert!(host_binding(b"/usr/bin/host-client\0").and_then(require_browser_container).is_err());
-    }
-
-    #[test]
-    fn browser_waiter_refuses_host_forkproxy() {
+    fn host_forkproxy_has_no_container_binding() {
         assert!(host_binding(b"/usr/bin/lxd\0forkproxy\0").is_err());
-    }
-
-    #[test]
-    fn browser_waiter_refuses_unmatched_container_peer() {
-        assert!(committed_binding(None).and_then(require_browser_container).is_err());
     }
 
     #[test]

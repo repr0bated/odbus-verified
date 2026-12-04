@@ -11,7 +11,8 @@ use super::persistence::{LedgerAction, LedgerRecord, PersistentCore};
 use super::projection::validate_scope;
 use super::*;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct OperationState {
     plugin_id: String,
     method: String,
@@ -37,6 +38,13 @@ pub struct MethodOperation {
     operation_id: String,
     owner: StateScope,
     state: OperationState,
+}
+
+impl OperationState {
+    /// The durable attempt that caused this operation's later records.
+    pub(super) fn attempt_hash(&self) -> &str {
+        &self.attempt.event_hash
+    }
 }
 
 impl MethodOperation {
