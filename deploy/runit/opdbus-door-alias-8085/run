@@ -1,7 +1,0 @@
-#!/bin/sh
-# Plain-port alias (spec browser-lungs-handoff 2b): 10.0.0.2:8085 -> the bridge's :8085
-# alias listener (OP_BROWSER_ALIAS_LISTEN, default <ingress-ip>:8085). No SNI, no label:
-# the bridge pushes to the identity that claimed 8085 at RegisterBrowserReceiver (first wins).
-# For the container named by a label use https://<label>.perspective.3tched.com:8080/.
-exec 2>&1
-exec socat TCP-LISTEN:8085,bind=10.0.0.2,reuseaddr,fork TCP:100.96.0.9:8085

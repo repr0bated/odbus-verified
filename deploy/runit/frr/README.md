@@ -34,14 +34,15 @@ Decoy (`cf-mesh` netns) needs `/usr/local/sbin/mesh-routes` after WARP is up
 `mesh-wg` and `100.96.0.0/12 via 192.168.250.2` so Mesh-sourced packets to
 `10.0.0.1` are not dropped by strict reverse-path filter.
 
-## Door alias 10.0.0.2:8080 (owner, 2026-12-01)
+## Browser entry 10.0.0.2:8080 (owner, 2026-12-03)
 
-Every container's UI is `https://<label>.perspective.3tched.com:8080/`,
-`<label>` = session_id AES-encrypted under /etc/op-dbus/secrets/browser-label.key.
-`*.perspective.3tched.com` resolves to 10.0.0.2, so 10.0.0.2:8080 is the alias
-for all of them: runit `opdbus-door-alias-8080` passes TLS through (SNI intact)
-to the bridge's label entry (OP_BROWSER_INGRESS_LISTEN, still 100.96.0.5:8080).
-`opdbus-door-alias-443` does the same on 10.0.0.2:443, so
-`https://<label>.perspective.3tched.com/` needs no port (owner).
-The plain-HTTP relay `op-web-entry` is down (/etc/sv/op-web-entry/down).
-Next bridge restart: set OP_BROWSER_INGRESS_LISTEN=10.0.0.2:8080 and drop the alias.
+The identity is the container; 127.0.0.1 is that container's localhost. Each
+identity's UI is `https://<label>.perspective.3tched.com:8080/`, `<label>` =
+its session_id AES-encrypted under /etc/op-dbus/secrets/browser-label.key;
+`*.perspective.3tched.com` resolves to 10.0.0.2. The host bridge itself binds
+the shared entry (`/etc/op-dbus/env/OP_BROWSER_INGRESS_LISTEN` = 10.0.0.2:8080)
+and pushes the untouched socket over that identity's lungs connection to its
+door on 127.0.0.1:8443, where TLS ends. No socat, no mux, no plain-HTTP relay:
+`opdbus-door-alias-{8080,443,8085}` and `op-web-entry` are unlinked from
+runsvdir (dirs kept with `down`). Page, chat POST and its streamed chunks all
+use that one origin.
