@@ -324,7 +324,16 @@ impl StatePlugin for ThreetchedPlugin {
         VERSION
     }
     fn schema(&self) -> Option<PluginSchema> {
-        Some(threetched_schema().subsidiary(|_| false))
+        // The picker (owner, 2026-12-04): a subsidiary may read the model
+        // profiles and read or set its own agent's `model_provider`. The host
+        // scopes those three calls to the caller's own agent (`runtime_chat`).
+        let schema = threetched_schema();
+        let picker: std::collections::BTreeSet<String> = ["config.get", "config.list", "config.set"]
+            .iter()
+            .filter_map(|method| schema.methods.get(*method))
+            .filter_map(|method| method.required_capability.clone())
+            .collect();
+        Some(schema.subsidiary(|capability| picker.contains(capability)))
     }
     async fn calculate_diff(
         &self,

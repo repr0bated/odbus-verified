@@ -249,6 +249,7 @@ impl ChatRuntime {
                     .as_ref()
                     .context("sealed threetched discovery descriptor is absent")?;
                 let source = serde_json::from_value(serde_json::to_value(source)?)?;
+                let args = &own_agent_threetched_args(ctx, method, args).await?;
                 let guard = Arc::new(ChatRouterRuntimeClient::selection_guard().await);
                 ctx.runtime
                     .authorize_nested(ctx.caller, "threetched", method)
@@ -263,6 +264,9 @@ impl ChatRuntime {
                 .map_err(|error| {
                     RuntimeError::unknown(error).with_guard(Box::new(guard.clone()))
                 })?;
+                if method == "config.set" && sets_agent_model_provider(args) {
+                    restart_zeroclaw_gateway().await;
+                }
                 let mut outcome = unchanged(ctx, result);
                 outcome.guard = Some(Box::new(guard));
                 Ok(outcome)
@@ -1329,6 +1333,77 @@ async fn subsidiary_agent_alias(ctx: &BackendContext<'_>) -> Result<Option<Strin
     };
     let id = uuid::Uuid::parse_str(scope.native_uuid()).context("invalid subsidiary native UUID")?;
     Ok(Some(format!("subsidiary_{}", id.simple())))
+}
+
+/// The picker's native ZeroClaw calls name the caller's own agent `@self`. The
+/// host substitutes the agent that answers this identity's SDK chat (its own
+/// subsidiary agent, else `dashboard`, as `sdk_model_reply`). A subsidiary may
+/// only list the model profiles and read or set its own agent's
+/// `model_provider`; anything else in the host's ZeroClaw config is refused.
+async fn own_agent_threetched_args(
+    ctx: &BackendContext<'_>,
+    method: &str,
+    args: &Value,
+) -> Result<Value, RuntimeError> {
+    let subsidiary = subsidiary_agent_alias(ctx).await.map_err(RuntimeError::before_effect)?;
+    let own = subsidiary.clone().unwrap_or_else(|| "dashboard".to_owned());
+    let mut args = args.clone();
+    if let Some(items) = args.get_mut("arguments").and_then(Value::as_array_mut) {
+        for item in items.iter_mut() {
+            if let Some(text) = item.as_str().filter(|text| text.starts_with("agents.@self.")) {
+                *item = Value::String(text.replacen("@self", &own, 1));
+            }
+        }
+    }
+    if subsidiary.is_none() {
+        return Ok(args);
+    }
+    let arguments = args.get("arguments").and_then(Value::as_array);
+    let first = arguments.and_then(|items| items.first()).and_then(Value::as_str).unwrap_or("");
+    let own_provider = format!("agents.{own}.model_provider");
+    let profiles = json!(["providers.models"]);
+    let admitted = match method {
+        "config.list" => {
+            (args.get("--filter") == Some(&profiles) || args.get("-f") == Some(&profiles))
+                && args.get("--secrets").and_then(Value::as_bool) != Some(true)
+                && arguments.is_none_or(|items| items.is_empty())
+        }
+        "config.get" => {
+            arguments.is_some_and(|items| items.len() == 1)
+                && (first == own_provider
+                    || (first.starts_with("providers.models.") && first.ends_with(".model")))
+        }
+        "config.set" => arguments.is_some_and(|items| items.len() == 2) && first == own_provider,
+        _ => false,
+    };
+    if !admitted {
+        return Err(RuntimeError::denied(
+            "a subsidiary may list model profiles and read or set only its own agent's model_provider",
+        ));
+    }
+    Ok(args)
+}
+
+fn sets_agent_model_provider(args: &Value) -> bool {
+    args.get("arguments")
+        .and_then(Value::as_array)
+        .and_then(|items| items.first())
+        .and_then(Value::as_str)
+        .is_some_and(|path| path.starts_with("agents.") && path.ends_with(".model_provider"))
+}
+
+/// ZeroClaw's running gateway keeps its config in memory; a CLI `config set`
+/// changes only the file. Under runit there is no daemon supervisor behind
+/// `/admin/reload`, so ZeroClaw's own answer is to restart the process.
+async fn restart_zeroclaw_gateway() {
+    match tokio::process::Command::new("/usr/bin/sv")
+        .args(["-w", "60", "restart", "/etc/sv/threetched-gateway"])
+        .status()
+        .await
+    {
+        Ok(status) if status.success() => {}
+        outcome => tracing::warn!(?outcome, "threetched gateway restart after config.set did not complete"),
+    }
 }
 
 pub(super) async fn chat_agent_alias(

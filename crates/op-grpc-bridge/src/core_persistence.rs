@@ -633,6 +633,15 @@ impl PersistentCore {
         // write replaces it.
         const CHAT_ROUTER_R399_BLOB: &str = "24189cff333c4b56c93f038796649e6f03591aaae87489cb134287d7a09093ca";
         const CHAT_ROUTER_PICKER_ALLOWED_CONTRACT: &str = "16aa98e37cd7151bc1fb8d397c8c74d8d1106867ece436fc0183da29bd94c83b";
+        // Native ZeroClaw picker (2026-12-04, picker-native-zeroclaw-20261204).
+        // chat_router changes only the Models surface (`schema` and `purpose`
+        // in the `ui_surfaces` default and example: picker:2 on `threetched`
+        // config methods); every field type is unchanged. Hashes from opblob
+        // seal-plugins of the live blob `a6aacc6e…` and of this source (op_blob
+        // state_contract_hash; the live one reproduces PICKER_ALLOWED). A tree
+        // pinned in 399/395 stays valid verbatim until a normal write replaces it.
+        const CHAT_ROUTER_LIVE_A6AACC6E_BLOB: &str = "a6aacc6e7ce453596866bda1d260d9f86d3e13f1d11d9a9e9af094d62c02e808";
+        const CHAT_ROUTER_NATIVE_PICKER_CONTRACT: &str = "50623d1eb38ca0888d1d4fdac83b30bee6691688d146a2fe71e2ff42039796c3";
         let selected = catalog
             .plugin(plugin_id)
             .context("plugin absent from admitted catalog")?;
@@ -657,6 +666,11 @@ impl PersistentCore {
                 || (persisted_projection && plugin_id == "chat_router"
                     && contract == CHAT_ROUTER_PICKER_ALLOWED_CONTRACT
                     && matches!(expected, CHAT_ROUTER_R399_BLOB | CHAT_ROUTER_PICKER_CONTRACT
+                        | CHAT_ROUTER_R395_BLOB | CHAT_ROUTER_R395_CONTRACT))
+                || (persisted_projection && plugin_id == "chat_router"
+                    && contract == CHAT_ROUTER_NATIVE_PICKER_CONTRACT
+                    && matches!(expected, CHAT_ROUTER_LIVE_A6AACC6E_BLOB | CHAT_ROUTER_PICKER_ALLOWED_CONTRACT
+                        | CHAT_ROUTER_R399_BLOB | CHAT_ROUTER_PICKER_CONTRACT
                         | CHAT_ROUTER_R395_BLOB | CHAT_ROUTER_R395_CONTRACT))
                 || (persisted_projection && plugin_id == "project"
                     && contract == PROJECT_PICKER_CONTRACT
