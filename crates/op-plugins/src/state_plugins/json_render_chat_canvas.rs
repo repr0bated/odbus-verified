@@ -5,8 +5,12 @@
 //! exact export in `json_render_chat_canvas_contract.rs`, and this module
 //! turns it into the sealed `chat_canvas_profile` field and its validator.
 //! It is distinct from `canvas_profile`, the interactive Gemma workspace
-//! profile, and it admits no actions, bindings or state: a chat canvas is a
-//! static composition.
+//! profile, and it admits no actions, events or writable state. The one dynamic
+//! form it admits is a read-only live-state binding: a prop value may be
+//! `{"$state": "/plugins/<plugin_id>/<object_path>"}` (owner, 2026-12-01: a view
+//! served from schema needs state to be accurate). It resolves against the
+//! chatbot's own feed, which holds only what the mount discloses to the
+//! identity, so a binding can show nothing that is not already there.
 use super::ComponentDecl;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -228,6 +232,30 @@ impl ChatCanvasValidator {
     /// IDs, closed declared props, children by ID, and one tree reachable
     /// from the root with no cycle, shared child or orphan.
     pub fn validate(&self, spec: &Value) -> Result<()> {
+        self.validate_with_pending(spec, &super::pending::PendingCompositeLayer::default())
+    }
+
+    /// Same as [`Self::validate`], but also admits per-identity pending
+    /// composites flagged `pending-review` for the same generation turn.
+    pub fn validate_with_pending(
+        &self,
+        spec: &Value,
+        pending: &super::pending::PendingCompositeLayer,
+    ) -> Result<()> {
+        let mut pending_props = BTreeMap::new();
+        let sealed: BTreeSet<String> = self.props.keys().cloned().collect();
+        let allowed = super::pending::admitted_names(sealed, pending);
+        for entry in pending.list() {
+            ensure!(
+                entry.review_flag == super::pending::PENDING_REVIEW_FLAG,
+                "pending composite missing pending-review flag"
+            );
+            super::pending::validate_expansion(&entry.expansion, &allowed)?;
+            let validator = jsonschema::validator_for(&entry.props_schema)
+                .map_err(|_| anyhow::anyhow!("invalid pending composite props schema"))?;
+            pending_props.insert(entry.name.clone(), validator);
+        }
+
         let root_object = spec.as_object().context("Canvas must be an object")?;
         ensure!(
             root_object.len() == 2
@@ -268,9 +296,10 @@ impl ChatCanvasValidator {
             let validator = self
                 .props
                 .get(name)
+                .or_else(|| pending_props.get(name))
                 .with_context(|| format!("Invalid Canvas component: {name}"))?;
             ensure!(
-                object["props"].is_object() && validator.is_valid(&object["props"]),
+                props_valid(validator, &object["props"])?,
                 "Invalid Canvas component: {name}"
             );
             if let Some(children) = object.get("children") {
@@ -284,14 +313,14 @@ impl ChatCanvasValidator {
             }
         }
         let mut seen = BTreeSet::new();
-        let mut pending = vec![(root, 0u64)];
-        while let Some((id, depth)) = pending.pop() {
+        let mut walk = vec![(root, 0u64)];
+        while let Some((id, depth)) = walk.pop() {
             ensure!(
                 depth <= self.profile.max_depth && seen.insert(id) && elements.contains_key(id),
                 "Canvas graph is missing a child, cyclic, shared, or too deep"
             );
             if let Some(children) = elements[id].get("children").and_then(Value::as_array) {
-                pending.extend(
+                walk.extend(
                     children
                         .iter()
                         .filter_map(Value::as_str)
@@ -305,6 +334,63 @@ impl ChatCanvasValidator {
         );
         Ok(())
     }
+}
+
+/// Root of every read-only binding: the chatbot's feed tree.
+pub const STATE_BINDING_ROOT: &str = "/plugins/";
+const MAX_STATE_POINTER: usize = 512;
+
+/// Props are valid against the component's sealed schema, where each
+/// read-only binding stands for whatever value the feed holds: schema errors
+/// located exactly at a binding are not the composition's errors.
+fn props_valid(validator: &jsonschema::Validator, props: &Value) -> Result<bool> {
+    if !props.is_object() {
+        return Ok(false);
+    }
+    let mut probe = props.clone();
+    let mut bound = BTreeSet::new();
+    collect_bindings(&mut probe, String::new(), &mut bound)?;
+    if bound.is_empty() {
+        return Ok(validator.is_valid(props));
+    }
+    Ok(validator
+        .iter_errors(&probe)
+        .all(|error| bound.contains(&error.instance_path.to_string())))
+}
+
+fn collect_bindings(value: &mut Value, at: String, bound: &mut BTreeSet<String>) -> Result<()> {
+    match value {
+        Value::Object(map) => {
+            if map.keys().any(|key| key.starts_with('$')) {
+                let pointer = map.get("$state").and_then(Value::as_str);
+                ensure!(
+                    map.len() == 1 && pointer.is_some_and(valid_state_pointer),
+                    "Canvas props may only bind read-only live state ({{\"$state\": \"/plugins/...\"}})"
+                );
+                *value = Value::Null;
+                bound.insert(at);
+                return Ok(());
+            }
+            for (key, child) in map.iter_mut() {
+                let segment = key.replace('~', "~0").replace('/', "~1");
+                collect_bindings(child, format!("{at}/{segment}"), bound)?;
+            }
+        }
+        Value::Array(items) => {
+            for (index, child) in items.iter_mut().enumerate() {
+                collect_bindings(child, format!("{at}/{index}"), bound)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn valid_state_pointer(pointer: &str) -> bool {
+    pointer.len() > STATE_BINDING_ROOT.len()
+        && pointer.len() <= MAX_STATE_POINTER
+        && pointer.starts_with(STATE_BINDING_ROOT)
+        && !pointer.chars().any(char::is_control)
 }
 
 fn valid_id(id: &str) -> Result<()> {
@@ -332,9 +418,9 @@ mod tests {
         json!({
             "root": "page",
             "elements": {
-                "page": {"type": "container", "props": {"className": null}, "children": ["title", "metric"]},
-                "title": {"type": "heading", "props": {"text": "Proposal", "level": 2}},
-                "metric": {"type": "stat", "props": {"label": "Nodes", "value": "4", "unit": null, "trend": null}}
+                "page": {"type": "Stack", "props": {"direction": "vertical", "gap": "md", "align": "stretch", "justify": "start", "className": null}, "children": ["title", "metric"]},
+                "title": {"type": "Heading", "props": {"text": "Proposal", "level": "h2"}, "children": []},
+                "metric": {"type": "Badge", "props": {"text": "Nodes: 4", "variant": "secondary"}, "children": []}
             }
         })
     }
@@ -373,6 +459,36 @@ mod tests {
     #[test]
     fn accepts_a_catalog_composition() {
         validator().validate(&sample()).unwrap();
+    }
+
+    #[test]
+    fn admits_read_only_live_state_bindings_only() {
+        let validator = validator();
+        let (id, prop) = sample()["elements"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .find_map(|(id, element)| {
+                element["props"]
+                    .as_object()
+                    .and_then(|props| props.iter().find(|(_, v)| v.is_string()).map(|(k, _)| (id.clone(), k.clone())))
+            })
+            .expect("sample has a string prop");
+        let mut bound = sample();
+        bound["elements"][&id]["props"][&prop] = json!({"$state": "/plugins/net/~1org~1opdbus~1plugins~1net"});
+        validator.validate(&bound).unwrap();
+        for refused in [
+            json!({"$bindState": "/plugins/net/x"}),
+            json!({"$state": "/secrets/x"}),
+            json!({"$state": "/plugins/"}),
+            json!({"$state": "/plugins/net/x", "$else": 1}),
+            json!({"$cond": {"$state": "/plugins/net/x"}, "$then": "a", "$else": "b"}),
+            json!({"$template": "${/plugins/net/x}"}),
+        ] {
+            let mut spec = sample();
+            spec["elements"][&id]["props"][&prop] = refused.clone();
+            assert!(validator.validate(&spec).is_err(), "{refused}");
+        }
     }
 
     #[test]

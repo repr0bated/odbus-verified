@@ -1,7 +1,7 @@
 # Demo stage
 
 Owner decision, 2026-10-31. This is the stage for the Meta Global AI
-Developer Hackathon, Startup track. **Code is not ready.** This file is the
+Developer Hackathon, Jeremy Hobson's personal project. **Code is not ready.** This file is the
 script and the rules check. It is not a live run, and it is not a submission.
 
 ## The demo
@@ -70,7 +70,7 @@ returned 403. If that PDF adds a requirement, the PDF wins.
 
 | Rule | Fit of this stage |
 |---|---|
-| Startup track. Judged on technical execution and whether it holds up in production. One project, one track. | The appliance is the production frame. The judged product is tag routing plus the generated CMS. Designated contact: Jeremy Hobson. |
+| Personal project. Judged on technical execution and whether it holds up in production. One project. | The appliance is the production frame. The judged product is tag routing plus the generated CMS. Designated contact: Jeremy Hobson. |
 | Submission 4 November 2026, 9:00 PM ET (02:00 UTC on 5 November). | A stage script does not meet the deadline. The working demo and the video are still required. |
 | Impact, 30%. Who it helps, and whether it fits a theme. | A small firm uses a CMS whose actions are tagged and receipted. That fits "Build for Your World." The impact is the generated app, which is not ready. |
 | Use of Meta AI tooling, 25%. Creative use of Meta's models, past a basic call. | The judged model step is Muse Spark (`muse-spark-1.3` at `https://api.meta.ai/v1`) writing the CMS spec. The renderer only draws what that call returned. A hand-written spec does not score this. The chat router's Qwen model does not score this. A model-list call from this host on 2026-10-31 failed before any completion (`URLError`). Do not swap in another model. |

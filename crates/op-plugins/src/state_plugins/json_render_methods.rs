@@ -489,6 +489,7 @@ impl JsonRenderMethods {
         let mut lines = vec![
             "You are a UI generator. Prefer promoted active-catalog compositions when the caller supplies them; otherwise use the manifest-pinned json-render reference catalog.".to_string(),
             format!("Renderer target: {}.", serde_json::to_value(config.default_renderer)?.as_str().unwrap_or("unknown")),
+            "Host is SvelteKit on Svelte 5 with @json-render/svelte. Emit json-render specs only (not JSX/React). When scaffolding app files, use SvelteKit layout: routes/+page.svelte and components under src/lib.".into(),
             match mode {
                 PromptMode::Standalone => "Return RFC 6902 JSON Patch as JSONL without prose.".into(),
                 PromptMode::Inline => "Respond briefly, then place RFC 6902 JSON Patch JSONL in a spec code fence.".into(),
@@ -630,7 +631,7 @@ mod tests {
             ("get_config", json!({})),
             (
                 "set_config",
-                json!({"config":{"expose_catalog":true,"expose_prompt_surface":true,"schema_mode":"strict","default_renderer":"react"}}),
+                json!({"config":{"expose_catalog":true,"expose_prompt_surface":true,"schema_mode":"strict","default_renderer":"sveltekit"}}),
             ),
             ("get_health", json!({})),
             ("list_tools", json!({})),
@@ -685,8 +686,8 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|renderer| renderer["id"] == "react"
-                    && renderer["package_name"] == "@json-render/react")
+                .any(|renderer| renderer["id"] == "sveltekit"
+                    && renderer["package_name"] == "@json-render/svelte")
         );
         let health = &outputs["get_health"];
         assert_eq!(health["status"], "catalog_snapshot");
@@ -709,8 +710,10 @@ mod tests {
             );
         }
         let prompt = outputs["build_prompt_surface"]["prompt"].as_str().unwrap();
-        assert_eq!(outputs["build_prompt_surface"]["renderer"], "react");
-        assert!(prompt.contains("Renderer target: react."));
+        assert_eq!(outputs["build_prompt_surface"]["renderer"], "sveltekit");
+        assert!(prompt.contains("Renderer target: sveltekit."));
+        assert!(prompt.contains("SvelteKit on Svelte 5"));
+        assert!(prompt.contains("Emit json-render specs only (not JSX/React)"));
         assert!(prompt.contains("Button: props="));
         assert!(prompt.contains("Runtime JSON Schema:"));
         for action in actions {
@@ -858,23 +861,26 @@ mod tests {
             );
         }
 
-        service
-            .dispatch(
-                "set_config",
-                &json!({"config":{
-                    "expose_catalog":true,"expose_prompt_surface":true,
-                    "schema_mode":"strict","default_renderer":"react-native"
-                }}),
-            )
-            .await
-            .unwrap();
+        // React Native navigation actions are no longer a supported target.
         let native = json!({"spec":{"root":"root","elements":{"root":{
             "type":"Button","props":{"label":"Open","variant":null,"disabled":null},
             "children":[],"on":{"press":{"action":"push","params":{"screen":"detail"}}}
         }}}});
         assert_eq!(
             service.dispatch("validate_spec", &native).await.unwrap()["valid"],
-            true
+            false
+        );
+        assert!(
+            service
+                .dispatch(
+                    "set_config",
+                    &json!({"config":{
+                        "expose_catalog":true,"expose_prompt_surface":true,
+                        "schema_mode":"strict","default_renderer":"react"
+                    }})
+                )
+                .await
+                .is_err()
         );
     }
 
@@ -889,7 +895,7 @@ mod tests {
                     "set_config",
                     &json!({"config":{
                         "expose_catalog":false,"expose_prompt_surface":false,
-                        "schema_mode":"standard","default_renderer":"react"
+                        "schema_mode":"standard","default_renderer":"sveltekit"
                     }}),
                 )
                 .await
@@ -966,7 +972,7 @@ mod tests {
                     "set_config",
                     &json!({"config":{
                         "expose_catalog":true,"expose_prompt_surface":true,
-                        "schema_mode":"strict","default_renderer":"react-pdf","extra":true
+                        "schema_mode":"strict","default_renderer":"react","extra":true
                     }})
                 )
                 .await
@@ -1026,7 +1032,7 @@ mod tests {
                 "set_config",
                 &json!({"config":{
                     "expose_catalog":false,"expose_prompt_surface":false,
-                    "schema_mode":"standard","default_renderer":"react"
+                    "schema_mode":"standard","default_renderer":"sveltekit"
                 }}),
             )
             .await

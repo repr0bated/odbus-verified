@@ -1,0 +1,13 @@
+{
+  "name": "sdk-surface",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "description": "Generates an SDK package's surface from its own TypeScript declarations at build time.",
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "typescript-json-schema": "0.68.0"
+  }
+}

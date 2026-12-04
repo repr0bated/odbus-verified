@@ -2,12 +2,12 @@
 
 > How these methods reach the identity: sealed blob → 3tchedFS operation file → call → receipt. See [`DEV-CYCLE.md`](DEV-CYCLE.md).
 
-The drop-in is the existing 3tched UI generator, repurposed: the same spec
+The drop-in is the existing UI generator, repurposed: the same spec
 pipeline that renders the web UI also renders into consumer apps (team chat
 first), and every action it exposes is governed by the new compliance
 routing, policy and enforcement.
 
-Marked **existing** (3tched today, used through its interfaces) or **new**
+Marked **existing** (the identity layer today, used through its interfaces) or **new**
 (built and judged in this repository).
 
 ## 1. What the generator does today (existing)
@@ -98,7 +98,7 @@ model to components the destination supports.
 
 | Adapter | Inbound | Outbound | Identity of the user |
 |---|---|---|---|
-| team chat | slash command, app mention, button, modal submit (outbound client connection to the homeserver: no public inbound URL) | Matrix message messages in thread | chat user mapped to a 3tched principal; unmapped users get read-only answers |
+| team chat | slash command, app mention, button, modal submit (outbound client connection to the homeserver: no public inbound URL) | Matrix message messages in thread | chat user mapped to an identity-layer principal; unmapped users get read-only answers |
 
 Adapters are thin: parse the event, look up the principal, hand the request to
 the router, render the reply. All decisions happen in routing, policy and
@@ -129,7 +129,7 @@ Strapi, Wagtail, Ghost, Decap) as a feature checklist and data-model source —
 content types and fields, relations, roles, draft/review/publish, versioning,
 media, webhooks — and **generates its own backend**:
 
-- A generated CMS is a 3tched-native definition: content types are schemas,
+- A generated CMS is an identity-layer-native definition: content types are schemas,
   promoted to a sealed plugin; content lives in Cozo through MutationEngine;
   every create/edit/publish is a receipted mutation; policy, redaction and
   approvals apply at write time; the UI comes from the existing generator.

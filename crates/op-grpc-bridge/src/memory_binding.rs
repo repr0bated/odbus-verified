@@ -77,6 +77,7 @@ pub(crate) fn bind_args(
     {
         bail!("memory identity metadata is owned by the verified session");
     }
+    let personal_root = context.personal_memory_namespace.as_deref();
     let namespace = match (context.mode, args.get("namespace").and_then(|v| v.as_str())) {
         // Personal mode: a bare sub-name selects a user-defined partition
         // under the principal. A path is not a name.
@@ -86,6 +87,27 @@ pub(crate) fn bind_args(
                 "{}personal/{requested}",
                 namespace_prefix_for_session(&context.session_id)
             )
+        }
+        // Container-scoped ControlPlane also admits the bound personal root
+        // or a bare personal sub-name under this session.
+        (ChatMode::ControlPlane, Some(requested))
+            if personal_root.is_some() && !requested.contains('/') =>
+        {
+            validate_personal_namespace(requested)?;
+            format!(
+                "{}personal/{requested}",
+                namespace_prefix_for_session(&context.session_id)
+            )
+        }
+        (_, Some(requested)) if personal_root == Some(requested) => requested.to_owned(),
+        (_, Some(requested))
+            if personal_root.is_some_and(|root| {
+                requested
+                    .strip_prefix(root)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            }) =>
+        {
+            requested.to_owned()
         }
         // The exact bound namespace is fine to repeat.
         (_, Some(requested)) if requested == context.memory_namespace => {
@@ -121,6 +143,10 @@ pub(crate) fn bind_args(
 pub(crate) fn visible_namespace(context: &ResolvedChatContext, name: &str) -> bool {
     name == PIECES_NAMESPACE
         || name == context.memory_namespace
+        || context
+            .personal_memory_namespace
+            .as_deref()
+            .is_some_and(|root| name == root || name.starts_with(&format!("{root}/")))
         || name.starts_with(&namespace_prefix_for_session(&context.session_id))
 }
 
@@ -163,6 +189,7 @@ mod tests {
             effective_capabilities: BTreeSet::new(),
             allowed_agents: BTreeSet::new(),
             selected_agent: None,
+            ..ResolvedChatContext::default()
         }
     }
 
@@ -366,5 +393,40 @@ mod tests {
                 .value,
             identity.value
         );
+    }
+
+    #[test]
+    fn container_control_plane_may_use_bound_personal_memory() {
+        let mut ui = context(
+            ChatMode::ControlPlane,
+            "session/sess/control_plane",
+            false,
+        );
+        ui.personal_memory_namespace = Some("session/sess/personal".into());
+        let mut args = serde_json::json!({"key": "k", "value": "v", "namespace": "notes"});
+        assert_eq!(
+            bind_args("memory_store", &ui, &mut args).unwrap(),
+            "session/sess/personal/notes"
+        );
+        let mut root = serde_json::json!({"key": "k", "value": "v", "namespace": "session/sess/personal"});
+        assert_eq!(
+            bind_args("memory_store", &ui, &mut root).unwrap(),
+            "session/sess/personal"
+        );
+        let mut listing = serde_json::json!({"namespaces": [
+            {"name": "session/sess/personal"},
+            {"name": "session/sess/control_plane"},
+            {"name": "session/other/personal"}
+        ]});
+        filter_listing(&ui, &mut listing);
+        let names: Vec<&str> = listing["namespaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"session/sess/personal"));
+        assert!(names.contains(&"session/sess/control_plane"));
+        assert!(!names.contains(&"session/other/personal"));
     }
 }

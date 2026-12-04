@@ -1,0 +1,14 @@
+{
+  "$schema": "./browser-ingress-hosts.schema.json",
+  "format": "opdbus.browser-ingress-hosts.v1",
+  "listen": "0.0.0.0:88",
+  "unmatched": "encrypted_sni_label",
+  "hosts": [
+    {
+      "host": "kiroween.3tched.com",
+      "session_id": "9f8cb45a-7462-3ad1-1f6f-900f9b4a4efd",
+      "principal_id": "8e5c6d49-20f9-385e-6930-a3aa01a64d76",
+      "container": "kiroween"
+    }
+  ]
+}

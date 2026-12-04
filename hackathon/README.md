@@ -10,8 +10,8 @@ receipt, and anchored on a blockchain so anyone can verify *who did what,
 under what authority, and what actually happened* without trusting the agent
 or its operator.
 
-Built for the Meta Model API hackathon (Startup Track — judged on a working
-product) by Jeremy Hobson, founder of 3tched.
+Built for the Meta Model API hackathon as Jeremy Hobson's personal project,
+judged on a working product.
 
 > **The method is the blob — the identity acts only through 3tchedFS.**
 > Every method is a plugin schema sealed into a blob. The identity's own
@@ -45,7 +45,7 @@ on-chain.
 
 ## Goals — the new, judged product
 
-The identity platform (3tched) existed before the hackathon and is used only
+The pre-existing identity layer existed before the hackathon and is used only
 through its interfaces. The **new development, built and judged here**, is:
 
 1. **Compliance routing** — a business's requirements become an OSCAL profile;
@@ -92,7 +92,7 @@ published interfaces (see [docs/3TCHED-RESOURCES.md](docs/3TCHED-RESOURCES.md)).
 | Rule enforcement: OSCAL rules → capability grants, budgets, OpenFlow policy; refusals with reasons | bridge per-call capability check, `openflow` / `ovsdb_bridge`, router budgets |
 | Policy engine and policy documents (approvals, redaction, retention) | `schema_tag_registry` policies, `routing_decision`, `elevation` |
 | Drop-in consumer app: team chat first (Matrix/Element) | chat path to Meta's model, identity receipts |
-| Business declarations (starting with a Florida LLC) | — |
+| Business declarations (starting with a fictional Florida example tenant) | — |
 
 Pre-existing and **not** part of the judged work: the identity container and
 sled, kernel-peer admission, 3tchedFS, the bridge and MutationEngine, receipts,

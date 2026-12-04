@@ -1,11 +1,11 @@
 # Subsidiaries and the identity sled
 
 How an identity works as the embodiment of a subsidiary. Marked **existing**
-(in 3tched today), **proven** (demonstrated 2026-10-28) or **planned**.
+(in the identity layer today), **proven** (demonstrated 2026-10-28) or **planned**.
 
 ## Hierarchy (owner model)
 
-- **Root**: the 3tched control plane — the only root on the system. Its chatbot is a one-off part of the
+- **Root**: the identity-layer control plane — the only root on the system. Its chatbot is a one-off part of the
   system core, to be fused with the WireGuard server key so it can never be a
   peer (session `<root-session>`). **Planned** — no
   supported re-key operation yet.
@@ -79,7 +79,7 @@ the identity can answer questions about its own history. Code: branch
 
 ## Sled + Web3 (planned)
 
-- The index's first entry for an identity records its origin (3tched origin
+- The index's first entry for an identity records its origin (identity-layer origin
   session, genesis) and is anchored on-chain.
 - A secp256k1 wallet is bound to the identity by a signed link recorded in
   its sled and in the index (the WireGuard key is X25519 and cannot sign

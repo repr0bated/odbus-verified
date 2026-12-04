@@ -1,0 +1,2 @@
+#!/bin/sh
+ip addr show dev ovs-gw 2>/dev/null | grep -q 'inet 10.100.0.1/24' && ip link show ovs-gw | grep -q 'state \(UP\|UNKNOWN\)'

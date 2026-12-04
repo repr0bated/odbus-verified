@@ -1,0 +1,39 @@
+{
+  "methods": {
+    "judge": {
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["state", "questions"],
+        "properties": {
+          "state": {
+            "type": "object"
+          },
+          "questions": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": true,
+              "required": ["type", "instructions"],
+              "properties": {
+                "type": { "type": "string", "minLength": 1 },
+                "instructions": { "type": "string", "minLength": 1 },
+                "criteria": { "type": "object" }
+              }
+            }
+          }
+        }
+      },
+      "output": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["model", "answers"],
+        "properties": {
+          "model": { "type": "string", "minLength": 1 },
+          "answers": { "type": "object" }
+        }
+      }
+    }
+  }
+}

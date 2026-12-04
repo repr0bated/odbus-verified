@@ -7,7 +7,7 @@ to the router).
 - `catalogs/etched-catalog/catalog.json` — 5 controls covering the golden
   path: `etched-pt-1` PII redaction, `etched-au-1` audit, `etched-ac-1`
   access control, `etched-si-1` retention, `etched-in-1` integrity. Each
-  control names candidate 3tched plugin operations (`tched-plugin` /
+  control names candidate identity-layer plugin operations (`tched-plugin` /
   `tched-operation` props) and its evidence (`evidence-kind` + assessment
   part). Proven vs planned per control in `implementation-status` props.
 - `TAG-TAXONOMY.md` — tag → control → operations routing tags v1.

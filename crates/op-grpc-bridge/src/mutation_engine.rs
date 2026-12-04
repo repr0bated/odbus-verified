@@ -667,6 +667,19 @@ fn sealed_sealed_id(
     .map_err(|error| anyhow::anyhow!("seal session sealed ID: {error}"))
 }
 
+#[cfg(test)]
+mod issued_identity_contract {
+    #[test]
+    fn decoy_issued_sid1_uses_the_sled_record_format_and_scope() {
+        assert_eq!(
+            op_identity::issued_identity::SCHEMA_VERSION,
+            op_plugins::state_plugins::identity_sled::RECORD_FORMAT
+        );
+        assert_eq!(op_identity::issued_identity::TRANSPORT_SCOPE, "dbus,grpc,mcp,mqtt");
+        assert_eq!(op_identity::issued_identity::PRINCIPAL_KIND, "wireguard-principal");
+    }
+}
+
 impl MutationEngine {
     pub(crate) fn install_mcp_policy_owner(
         &self,
@@ -1614,13 +1627,21 @@ impl MutationEngine {
             responder_principal_id,
         )?;
 
-        // Notify the responder that a turn awaits their response (best-effort,
-        // off the commit path). The responder can also poll list_pending_for_responder.
+        // Notify the Rust chat-route responder (best-effort, off the commit path).
+        // The responder can also poll list_pending_turns. No Node ChatLink path.
         {
             let wake = crate::responder_wake::chat_turn_wake(&pending, Some(&message));
             let responder = responder_principal_id.to_string();
             tokio::spawn(async move {
-                crate::responder_wake::publish_responder_wake(wake, &responder).await;
+                if let Err(error) =
+                    crate::responder_wake::publish_responder_wake(wake, &responder).await
+                {
+                    tracing::warn!(
+                        target: "op_grpc_bridge::mutation_engine",
+                        %error,
+                        "Rust chat-route responder wake failed after human turn commit"
+                    );
+                }
             });
         }
 
@@ -4201,6 +4222,60 @@ impl MutationEngine {
                 }
                 result
             }
+            "prometheus" => {
+                let args = serde_json::to_value(&parsed_value)?;
+                let dispatch_result =
+                    op_plugins::state_plugins::prometheus::dispatch_prometheus_method(
+                        method, &args,
+                    )
+                    .await?;
+                // Read-only upstream: publish the observed summary like qdrant.
+                match op_plugins::state_plugins::prometheus::current_state().await {
+                    Ok(state) => {
+                        if let Err(error) = self
+                            .publish_plugin_projection_state(
+                                "prometheus",
+                                simd_json::serde::to_owned_value(state)?,
+                                ChangeType::PropertySet,
+                                true,
+                            )
+                            .await
+                        {
+                            tracing::warn!(%error, "prometheus state read but projection publish failed");
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "prometheus method completed but current state could not be read for projection")
+                    }
+                }
+                dispatch_result
+            }
+            "grafana" => {
+                let args = serde_json::to_value(&parsed_value)?;
+                let dispatch_result =
+                    op_plugins::state_plugins::grafana::dispatch_grafana_method(method, &args)
+                        .await?;
+                // Read-only upstream: publish the observed summary like qdrant.
+                match op_plugins::state_plugins::grafana::current_state().await {
+                    Ok(state) => {
+                        if let Err(error) = self
+                            .publish_plugin_projection_state(
+                                "grafana",
+                                simd_json::serde::to_owned_value(state)?,
+                                ChangeType::PropertySet,
+                                true,
+                            )
+                            .await
+                        {
+                            tracing::warn!(%error, "grafana state read but projection publish failed");
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "grafana method completed but current state could not be read for projection")
+                    }
+                }
+                dispatch_result
+            }
             "qdrant" => {
                 let args = serde_json::to_value(&parsed_value)?;
                 let dispatch_result =
@@ -4209,7 +4284,7 @@ impl MutationEngine {
                 // Same gap as snowball: this plugin is dispatched only through
                 // the typed interface here, which never commits to the SHM
                 // projection on its own.
-                match op_plugins::state_plugins::qdrant::current_state().await {
+                match op_plugins::state_plugins::qdrant::current_state(None).await {
                     Ok(state) => {
                         if let Err(error) = self
                             .publish_plugin_projection_state(
@@ -4342,7 +4417,7 @@ impl MutationEngine {
                 let args = serde_json::to_value(&parsed_value)?;
                 op_plugins::state_plugins::software::dispatch_software_method(method, &args).await?
             }
-            "tched_fs" => {
+            "_3tched_fs" => {
                 let args = serde_json::to_value(&parsed_value)?;
                 let output = if method == "get_receipt" {
                     let request: op_state_store::method_receipt::GetMethodReceiptInput =
@@ -4352,11 +4427,11 @@ impl MutationEngine {
                             .await?,
                     )?
                 } else {
-                    op_plugins::state_plugins::chat_fs::dispatch(method, &args)?
+                    op_plugins::state_plugins::_3tched_fs::dispatch(method, &args)?
                 };
                 self.publish_plugin_projection_state(
                     plugin_id,
-                    op_plugins::state_plugins::chat_fs::protocol_value()?,
+                    op_plugins::state_plugins::_3tched_fs::protocol_value()?,
                     ChangeType::PropertySet,
                     true,
                 )
@@ -5703,7 +5778,7 @@ impl MutationEngine {
                     )
                     .await;
             }
-            // Selected model on tched-router (:8084). Tools are compact MCP on
+            // Selected model on threetched (:8084). Tools are compact MCP on
             // that agent; the bridge does not own a second provider state.
             let output = if route.mode == op_plugins::state_plugins::project::ChatMode::ControlPlane
             {

@@ -1,4 +1,4 @@
-//! Whole-application Svelte contract authored in the UI repository and imported verbatim.
+//! Whole-application SvelteKit contract authored in the UI repository and imported verbatim.
 //! Static gallery and legacy workspace profiles remain separate consumers.
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};

@@ -348,11 +348,11 @@
    }
   ],
   "metadata": {
-   "title": "Etched 3tched capabilities catalog",
+   "title": "Etched identity-layer capabilities catalog",
    "last-modified": "2026-10-28T18:15:00+00:00",
    "oscal-version": "1.2.1",
    "version": "1.0.0",
-   "remarks": "Draft for the hackathon. Catalogs 3tched capabilities the golden path needs; each control names implementing plugin operations via props and evidence via assessment parts. Schemas here are drafts; promoted ones become sealed 3tched plugins.",
+   "remarks": "Draft for the hackathon. Catalogs identity-layer capabilities the golden path needs; each control names implementing plugin operations via props and evidence via assessment parts. Schemas here are drafts; promoted ones become sealed plugins.",
    "props": [
     {
      "name": "tag-taxonomy",

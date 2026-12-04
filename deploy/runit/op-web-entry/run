@@ -1,0 +1,56 @@
+#!/bin/sh
+# op-dbus-release: application
+# Plain-HTTP browser entry on 10.0.0.2:8080.
+#
+# Handoff order (owner 2026-11-29): the container's Axum UI door is the only
+# Axum service browsers use.
+#   browser --HTTP--> 10.0.0.2:8080 (this service)
+#              `--> HTTPS 10.0.0.2:8090 (door tunnel + exported CA)
+#                     |-- /compliance* --> door compliance handler (+ Cozo)
+#                     `-- * --> container UI door app (127.0.0.1:8443's Axum)
+# op-web (127.0.0.1:8081) is retired as a browser path and is not a backend.
+#
+# The container UI push path is separate: TLS SNI on OP_BROWSER_INGRESS_LISTEN
+# → ReceiveBrowser → container 127.0.0.1:8443. That must NOT bind 10.0.0.2:8080
+# while this entry owns it (use e.g. 100.96.0.5:8080 for SNI).
+exec 2>&1
+rm -f -- /run/opdbus/runit-ready/op-web-entry
+
+wait_dep() {
+    sv start "$1" >/dev/null 2>&1 || true
+    i=0
+    until sv check "$1" >/dev/null 2>&1; do
+        i=$((i + 1))
+        [ "$i" -ge 90 ] && { echo "dependency $1 not ready after 90s" >&2; exit 1; }
+        sleep 1
+    done
+}
+
+wait_dep op-grpc-bridge
+
+# Fail closed if the SNI push ingress still claims this exact address.
+ingress=/etc/op-dbus/env/OP_BROWSER_INGRESS_LISTEN
+if [ -f "$ingress" ] && [ ! -L "$ingress" ]; then
+    case "$(tr -d '\n' <"$ingress")" in
+        10.0.0.2:8080)
+            echo "op-web-entry: OP_BROWSER_INGRESS_LISTEN is 10.0.0.2:8080; move SNI ingress off this port (e.g. 100.96.0.5:8080) before starting the plain-HTTP entry" >&2
+            exit 78
+            ;;
+    esac
+fi
+
+export LISTEN_HOST="${LISTEN_HOST:-10.0.0.2}"
+export LISTEN_PORT="${LISTEN_PORT:-8080}"
+export DOOR_HOST="${DOOR_HOST:-10.0.0.2}"
+export DOOR_PORT="${DOOR_PORT:-8090}"
+export DOOR_CA_FILE="${DOOR_CA_FILE:-/run/opdbus/ct/3tchedChatbot/door.crt}"
+
+case "$LISTEN_HOST" in
+    0.0.0.0|::|\[::\]|\*)
+        echo "op-web-entry: refusing wildcard LISTEN_HOST=$LISTEN_HOST" >&2
+        exit 78
+        ;;
+esac
+
+/usr/local/libexec/3tched/runit-ready-signal op-web-entry
+exec /usr/bin/python3 /usr/local/libexec/3tched/http-entry-relay.py

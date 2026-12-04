@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+exec 2>&1
+control=/run/opdbus/tunnel/tunnel.sock
+lungs=/run/opdbus/lungs/lungs.sock
+[ -S "$lungs" ] || lungs=/run/mounts/opdbus/lungs/lungs.sock
+# Browser push is owned by op-grpc-bridge BrowserV1 (browser-lungs-handoff).
+# The framed control tunnel (tunnel.sock → 8090) is legacy; enable only with
+# OP_TUNNEL_CONTROL_LEGACY (and the tunnel device). Splice fallback remains
+# behind OP_BROWSER_SPLICE_FALLBACK.
+if [ -r /etc/op-dbus/env/OP_TUNNEL_CONTROL_LEGACY ] && [ -S "$control" ]; then
+  mountpoint -q /run/mounts/threetchedFS || { sleep 3; exit 1; }
+  exec /usr/local/libexec/op-dbus/bin/op-tunnel-door --socket "$control" --door 10.0.0.2:8090
+fi
+if [ -r /etc/op-dbus/env/OP_BROWSER_SPLICE_FALLBACK ] && {
+     [ -r /agent/user/OP_UI_LISTEN ] || [ -r /etc/op-dbus/env/OP_UI_LISTEN ]
+   }; then
+  if [ -r /agent/user/OP_UI_LISTEN ]; then
+    IFS= read -r OP_UI_LISTEN </agent/user/OP_UI_LISTEN
+  else
+    IFS= read -r OP_UI_LISTEN </etc/op-dbus/env/OP_UI_LISTEN
+  fi
+  [ "$OP_UI_LISTEN" = 127.0.0.1:8443 ] || { echo 'UI door must remain 127.0.0.1:8443'; exit 1; }
+  [ -S "$lungs" ] || { echo 'identity lungs unavailable'; exit 1; }
+  exec /usr/local/libexec/op-dbus/bin/op-tunnel-door --lungs-socket "$lungs" --door 127.0.0.1:8443
+fi
+echo 'browser push owned by op-grpc-bridge; control tunnel retired; idle'
+exec sleep infinity

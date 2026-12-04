@@ -1,0 +1,12 @@
+#!/bin/sh
+# Mount the host 3tchedFS view (all sealed plugins except threetched) through
+# the _3tched_fs plugin's declared MountDeclaration: target /run/mounts/3tchedFS,
+# view/options/backing all come from the plugin, not this script. `run` performs
+# the same preflight + capture as the plugin's `start` method, then execs the
+# 3tched-fs FUSE daemon in the foreground so runit supervises it.
+# threetchedFS is a separate plugin/mount and is not handled here.
+set -eu
+exec 2>&1
+OPBLOB=/usr/local/libexec/op-dbus/bin/opblob
+[ -x "$OPBLOB" ] || { echo "missing $OPBLOB" >&2; exit 1; }
+exec "$OPBLOB" 3tched-fs run

@@ -23,6 +23,7 @@ pub mod cozo_shuttle;
 pub mod dbus_interface;
 pub mod doctor;
 pub mod gemini_fallback;
+pub mod generator_retrieval;
 pub mod grpc_service;
 pub mod memory_store;
 pub mod qdrant_shuttle;

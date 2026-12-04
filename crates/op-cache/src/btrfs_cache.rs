@@ -386,8 +386,8 @@ pub struct BtrfsCache {
 
 #[allow(dead_code)]
 impl BtrfsCache {
-    /// Create a Btrfs cache subvolume on Btrfs. Ordinary filesystems use a
-    /// regular directory; Btrfs failures are never interpreted as fallback.
+    /// Create the cache as an ordinary directory. An existing directory or
+    /// leftover subvolume is kept. This does not create a Btrfs subvolume.
     async fn create_btrfs_subvolume(path: &Path) -> Result<()> {
         let existing = match tokio::fs::symlink_metadata(path).await {
             Ok(metadata) => {
@@ -401,59 +401,10 @@ impl BtrfsCache {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(error.into()),
         };
-        let probe = if existing {
-            path
-        } else {
-            path.parent()
-                .context("Cache subvolume path has no parent")?
-        };
-        if !is_btrfs_filesystem(probe)? {
-            tokio::fs::create_dir_all(path)
-                .await
-                .context("Failed to create ordinary cache directory")?;
-            return Ok(());
-        }
-        if existing {
-            let output = managed_process::output(
-                tokio::process::Command::new("btrfs")
-                    .args(["property", "get", "-ts"])
-                    .arg(path)
-                    .arg("ro"),
-                managed_process::COMMAND_TIMEOUT,
-            )
+        let _ = existing;
+        tokio::fs::create_dir_all(path)
             .await
-            .context("Failed to execute btrfs command")?;
-            if output.status.success()
-                && String::from_utf8_lossy(&output.stdout).trim() == "ro=false"
-            {
-                Self::enable_compression(path).await?;
-                return Ok(());
-            }
-
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            anyhow::bail!(
-                "existing cache path is not a usable Btrfs subvolume ({}): {}",
-                path.display(),
-                stderr.trim()
-            );
-        }
-
-        let output = managed_process::output(
-            tokio::process::Command::new("btrfs")
-                .args(["subvolume", "create"])
-                .arg(path),
-            managed_process::COMMAND_TIMEOUT,
-        )
-        .await
-        .context("Failed to execute btrfs command")?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            anyhow::bail!("btrfs subvolume create failed: {}", stderr);
-        } else {
-            Self::enable_compression(path).await?;
-        }
-
+            .context("Failed to create ordinary cache directory")?;
         Ok(())
     }
 

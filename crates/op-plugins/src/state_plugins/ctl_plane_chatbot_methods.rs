@@ -2,6 +2,7 @@
 //! control-plane chatbot. RuntimeDocuments owns the service-scoped row; this
 //! module does not create an episode collection or embedding authority.
 
+use super::chat_router::{MAX_CHAT_REQUEST_BYTES, MAX_CHAT_RESPONSE_BYTES};
 use super::ctl_plane_chatbot::{
     CtlPlaneChatbotConfig, KnowledgePush, OutcomeClass, ReasoningEpisode, Significance,
     SignificanceLevel,
@@ -10,7 +11,6 @@ use super::embedding_model::methods::{
     EmbedInput, EmbedOutput, EmbeddingInputType, EmbeddingProvider,
 };
 use super::runtime_documents::RuntimeDocuments;
-use super::chat_router::{MAX_CHAT_REQUEST_BYTES, MAX_CHAT_RESPONSE_BYTES};
 use anyhow::{Context, Result, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,9 @@ use std::sync::Arc;
 pub const CONFIG_DOCUMENT_ID: &str = "ctl_plane_chatbot.singleton_config.v2";
 const MAX_CONFIG_BYTES: usize = 64 * 1024;
 const MAX_REASONING_SUMMARY_BYTES: usize = 64 * 1024;
-const MAX_TOOLS: usize = 256;
+pub const MAX_TOOLS: usize = 256;
+pub const MAX_TOOL_ENTRY_BYTES: usize = 2048;
+const TOOL_SUMMARY_MARKER: &str = " args=";
 
 pub struct CompletedChatEpisode {
     pub scope: op_cozo_store::EpisodeScope,
@@ -342,7 +344,10 @@ pub fn plan_vectorization(episode: &ReasoningEpisode) -> Result<EmbedInput> {
             "outcome_class: {}",
             serde_json::to_string(&episode.outcome_class)?
         ),
-        format!("tools_consulted: {}", episode.tools_consulted.join(", ")),
+        format!(
+            "tools_consulted: {}",
+            tools_consulted_for_embedding(&episode.tools_consulted, episode.pii_flagged)
+        ),
     ];
     if !episode.pii_flagged {
         if let Some(goal) = &episode.goal_text {
@@ -361,6 +366,68 @@ pub fn plan_vectorization(episode: &ReasoningEpisode) -> Result<EmbedInput> {
         // providers that expose a native retrieval input-type field.
         input_type: Some(EmbeddingInputType::Document),
         truncate: false,
+    })
+}
+
+/// Generated JSON schema of a `ReasoningEpisode` record. This is the source
+/// schema used to filter vectorization input.
+pub fn reasoning_episode_source_schema() -> Value {
+    serde_json::to_value(schemars::schema_for!(ReasoningEpisode))
+        .expect("ReasoningEpisode schema serializes")
+}
+
+/// Map an episode into the compliance pipeline input: schema-filtered
+/// record body plus required `actor_id` and deterministic `vector_id`.
+/// `filter_to_schema` drops undeclared, `x-secret`, and `x-opdbus-private`
+/// fields. `omit_pii_fields` and tool-payload stripping apply on top when
+/// `pii_flagged`.
+pub fn prepare_compliance_vector_input(
+    episode: &ReasoningEpisode,
+) -> Result<op_cozo_store::ComplianceVectorInput> {
+    validate_episode(episode)?;
+    let raw = serde_json::to_value(episode)?;
+    let schema = reasoning_episode_source_schema();
+    let mut record = op_state_store::schema_projection::filter_to_schema(&schema, &raw);
+    record = op_state_store::schema_projection::omit_pii_fields(record, episode.pii_flagged);
+    if episode.pii_flagged {
+        if let Some(Value::Array(tools)) = record.get_mut("tools_consulted") {
+            for tool in tools {
+                if let Value::String(entry) = tool {
+                    *entry = recorded_tool_name(entry).to_string();
+                }
+            }
+        }
+    }
+    let vector_id = op_cozo_store::scoped_record_point_id(
+        "episode",
+        &episode.principal_id,
+        &episode.session_id,
+        &episode.episode_id,
+    )
+    .to_string();
+    Ok(op_cozo_store::ComplianceVectorInput {
+        actor_id: episode.principal_id.clone(),
+        vector_id,
+        source: "episode".into(),
+        principal_id: episode.principal_id.clone(),
+        session_id: episode.session_id.clone(),
+        session_genesis: Some(episode.session_genesis.clone()).filter(|s| !s.is_empty()),
+        source_id: episode.episode_id.clone(),
+        conversation_id: episode.conversation_id.clone(),
+        pii_flagged: episode.pii_flagged,
+        content_hash: Some(episode.content_hash.clone()).filter(|s| !s.is_empty()),
+        record,
+    })
+}
+
+pub fn qdrant_point_for_vector(
+    input: &op_cozo_store::ComplianceVectorInput,
+    vector: &[f32],
+) -> Value {
+    serde_json::json!({
+        "id": input.vector_id,
+        "vector": vector,
+        "payload": input.qdrant_payload(),
     })
 }
 
@@ -569,6 +636,134 @@ fn validate_config(config: &CtlPlaneChatbotConfig) -> Result<()> {
     Ok(())
 }
 
+/// Conversation prefix for a subsidiary's history in this plugin (owner,
+/// 2026-11-22: "<subsidiary name>::ctrlplane-chat"). The prefix lives in the
+/// free-text `conversation_id`, never inside a subid: a subid is a pure taxonomy
+/// key (docs/subid-taxonomy.md:15-26,84-89). Grouping stays on the sealed method
+/// subids (for example `mut.service.ctl-plane-chatbot.chat@v1`).
+pub const SUBSIDIARY_CHAT_SUFFIX: &str = "::ctrlplane-chat";
+
+pub fn subsidiary_conversation_prefix(subsidiary: &str) -> Result<String> {
+    ensure!(
+        !subsidiary.is_empty()
+            && subsidiary.len() <= 63
+            && subsidiary.as_bytes()[0].is_ascii_alphanumeric()
+            && subsidiary
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
+        "subsidiary name must be a valid native instance name"
+    );
+    Ok(format!("{subsidiary}{SUBSIDIARY_CHAT_SUFFIX}"))
+}
+
+/// Whether `conversation_id` belongs to the caller: a subsidiary owns exactly
+/// its own prefix; the control-plane chatbot (None) owns no subsidiary prefix.
+pub fn owns_conversation(subsidiary: Option<&str>, conversation_id: &str) -> bool {
+    match subsidiary {
+        Some(name) => subsidiary_conversation_prefix(name).is_ok_and(|prefix| {
+            conversation_id == prefix
+                || conversation_id
+                    .strip_prefix(prefix.as_str())
+                    .is_some_and(|rest| rest.starts_with("::"))
+        }),
+        None => !conversation_id.contains(SUBSIDIARY_CHAT_SUFFIX),
+    }
+}
+
+/// One recorded tool as a `tools_consulted` entry: the tool name plus
+/// redacted argument and result summaries, bounded to the episode schema.
+pub fn recorded_tool_entry(
+    plugin: &str,
+    method: &str,
+    arguments: &Value,
+    result: &Value,
+) -> String {
+    let name = format!("{plugin}.{method}");
+    let args = compact_json(&redact_sensitive_tool_value(arguments.clone()));
+    let result = compact_json(&redact_sensitive_tool_value(result.clone()));
+    truncate_tool_entry(format!("{name}{TOOL_SUMMARY_MARKER}{args} result={result}"))
+}
+
+/// The tool name from a recorded `tools_consulted` entry (payloads omitted).
+pub fn recorded_tool_name(entry: &str) -> &str {
+    entry
+        .split_once(TOOL_SUMMARY_MARKER)
+        .map(|(name, _)| name)
+        .unwrap_or(entry)
+}
+
+fn tools_consulted_for_embedding(tools: &[String], pii_flagged: bool) -> String {
+    if pii_flagged {
+        tools
+            .iter()
+            .map(|entry| recorded_tool_name(entry))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        tools.join(", ")
+    }
+}
+
+fn compact_json(value: &Value) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "null".to_string())
+}
+
+fn truncate_tool_entry(value: String) -> String {
+    if value.len() <= MAX_TOOL_ENTRY_BYTES {
+        return value;
+    }
+    let mut end = MAX_TOOL_ENTRY_BYTES;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].to_string()
+}
+
+/// Redact secret/token/credential fields in tool arguments or results.
+pub fn redact_sensitive_tool_value(mut value: Value) -> Value {
+    redact_sensitive_tool_leaves(&mut value);
+    value
+}
+
+fn redact_sensitive_tool_leaves(value: &mut Value) {
+    const SENSITIVE: &[&str] = &[
+        "access_token",
+        "api_key",
+        "apikey",
+        "authorization",
+        "auth_token",
+        "bearer",
+        "client_secret",
+        "cookie",
+        "credential",
+        "id_token",
+        "jwt",
+        "password",
+        "passwd",
+        "private_key",
+        "refresh_token",
+        "secret",
+        "session_token",
+        "set-cookie",
+        "token",
+        "warp_key",
+    ];
+    match value {
+        Value::Object(object) => {
+            for (key, child) in object.iter_mut() {
+                let lowered = key.to_ascii_lowercase();
+                if SENSITIVE.iter().any(|part| lowered.contains(part)) {
+                    *child = Value::String("[redacted]".into());
+                } else {
+                    redact_sensitive_tool_leaves(child);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact_sensitive_tool_leaves),
+        _ => {}
+    }
+}
+
 pub fn validate_episode(episode: &ReasoningEpisode) -> Result<()> {
     let bytes = serde_json::to_vec(episode)?;
     ensure!(
@@ -619,7 +814,7 @@ pub fn validate_episode(episode: &ReasoningEpisode) -> Result<()> {
             && episode
                 .tools_consulted
                 .iter()
-                .all(|tool| !tool.is_empty() && tool.len() <= 256),
+                .all(|tool| !tool.is_empty() && tool.len() <= MAX_TOOL_ENTRY_BYTES),
         "reasoning tools_consulted is invalid"
     );
     ensure!(
@@ -753,6 +948,38 @@ pub fn knowledge_content_hash(push: &KnowledgePush) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subsidiary_history_stays_under_its_own_prefix() {
+        assert_eq!(
+            subsidiary_conversation_prefix("kiroween-subsidiary").unwrap(),
+            "kiroween-subsidiary::ctrlplane-chat"
+        );
+        assert!(subsidiary_conversation_prefix("").is_err());
+        assert!(subsidiary_conversation_prefix("a::b").is_err());
+        assert!(owns_conversation(
+            Some("kiroween-subsidiary"),
+            "kiroween-subsidiary::ctrlplane-chat"
+        ));
+        assert!(owns_conversation(
+            Some("kiroween-subsidiary"),
+            "kiroween-subsidiary::ctrlplane-chat::t1"
+        ));
+        assert!(!owns_conversation(
+            Some("kiroween-subsidiary"),
+            "kiroween-subsidiary::ctrlplane-chatx"
+        ));
+        assert!(!owns_conversation(
+            Some("kiroween-subsidiary"),
+            "other::ctrlplane-chat"
+        ));
+        assert!(!owns_conversation(Some("kiroween-subsidiary"), "trigger:1"));
+        assert!(owns_conversation(None, "trigger:1"));
+        assert!(!owns_conversation(
+            None,
+            "kiroween-subsidiary::ctrlplane-chat"
+        ));
+    }
     use op_cozo_store::CozoGraphShuttle;
 
     fn service() -> CtlPlaneChatbotMethods {
@@ -1158,5 +1385,107 @@ mod tests {
         assert_eq!(episode.goal_text.as_deref(), Some(goal.as_str()));
         assert_eq!(episode.decision_output.as_deref(), Some(decision.as_str()));
         assert_eq!(episode.content_hash, row.content_hash);
+    }
+    #[test]
+    fn recorded_tool_entry_redacts_secrets_and_stays_within_schema() {
+        let entry = recorded_tool_entry(
+            "workflows",
+            "execute",
+            &serde_json::json!({"name": "deploy", "token": "secret-token", "nested": {"api_key": "abcd"}}),
+            &serde_json::json!({"ok": true, "authorization": "Bearer xyz"}),
+        );
+        assert!(entry.starts_with("workflows.execute args="));
+        assert_eq!(recorded_tool_name(&entry), "workflows.execute");
+        assert!(entry.contains("deploy"));
+        assert!(!entry.contains("secret-token"));
+        assert!(!entry.contains("abcd"));
+        assert!(!entry.contains("Bearer xyz"));
+        assert!(entry.contains("[redacted]"));
+        assert!(entry.len() <= MAX_TOOL_ENTRY_BYTES);
+
+        let huge = recorded_tool_entry(
+            "workflows",
+            "execute",
+            &serde_json::json!({"blob": "x".repeat(MAX_TOOL_ENTRY_BYTES * 2)}),
+            &serde_json::json!({"ok": true}),
+        );
+        assert!(huge.len() <= MAX_TOOL_ENTRY_BYTES);
+        assert!(huge.is_char_boundary(huge.len()));
+    }
+
+    #[test]
+    fn vectorization_plan_omits_tool_payloads_when_pii_flagged() {
+        let mut value = episode(OutcomeClass::GoalAchieved);
+        value.tools_consulted = vec![recorded_tool_entry(
+            "workflows",
+            "execute",
+            &serde_json::json!({"name": "deploy", "token": "secret-token"}),
+            &serde_json::json!({"ok": true}),
+        )];
+        value.pii_flagged = true;
+        value.content_hash = episode_content_hash(&value).unwrap();
+        let plan = plan_vectorization(&value).unwrap();
+        assert!(plan.texts[0].contains("tools_consulted: workflows.execute"));
+        assert!(!plan.texts[0].contains("deploy"));
+        assert!(!plan.texts[0].contains("[redacted]"));
+        assert!(!plan.texts[0].contains("secret-token"));
+
+        value.pii_flagged = false;
+        value.content_hash = episode_content_hash(&value).unwrap();
+        let plan = plan_vectorization(&value).unwrap();
+        assert!(plan.texts[0].contains("deploy"));
+    }
+    #[test]
+    fn compliance_vector_input_filters_schema_and_carries_ids() {
+        let mut value = episode(OutcomeClass::GoalAchieved);
+        value.goal_text = Some("secret prompt".into());
+        value.reasoning_summary = Some("secret reasoning".into());
+        value.decision_output = Some("secret decision".into());
+        value.tools_consulted = vec![recorded_tool_entry(
+            "workflows",
+            "execute",
+            &serde_json::json!({"name": "deploy", "token": "secret-token"}),
+            &serde_json::json!({"ok": true}),
+        )];
+        value.pii_flagged = true;
+        value.conversation_id = Some("conv-1".into());
+        value.content_hash = episode_content_hash(&value).unwrap();
+        // Undeclared keys must not survive the schema filter.
+        let mut raw = serde_json::to_value(&value).unwrap();
+        raw["event_hash"] = serde_json::json!("deadbeef");
+        raw["stray"] = serde_json::json!({"x": 1});
+        let schema = reasoning_episode_source_schema();
+        let filtered = op_state_store::schema_projection::filter_to_schema(&schema, &raw);
+        assert!(filtered.get("event_hash").is_none());
+        assert!(filtered.get("stray").is_none());
+        assert!(filtered.get("goal_text").is_none());
+        assert!(filtered.get("reasoning_summary").is_none());
+        assert!(filtered.get("decision_output").is_none());
+
+        let input = prepare_compliance_vector_input(&value).unwrap();
+        assert_eq!(input.actor_id, value.principal_id);
+        assert_eq!(
+            input.vector_id,
+            op_cozo_store::scoped_record_point_id(
+                "episode",
+                &value.principal_id,
+                &value.session_id,
+                &value.episode_id,
+            )
+            .to_string()
+        );
+        assert_eq!(input.source_id, value.episode_id);
+        assert_eq!(input.conversation_id.as_deref(), Some("conv-1"));
+        assert!(input.pii_flagged);
+        assert!(input.record.get("goal_text").is_none());
+        assert!(input.record.get("event_hash").is_none());
+        let tools = input.record["tools_consulted"].as_array().unwrap();
+        assert_eq!(tools, &vec![serde_json::json!("workflows.execute")]);
+        let payload = input.qdrant_payload();
+        assert_eq!(payload["actor_id"], serde_json::json!(input.actor_id));
+        assert_eq!(payload["vector_id"], serde_json::json!(input.vector_id));
+        let rows = input.relationship_rows();
+        let kinds: Vec<_> = rows.iter().map(|row| row.rel_type.as_str()).collect();
+        assert_eq!(kinds, vec!["HAS_VECTOR", "ACTED_BY", "BELONGS_TO"]);
     }
 }

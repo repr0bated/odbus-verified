@@ -1,0 +1,9 @@
+#!/bin/sh
+# FRR (zebra + bgpd under watchfrr) for the ovsbr0 BGP transit (ovs-gw).
+exec 2>&1
+export PATH=/usr/sbin:/sbin:/usr/bin:/bin
+sv -w 60 check ovsbr0-mesh-gw >/dev/null || { echo "ovsbr0-mesh-gw not ready"; sleep 5; exit 1; }
+/usr/lib/frr/frrinit.sh start || { sleep 5; exit 1; }
+trap '/usr/lib/frr/frrinit.sh stop; exit 0' TERM INT
+while pidof watchfrr >/dev/null; do sleep 10 & wait $!; done
+echo "watchfrr exited"; exit 1

@@ -11,11 +11,17 @@
 #![deny(rustdoc::broken_intra_doc_links)]
 
 pub mod btrfs;
+pub mod browser_ingress;
+pub mod browser_label;
+pub mod browser_route;
+pub mod tls_sni;
 pub mod controller;
 pub mod datapath_safe;
 pub mod dbus_tls;
 pub mod incus_root_subvolume;
 pub mod openflow;
+pub mod openflow_cookie;
+pub mod openflow_packet_in;
 pub mod openflow_translate;
 pub mod ovs_capabilities;
 pub mod ovs_error;

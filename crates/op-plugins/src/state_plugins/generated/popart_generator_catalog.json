@@ -1,0 +1,3551 @@
+{
+  "format": "3tched.popart-generator-catalog.v1",
+  "style": "pop-art",
+  "id": "3tched-chat-canvas-v1",
+  "limits": {
+    "max_bytes": 200000,
+    "max_elements": 256,
+    "max_depth": 20
+  },
+  "components": [
+    {
+      "name": "Accordion",
+      "category": "layout",
+      "description": "Collapsible sections. Items as [{title, content}]. Type 'single' (default) or 'multiple'.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "content": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "title",
+                "content"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "single",
+                  "multiple"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Alert",
+      "category": "feedback",
+      "description": "Alert banner",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "info",
+                  "success",
+                  "warning",
+                  "error"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "title",
+          "message",
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "applicationButton",
+      "description": "Application action button (maps to Button).",
+      "category": "application",
+      "kind": "composite",
+      "slots": [],
+      "events": [
+        "press"
+      ],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "variant": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "label"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "btn",
+        "elements": {
+          "btn": {
+            "type": "Button",
+            "props": {
+              "label": {
+                "$prop": "label"
+              },
+              "variant": {
+                "$prop": "variant"
+              },
+              "disabled": {
+                "$prop": "disabled"
+              }
+            },
+            "children": []
+          }
+        }
+      }
+    },
+    {
+      "name": "applicationInput",
+      "description": "Application text input (maps to Input).",
+      "category": "application",
+      "kind": "composite",
+      "slots": [],
+      "events": [
+        "submit",
+        "focus",
+        "blur"
+      ],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "placeholder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "inp",
+        "elements": {
+          "inp": {
+            "type": "Input",
+            "props": {
+              "label": {
+                "$prop": "label"
+              },
+              "name": {
+                "$prop": "name"
+              },
+              "type": "text",
+              "placeholder": {
+                "$prop": "placeholder"
+              },
+              "value": {
+                "$prop": "value"
+              },
+              "checks": null,
+              "validateOn": "blur"
+            },
+            "children": []
+          }
+        }
+      }
+    },
+    {
+      "name": "applicationOverlay",
+      "description": "Overlay panel as Card over Stack.",
+      "category": "application",
+      "kind": "composite",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "ov",
+        "elements": {
+          "ov": {
+            "type": "Card",
+            "props": {
+              "title": {
+                "$prop": "title"
+              },
+              "description": null,
+              "maxWidth": "lg",
+              "centered": true,
+              "className": null
+            },
+            "children": {
+              "$slot": "default"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "applicationSelect",
+      "description": "Application select (maps to Select).",
+      "category": "application",
+      "kind": "composite",
+      "slots": [],
+      "events": [
+        "change"
+      ],
+      "required_bindings": [
+        "value"
+      ],
+      "string_item_fields": {
+        "options": [
+          "id",
+          "name"
+        ]
+      },
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valueField": {
+            "type": "string"
+          },
+          "labelField": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "name",
+          "options",
+          "value",
+          "valueField",
+          "labelField"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "sel",
+        "elements": {
+          "sel": {
+            "type": "Select",
+            "props": {
+              "label": {
+                "$prop": "label"
+              },
+              "name": {
+                "$prop": "name"
+              },
+              "options": {
+                "$prop": "options"
+              },
+              "placeholder": null,
+              "value": {
+                "$prop": "value"
+              },
+              "checks": null,
+              "validateOn": "change"
+            },
+            "children": []
+          }
+        }
+      }
+    },
+    {
+      "name": "Avatar",
+      "category": "data",
+      "description": "User avatar with fallback initials",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "src": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "sm",
+                  "md",
+                  "lg"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "src",
+          "name",
+          "size"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "badge",
+      "description": "Legacy lowercase badge → Badge.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "variant": {
+            "type": "string",
+            "enum": [
+              "default",
+              "secondary",
+              "destructive",
+              "outline"
+            ]
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "b",
+        "elements": {
+          "b": {
+            "type": "Badge",
+            "props": {
+              "text": {
+                "$prop": "text"
+              },
+              "variant": {
+                "$prop": "variant"
+              }
+            },
+            "children": []
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "Badge",
+      "category": "data",
+      "description": "Status badge",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "variant": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "default",
+                  "secondary",
+                  "destructive",
+                  "outline"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "text",
+          "variant"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Burst",
+      "category": "feedback",
+      "description": "A comic burst for one real backend event. Never shown without the event.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "event"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Button",
+      "category": "action",
+      "description": "Clickable button. Bind on.press for handler.",
+      "slots": [],
+      "events": [
+        "press"
+      ],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "variant": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "primary",
+                  "secondary",
+                  "danger"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "disabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "variant",
+          "disabled"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "ButtonGroup",
+      "category": "action",
+      "description": "Segmented button group. Use { $bindState } on selected for selected value.",
+      "slots": [],
+      "events": [
+        "change"
+      ],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "buttons": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "label",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "selected": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "buttons",
+          "selected"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Card",
+      "category": "layout",
+      "description": "Container card for content sections. Use for forms/content boxes, NOT for page headers.",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "maxWidth": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "sm",
+                  "md",
+                  "lg",
+                  "full"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "centered": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "className": {
+            "description": "Additional CSS classes",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "title",
+          "description",
+          "maxWidth",
+          "centered",
+          "className"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Carousel",
+      "category": "layout",
+      "description": "Horizontally scrollable carousel of cards.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "description": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "title",
+                "description"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Checkbox",
+      "category": "form",
+      "description": "Checkbox input. Use { $bindState } on checked for binding. Use checks for validation. validateOn controls timing (default: change).",
+      "slots": [],
+      "events": [
+        "change"
+      ],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "checked": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "checks": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "message"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "validateOn": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "change",
+                  "blur",
+                  "submit"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "name",
+          "checked",
+          "checks",
+          "validateOn"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Collapsible",
+      "category": "layout",
+      "description": "Collapsible section with trigger. Children render inside.",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "defaultOpen": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "title",
+          "defaultOpen"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "container",
+      "description": "Layout container as Stack.",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "className": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "c",
+        "elements": {
+          "c": {
+            "type": "Stack",
+            "props": {
+              "direction": "vertical",
+              "gap": "md",
+              "align": "stretch",
+              "justify": "start",
+              "className": {
+                "$prop": "className"
+              }
+            },
+            "children": {
+              "$slot": "default"
+            }
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "dashboardBarChart",
+      "description": "Illustrative bar chart as stacked Progress rows (static).",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "series": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "label",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "title",
+          "series"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "chart",
+        "elements": {
+          "chart": {
+            "type": "Card",
+            "props": {
+              "title": {
+                "$prop": "title"
+              },
+              "description": "Illustrative series",
+              "maxWidth": "full",
+              "centered": false,
+              "className": null
+            },
+            "children": [
+              "note"
+            ]
+          },
+          "note": {
+            "type": "Text",
+            "props": {
+              "text": "Series rendered as labeled metrics (illustrative).",
+              "variant": "muted"
+            },
+            "children": []
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "dashboardCode",
+      "description": "Code block as Text variant=code.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "maxLength": 8000
+          },
+          "language": {
+            "type": "string",
+            "maxLength": 40
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "code",
+        "elements": {
+          "code": {
+            "type": "Text",
+            "props": {
+              "text": {
+                "$prop": "code"
+              },
+              "variant": "code"
+            },
+            "children": []
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "dashboardDisclosure",
+      "description": "Expandable region as Collapsible.",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "initiallyOpen": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "disclosure",
+        "elements": {
+          "disclosure": {
+            "type": "Collapsible",
+            "props": {
+              "title": {
+                "$prop": "title"
+              },
+              "defaultOpen": {
+                "$prop": "initiallyOpen"
+              }
+            },
+            "children": {
+              "$slot": "default"
+            }
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "dashboardEventLog",
+      "description": "Event log as Table.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "time": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "time",
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "log",
+        "elements": {
+          "log": {
+            "type": "Table",
+            "props": {
+              "caption": "Events",
+              "columns": [
+                "time",
+                "message"
+              ],
+              "rows": {
+                "$eventRows": "events"
+              }
+            },
+            "children": []
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "dashboardFormPreview",
+      "description": "Form preview shell as Card + Stack.",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 400
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "form",
+        "elements": {
+          "form": {
+            "type": "Card",
+            "props": {
+              "title": {
+                "$prop": "title"
+              },
+              "description": "Form preview",
+              "maxWidth": "md",
+              "centered": false,
+              "className": null
+            },
+            "children": [
+              "body"
+            ]
+          },
+          "body": {
+            "type": "Stack",
+            "props": {
+              "direction": "vertical",
+              "gap": "md",
+              "align": "stretch",
+              "justify": "start",
+              "className": null
+            },
+            "children": {
+              "$slot": "default"
+            }
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "dashboardKeyValues",
+      "description": "Key/value list as a Table.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "pairs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "pairs"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "kv",
+        "elements": {
+          "kv": {
+            "type": "Table",
+            "props": {
+              "caption": "Key values",
+              "columns": [
+                "key",
+                "value"
+              ],
+              "rows": {
+                "$pairsRows": "pairs"
+              }
+            },
+            "children": []
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "dashboardMetric",
+      "description": "Metric label/value as Heading + Text + Badge.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "tone": {
+            "type": "string",
+            "enum": [
+              "neutral",
+              "info",
+              "success",
+              "warning",
+              "danger"
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "metric",
+        "elements": {
+          "metric": {
+            "type": "Stack",
+            "props": {
+              "direction": "vertical",
+              "gap": "sm",
+              "align": "start",
+              "justify": "start",
+              "className": null
+            },
+            "children": [
+              "label",
+              "value",
+              "detail"
+            ]
+          },
+          "label": {
+            "type": "Text",
+            "props": {
+              "text": {
+                "$prop": "label"
+              },
+              "variant": "muted"
+            },
+            "children": []
+          },
+          "value": {
+            "type": "Heading",
+            "props": {
+              "text": {
+                "$prop": "value"
+              },
+              "level": "h2"
+            },
+            "children": []
+          },
+          "detail": {
+            "type": "Text",
+            "props": {
+              "text": {
+                "$prop": "detail"
+              },
+              "variant": "caption"
+            },
+            "children": []
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "dashboardPanel",
+      "description": "Titled panel composed of Card + Heading + Stack children.",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "subtitle": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "tone": {
+            "type": "string",
+            "enum": [
+              "neutral",
+              "info",
+              "success",
+              "warning",
+              "danger"
+            ]
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "panel",
+        "elements": {
+          "panel": {
+            "type": "Card",
+            "props": {
+              "title": {
+                "$prop": "title"
+              },
+              "description": {
+                "$prop": "subtitle"
+              },
+              "maxWidth": "full",
+              "centered": false,
+              "className": null
+            },
+            "children": [
+              "body"
+            ]
+          },
+          "body": {
+            "type": "Stack",
+            "props": {
+              "direction": "vertical",
+              "gap": "md",
+              "align": "stretch",
+              "justify": "start",
+              "className": null
+            },
+            "children": {
+              "$slot": "default"
+            }
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "dashboardProgress",
+      "description": "Progress composite.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "value": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "progress",
+        "elements": {
+          "progress": {
+            "type": "Progress",
+            "props": {
+              "label": {
+                "$prop": "label"
+              },
+              "value": {
+                "$prop": "value"
+              },
+              "max": {
+                "$prop": "max"
+              }
+            },
+            "children": []
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "dashboardStatus",
+      "description": "Status line as Badge + Text.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "status": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "tone": {
+            "type": "string",
+            "enum": [
+              "neutral",
+              "info",
+              "success",
+              "warning",
+              "danger"
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "status",
+        "elements": {
+          "status": {
+            "type": "Stack",
+            "props": {
+              "direction": "horizontal",
+              "gap": "sm",
+              "align": "center",
+              "justify": "start",
+              "className": null
+            },
+            "children": [
+              "badge",
+              "label"
+            ]
+          },
+          "badge": {
+            "type": "Badge",
+            "props": {
+              "text": {
+                "$prop": "status"
+              },
+              "variant": "default"
+            },
+            "children": []
+          },
+          "label": {
+            "type": "Text",
+            "props": {
+              "text": {
+                "$prop": "label"
+              },
+              "variant": "body"
+            },
+            "children": []
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "dashboardTable",
+      "description": "Data table composite wrapping Table.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "caption": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "required": [
+          "columns",
+          "rows"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "table",
+        "elements": {
+          "table": {
+            "type": "Table",
+            "props": {
+              "caption": {
+                "$prop": "caption"
+              },
+              "columns": {
+                "$prop": "columns"
+              },
+              "rows": {
+                "$prop": "rows"
+              }
+            },
+            "children": []
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "dashboardTabs",
+      "description": "Tabs composite.",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "tabs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "label",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "defaultValue": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "tabs"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "tabs",
+        "elements": {
+          "tabs": {
+            "type": "Tabs",
+            "props": {
+              "tabs": {
+                "$prop": "tabs"
+              },
+              "defaultValue": {
+                "$prop": "defaultValue"
+              },
+              "value": null
+            },
+            "children": {
+              "$slot": "default"
+            }
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "dashboardTopology",
+      "description": "Topology outline as Text list.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "summary": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        },
+        "required": [
+          "summary"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "topo",
+        "elements": {
+          "topo": {
+            "type": "Text",
+            "props": {
+              "text": {
+                "$prop": "summary"
+              },
+              "variant": "body"
+            },
+            "children": []
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "dashboardTree",
+      "description": "Tree outline as Text.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "outline": {
+            "type": "string",
+            "maxLength": 4000
+          }
+        },
+        "required": [
+          "outline"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "tree",
+        "elements": {
+          "tree": {
+            "type": "Text",
+            "props": {
+              "text": {
+                "$prop": "outline"
+              },
+              "variant": "code"
+            },
+            "children": []
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "Dialog",
+      "category": "overlay",
+      "description": "Modal dialog. Set openPath to a boolean state path. Use setState to toggle.",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "openPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "description",
+          "openPath"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Drawer",
+      "category": "overlay",
+      "description": "Bottom sheet drawer. Set openPath to a boolean state path. Use setState to toggle.",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "openPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "description",
+          "openPath"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "DropdownMenu",
+      "category": "action",
+      "description": "Dropdown menu with trigger button and selectable items. Use { $bindState } on value for selected item binding.",
+      "slots": [],
+      "events": [
+        "select"
+      ],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "label",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "items",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Grid",
+      "category": "layout",
+      "description": "Grid layout (1-6 columns)",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "columns": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "gap": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "sm",
+                  "md",
+                  "lg",
+                  "xl"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "className": {
+            "description": "Additional CSS classes",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "columns",
+          "gap",
+          "className"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "heading",
+      "description": "Legacy lowercase heading → Heading.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "h1",
+              "h2",
+              "h3",
+              "h4"
+            ]
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "h",
+        "elements": {
+          "h": {
+            "type": "Heading",
+            "props": {
+              "text": {
+                "$prop": "text"
+              },
+              "level": {
+                "$prop": "level"
+              }
+            },
+            "children": []
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "Heading",
+      "category": "typography",
+      "description": "Heading text (h1-h4)",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "h1",
+                  "h2",
+                  "h3",
+                  "h4"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "text",
+          "level"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Image",
+      "category": "media",
+      "description": "Image component. Renders an img tag when src is provided, otherwise a placeholder.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "src": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "alt": {
+            "type": "string"
+          },
+          "width": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "height": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "src",
+          "alt",
+          "width",
+          "height"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Input",
+      "category": "form",
+      "description": "Text input field. Use { $bindState } on value for two-way binding. Use checks for validation (e.g. required, email, minLength). validateOn controls timing (default: blur).",
+      "slots": [],
+      "events": [
+        "submit",
+        "focus",
+        "blur"
+      ],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "email",
+                  "password",
+                  "number"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "placeholder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checks": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "message"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "validateOn": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "change",
+                  "blur",
+                  "submit"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "name",
+          "type",
+          "placeholder",
+          "value",
+          "checks",
+          "validateOn"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Link",
+      "category": "navigation",
+      "description": "Anchor link. Bind on.press for click handler.",
+      "slots": [],
+      "events": [
+        "press"
+      ],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "href": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "href"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "notebookHeader",
+      "description": "Notebook header as Heading + Text.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "subtitle": {
+            "type": "string",
+            "maxLength": 400
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "nb",
+        "elements": {
+          "nb": {
+            "type": "Stack",
+            "props": {
+              "direction": "vertical",
+              "gap": "sm",
+              "align": "start",
+              "justify": "start",
+              "className": null
+            },
+            "children": [
+              "title",
+              "subtitle"
+            ]
+          },
+          "title": {
+            "type": "Heading",
+            "props": {
+              "text": {
+                "$prop": "title"
+              },
+              "level": "h1"
+            },
+            "children": []
+          },
+          "subtitle": {
+            "type": "Text",
+            "props": {
+              "text": {
+                "$prop": "subtitle"
+              },
+              "variant": "lead"
+            },
+            "children": []
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "notebookSourceList",
+      "description": "Source list as Table.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "href": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "title"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "sources"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "sources",
+        "elements": {
+          "sources": {
+            "type": "Table",
+            "props": {
+              "caption": "Sources",
+              "columns": [
+                "title",
+                "href"
+              ],
+              "rows": {
+                "$sourceRows": "sources"
+              }
+            },
+            "children": []
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "pageHeader",
+      "description": "Page header as Heading + Text.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "subtitle": {
+            "type": "string",
+            "maxLength": 400
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "hdr",
+        "elements": {
+          "hdr": {
+            "type": "Stack",
+            "props": {
+              "direction": "vertical",
+              "gap": "sm",
+              "align": "start",
+              "justify": "start",
+              "className": null
+            },
+            "children": [
+              "title",
+              "subtitle"
+            ]
+          },
+          "title": {
+            "type": "Heading",
+            "props": {
+              "text": {
+                "$prop": "title"
+              },
+              "level": "h1"
+            },
+            "children": []
+          },
+          "subtitle": {
+            "type": "Text",
+            "props": {
+              "text": {
+                "$prop": "subtitle"
+              },
+              "variant": "lead"
+            },
+            "children": []
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "Pagination",
+      "category": "navigation",
+      "description": "Page navigation. Use { $bindState } on page for current page number.",
+      "slots": [],
+      "events": [
+        "change"
+      ],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "totalPages": {
+            "type": "number"
+          },
+          "page": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "totalPages",
+          "page"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Popover",
+      "category": "overlay",
+      "description": "Popover that appears on click of trigger.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "trigger": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "trigger",
+          "content"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Progress",
+      "category": "feedback",
+      "description": "Progress bar (value 0-100)",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "number"
+          },
+          "max": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "value",
+          "max",
+          "label"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Radio",
+      "category": "form",
+      "description": "Radio button group. Use { $bindState } on value for binding. Use checks for validation. validateOn controls timing (default: change).",
+      "slots": [],
+      "events": [
+        "change"
+      ],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checks": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "message"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "validateOn": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "change",
+                  "blur",
+                  "submit"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "name",
+          "options",
+          "value",
+          "checks",
+          "validateOn"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "ReceiptCard",
+      "category": "content",
+      "description": "A stamped receipt. Capability fields are stripped before rendering.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "receipt": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "anchored": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "receipt"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "row",
+      "description": "Horizontal row as Stack.",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "className": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "r",
+        "elements": {
+          "r": {
+            "type": "Stack",
+            "props": {
+              "direction": "horizontal",
+              "gap": "md",
+              "align": "center",
+              "justify": "start",
+              "className": {
+                "$prop": "className"
+              }
+            },
+            "children": {
+              "$slot": "default"
+            }
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "Select",
+      "category": "form",
+      "description": "Dropdown select input. Use { $bindState } on value for binding. Use checks for validation. validateOn controls timing (default: change).",
+      "slots": [],
+      "events": [
+        "change"
+      ],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "placeholder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checks": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "message"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "validateOn": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "change",
+                  "blur",
+                  "submit"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "name",
+          "options",
+          "placeholder",
+          "value",
+          "checks",
+          "validateOn"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Separator",
+      "category": "layout",
+      "description": "Visual separator line",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "orientation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "horizontal",
+                  "vertical"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "orientation"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Skeleton",
+      "category": "feedback",
+      "description": "Loading placeholder skeleton",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "width": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "height": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rounded": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "width",
+          "height",
+          "rounded"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Slider",
+      "category": "form",
+      "description": "Range slider input. Use { $bindState } on value for binding.",
+      "slots": [],
+      "events": [
+        "change"
+      ],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "min": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "max": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "step": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "min",
+          "max",
+          "step",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "SpeechBalloon",
+      "category": "content",
+      "description": "The identity's own voice in a speech balloon.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "speaker": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Spinner",
+      "category": "feedback",
+      "description": "Loading spinner indicator",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "size": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "sm",
+                  "md",
+                  "lg"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "size",
+          "label"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Stack",
+      "category": "layout",
+      "description": "Flex container for layouts",
+      "slots": [
+        "default"
+      ],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "direction": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "horizontal",
+                  "vertical"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "gap": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "sm",
+                  "md",
+                  "lg",
+                  "xl"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "align": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "start",
+                  "center",
+                  "end",
+                  "stretch"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "justify": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "start",
+                  "center",
+                  "end",
+                  "between",
+                  "around"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "className": {
+            "description": "Additional CSS classes",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "direction",
+          "gap",
+          "align",
+          "justify",
+          "className"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "stat",
+      "description": "Stat as Badge.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 400
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "s",
+        "elements": {
+          "s": {
+            "type": "Badge",
+            "props": {
+              "text": {
+                "$join": [
+                  "label",
+                  "value"
+                ]
+              },
+              "variant": "secondary"
+            },
+            "children": []
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "Switch",
+      "category": "form",
+      "description": "Toggle switch. Use { $bindState } on checked for binding. Use checks for validation. validateOn controls timing (default: change).",
+      "slots": [],
+      "events": [
+        "change"
+      ],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "checked": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "checks": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "message"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "validateOn": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "change",
+                  "blur",
+                  "submit"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "name",
+          "checked",
+          "checks",
+          "validateOn"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Table",
+      "category": "data",
+      "description": "Data table. columns: header labels. rows: 2D array of cell strings, e.g. [[\"Alice\",\"admin\"],[\"Bob\",\"user\"]].",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "caption": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "columns",
+          "rows",
+          "caption"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Tabs",
+      "category": "layout",
+      "description": "Tab navigation. Use { $bindState } on value for active tab binding.",
+      "slots": [
+        "default"
+      ],
+      "events": [
+        "change"
+      ],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "tabs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "label",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "defaultValue": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "tabs",
+          "defaultValue",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "text",
+      "description": "Legacy lowercase text → Text.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "maxLength": 4000
+          },
+          "variant": {
+            "type": "string",
+            "enum": [
+              "body",
+              "caption",
+              "muted",
+              "lead",
+              "code"
+            ]
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "expansion": {
+        "root": "t",
+        "elements": {
+          "t": {
+            "type": "Text",
+            "props": {
+              "text": {
+                "$prop": "text"
+              },
+              "variant": {
+                "$prop": "variant"
+              }
+            },
+            "children": []
+          }
+        }
+      },
+      "category": "composite",
+      "kind": "composite"
+    },
+    {
+      "name": "Text",
+      "category": "typography",
+      "description": "Paragraph text",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "variant": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "body",
+                  "caption",
+                  "muted",
+                  "lead",
+                  "code"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "text",
+          "variant"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Textarea",
+      "category": "form",
+      "description": "Multi-line text input. Use { $bindState } on value for binding. Use checks for validation. validateOn controls timing (default: blur).",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "placeholder": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checks": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "message"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "validateOn": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "change",
+                  "blur",
+                  "submit"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "name",
+          "placeholder",
+          "rows",
+          "value",
+          "checks",
+          "validateOn"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Toggle",
+      "category": "form",
+      "description": "Toggle button. Use { $bindState } on pressed for state binding.",
+      "slots": [],
+      "events": [
+        "change"
+      ],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "pressed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "variant": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "default",
+                  "outline"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "pressed",
+          "variant"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "ToggleGroup",
+      "category": "form",
+      "description": "Group of toggle buttons. Type 'single' (default) or 'multiple'. Use { $bindState } on value.",
+      "slots": [],
+      "events": [
+        "change"
+      ],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "label",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "single",
+                  "multiple"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items",
+          "type",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    },
+    {
+      "name": "Tooltip",
+      "category": "overlay",
+      "description": "Hover tooltip. Shows content on hover over text.",
+      "slots": [],
+      "events": [],
+      "props_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "kind": "primitive"
+    }
+  ],
+  "actions": [
+    {
+      "name": "setState",
+      "description": "Write a local view-state path.",
+      "params_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "statePath": {
+            "type": "string"
+          },
+          "value": {}
+        },
+        "required": [
+          "statePath",
+          "value"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "invokePlugin",
+      "description": "Invoke a sealed plugin method through the door.",
+      "params_schema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "plugin": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "capability": {
+            "type": "string"
+          },
+          "arguments": {
+            "type": "object"
+          },
+          "resultStatePath": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "plugin",
+          "method",
+          "capability",
+          "arguments"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "evidence": {
+    "repository": "github.com/repr0bated/odbus-verified",
+    "source": "generated from json_render_catalog_v019 + comic-components + composite library",
+    "assurance": "source_checked"
+  }
+}

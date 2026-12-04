@@ -1,0 +1,19 @@
+#!/bin/sh
+# Owner (2026-12-01): L3 transit port on ovsbr0 for routing between the
+# bridge and CloudflareWARP (BGP peering subnet 10.100.0.0/24, FRR peers here).
+# Keeps the internal port, its address and link state; /run and addresses do
+# not survive a reboot, the OVS port does.
+exec 2>&1
+export PATH=/usr/sbin:/sbin:/usr/bin:/bin
+BR=ovsbr0 IF=ovs-gw ADDR=10.100.0.1/24
+sv -w 120 check ovsbr0-host >/dev/null || { echo "ovsbr0-host not ready"; sleep 5; exit 1; }
+trap 'exit 0' TERM INT
+while :; do
+    ovs-vsctl --timeout=10 --may-exist add-port $BR $IF -- set interface $IF type=internal \
+        || { echo "add-port failed"; sleep 5; continue; }
+    if [ -e /sys/class/net/$IF ]; then
+        ip addr show dev $IF | grep -q "inet $ADDR" || { ip addr add $ADDR dev $IF && echo "address $ADDR on $IF"; }
+        ip link set $IF up
+    fi
+    sleep 10 & wait $!
+done

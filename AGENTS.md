@@ -45,13 +45,19 @@ The container is the identity. 3tchedFS is its lungs: the local, typed
 filesystem interface projected from the sealed blobs and live SHM state.
 
 **Owner naming distinction (2026-10-18):** our filesystem is `3tched-fs`
-(Cargo package `tched-fs`, plugin `tched_fs`, retained source directory
-`crates/threetched-fs`). The external ZeroClaw-derived executable and surface
+(Cargo package `_3tched-fs`, plugin `_3tched_fs`, retained source directory
+`crates/_3tched-fs`). The external ZeroClaw-derived executable and surface
 are `threetched`. Host views are separated: `/run/mounts/3tchedFS` exposes our
-OP-DBUS plugins; `/run/mounts/threetched` exposes `threetched`, `tched_router`,
-`tched_plugins` and `tched_skills`. Both views use our FUSE engine and preserve
+OP-DBUS plugins; `/run/mounts/threetchedFS` exposes `threetched`,
+`threetched_plugins` and `threetched_skills`. Both views use our FUSE engine and preserve
 the same sealed catalog and identity enforcement. Source definitions do not
 establish that either mount is currently deployed; verify runtime receipts.
+Container runtime layout (owner, 2026-11-22): everything mounted into a
+container lives under `/run/mounts`: both FUSE views (`/run/mounts/3tchedFS`,
+`/run/mounts/threetchedFS`) and the host binds (`/run/mounts/opdbus`, with
+`lungs/` and, for the chatbot, `tunnel/`; `/run/opdbus` links there). `/run`
+is the container's own Incus `tmpfs:` disk so systemd does not cover those
+binds. No `/opt/run-mounts` for these.
 
 - Begin with the identity's mounted 3tchedFS namespace.
 - Use its declared state and operation files for supported actions.
@@ -134,6 +140,11 @@ establish that either mount is currently deployed; verify runtime receipts.
   verification status, and uncertainty. Mark superseded conclusions.
 - Store secrets only in the designated secret store, never in general
   conversation memory.
+- Environment variables and secrets (owner rule, 2026-11-18): every new
+  secret goes in `/etc/op-dbus/secrets/` as one file per secret, and every
+  new non-secret setting goes in `/etc/op-dbus/env/` as one file per
+  setting. Never put environment variables or secrets in `.bashrc`,
+  `.bash_profile`, `.profile`, `.bash_secrets`, or any `.env`/ENV file.
 
 ## Host-service policy (runit)
 
@@ -153,9 +164,42 @@ Do not edit `/run/runit/service` directly. Do not invoke `runsv`/`runsvdir` by h
 
 ## Network
 
-Network topology, Xray policy, decoy/WARP transport and network-critical
-service rules are in `docs/src/operations/network.md`. Read it before any
-network work; it is not needed otherwise.
+Read this section. Do not skip it and re-derive the topology. Do not probe
+listeners, flows, or namespaces to relearn it. Re-check only the one claim
+you are about to change. `docs/src/operations/network.md` is a dated log;
+sections in it are superseded. It is not the current map.
+
+Checked 2026-11-27, read-only. The same map is injected for kiroween sessions
+from `/srv/git/kiroween/.kiro/steering/network-topology.md`.
+
+- The container is the identity is the WireGuard key. There is no mux. A mux
+  exists only to find the container, and the connection was already handed the
+  identity. Do not select by listener port, peer IP, or request bytes. The
+  browser is never authenticated again.
+- First step: the identifier already in the identity sled, then OpenFlow to
+  that container. No route, or an inactive, unanchored, or expired identity:
+  nowhere. No NORMAL fallback.
+- The browser UI is the container's own `https://127.0.0.1:8443/` (HTTP 200
+  `text/html` on 2026-11-27 in both kiroween, lxc, asset `start.B3vC46NB.js`,
+  and Jeremy, incus, asset `start.Bz_1mM2m`). `:8080` is not this UI. Do not
+  change ports.
+- Not the UI: host `op-grpc-bridge` on `10.0.0.2:20000` and `:20001`; host
+  `op-web-server` on `10.0.0.2:8080`; socat `100.96.0.5:8080` → `10.0.0.2:20000`;
+  socat `100.96.0.5:8090` → `10.0.0.2:8090`; incusd on `100.96.0.5:8443`.
+  `10.0.0.2:8090` inside a container is the identity door.
+- Running, not the design: `op-tunnel-door` splices to `127.0.0.1:8443` in
+  kiroween and Jeremy. `3tchedChatbot` splices to `10.0.0.2:8090`. The splice
+  delivers bytes. It does not find the container.
+- Target, not built: OpenFlow on `ovsbr0` into the container netns. No container
+  NIC. Door stays `127.0.0.1:8443`. Linux drops `127.0.0.0/8` arriving on a
+  non-`lo` interface unless `route_localnet` is set there (`all=1`, `ovsbr0=0`).
+- OpenFlow is not carrying this. `ovsbr0` ports are `eth0` and the internal
+  port. One flow: cookie `0`, priority `0`, action `NORMAL`.
+- Do not put `CloudflareWARP` on `ovsbr0`. Layer-3 tun, not a bridge port. Host
+  egress uses the WARP table (`not from all fwmark 0x100cf lookup 65743`).
+  Bridging it cuts every outbound path.
+- Flow writes only through sealed plugins (`openflow`, `ovsdb_bridge`,
+  `rovs_commands`, `rtnetlink`) via zcall. Never `ovs-*` writes.
 
 
 **Owner clarification (2026-09-13): there is no deployment script. Deployment
@@ -201,7 +245,7 @@ infer a live install or restart from a successful build or snapshot preparation.
 are in `docs/src/getting-started/local-release-activation.md`. Executable and
 selected configuration paths link into the received read-only tree; writable
 service supervision, credentials and runtime data stay outside it. The
-`tched-router` runit service owns the pinned threetched executable on loopback
+`threetched` runit service owns the pinned threetched executable on loopback
 8084; the duplicate `zeroclaw` service name is retired. This defines the
 previously missing activation contract, not a new deployment script.
 
@@ -212,7 +256,7 @@ package** (38 workspace packages total). The root package has no application
 binary. Binary targets live in members: for example `op-grpc-bridge` and
 `op-grants-materializer` in `op-grpc-bridge`, `op-web-server` in
 `op-web`, `opblob` in `op-plugins`, `3tched-fs` (our 3tchedFS schema filesystem,
-package `tched-fs`, Rust 2024 edition) in the retained `crates/threetched-fs` directory, and `op-runit-systemctl`/`svd` in
+package `_3tched-fs`, Rust 2024 edition) in the retained `crates/_3tched-fs` directory, and `op-runit-systemctl`/`svd` in
 `op-runit-systemctl`. A binary target or runit directory is source inventory,
 not proof that it is deployed; reconcile it with `enabled-services` and
 `retired-services`. There is no `op-projection` crate. `[patch.crates-io]`
@@ -250,9 +294,17 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 **Build gotchas**:
 - **Release builds need `CXXFLAGS="-include cstdint"`** — vendored RocksDB in `cozorocks` fails on modern GCC without it.
 
-**Frontend — single Vite app, external repo**:
+**Frontend — single Vite app (Kiroween hackathon primary)**:
 
-The production UI is **`/srv/git/3tched.com`** (github.com/repr0bated/3tched.com; not in this repo). It is a SvelteKit + Svelte + Vite chat app using `@json-render/svelte` that talks only to the `:8090` door (one generic `PluginService/CallMethod` over gRPC-Web, exactly one OIA1 or SID1 credential) and that op-web serves as static files from `/usr/local/share/op-dbus/dashboard/` — the dashboard root, `http://<host>:8080/`. Golden builds it directly from that repo (see the 2026-10-29 decision below); there is no pinned release archive.
+On `hackathon/kiroween`, Golden's **default** GUI is the vendored pop-art chat
+canvas at `vendor/kiroween-ui/` (BIG WAVE palette; pin
+`vendor/kiroween-ui/golden.pin.json`). Set `GOLDEN_UI_SOURCE=3tched.com` for the
+former external checkout at `/srv/git/3tched.com`
+(github.com/repr0bated/3tched.com). Both are SvelteKit + Vite + `@json-render/svelte`
+and talk only to the `:8090` door (one generic `PluginService/CallMethod` over
+gRPC-Web, exactly one OIA1 or SID1 credential). op-web serves the staged SPA
+from `/usr/local/share/op-dbus/dashboard/` — the dashboard root,
+`http://<host>:8080/`. See `deploy/lib/golden/PRODUCTION-UI.md`.
 
 **Owner UI stack rule (2026-10-11):** implement application interfaces only
 with Svelte/SvelteKit, Vite and json-render's Svelte renderer. This applies to
@@ -278,13 +330,13 @@ cd /srv/git/3tched.com && npm run dev
 
 On the configured HTTP pages at `10.0.0.2:8080` and `10.0.0.4:8080`, the UI uses op-web's existing same-origin Axum gRPC-Web connector, which forwards the unchanged identity metadata to the TLS door at `10.0.0.2:8090`. Other origins keep the direct HTTPS door. The generic `PluginService/CallMethod`, sealed capabilities, and interceptor identity checks remain the admission path; the connector does not mint or select an identity.
 
-**Owner decision (2026-10-29): there is no vendored UI.** Golden preparation
-builds the UI directly from the `/srv/git/3tched.com` repository: a clean
-HEAD checkout (tracked files from HEAD, untracked build inputs overlaid,
-worktree never modified) built with Node 22, staged at the dashboard root.
-`build-golden.sh` records repo HEAD and the staged tree hash in the golden
-MANIFEST and `usr/share/op-dbus/ui-manifests/3tched-ui.json`. The former
-pinned archive at `vendor/3tched-json-render-ui` is retired for golden use.
+**Owner decision (2026-11-29, Kiroween): vendored pop-art is Golden primary.**
+Default `GOLDEN_UI_SOURCE=kiroween` builds `vendor/kiroween-ui/` from its
+lockfile pin into host dashboard / guest `op-browser-ui`, preserving
+`dashboard/compliance`. The 2026-10-29 “no vendored UI / build 3tched.com HEAD”
+rule remains the **fallback** path (`GOLDEN_UI_SOURCE=3tched.com` → pin
+`vendor/3tched-ui/source.pin.json`, manifest `3tched-ui.json`). The former
+pinned archive at `vendor/3tched-json-render-ui` stays retired.
 
 **Deprecated** (do not use for new work):
 - `crates/op-web/ui/` and `crates/zeroclaw-gui/` — deleted 2026-09-18 together with the device-pairing path they existed to call (`/pair`, `/admin/paircode/new`, removed 2026-09-04). Do not resurrect either.
@@ -324,13 +376,14 @@ require an explicit workspace request. CI does not establish these results.
 
 - **Identity storage lifecycle (owner correction 2026-10-05).** Cozo owns identity-to-leaf/loop assignment and isolation. One immutable physical seed is shared through read-only views; each identity keeps its own writable leaf and the existing seven subvolumes. Only the external host provisioner may add a new blank leaf once, during explicit creation. Login, start, stop, logout, restart, bridge recovery and failed-start cleanup must NEVER add/remove Btrfs members. Start verifies/remounts the existing pair through the host mount owner; stop leaves membership and data intact. The bridge only verifies externally mounted storage and records logical attachment. Do not interpret `attached=false` as device removal. No root copies, snapshots, new subvolumes or OverlayFS fallback during identity provisioning. Never modify a seed while retained leaves depend on it. Older add-on-start/remove-on-stop guidance in source, handoffs and signals is superseded; do not restore it. Host release snapshot/send/receive below is a separate deployment mechanism.
 - **D-Bus is the only control plane.** Every plugin is a D-Bus object at `/org/opdbus/v1/plugins/<name>` under `org.opdbus.v1`. No `Command::new(...)` subprocesses, no direct file reads for live state, no polling loops in plugin/service code. New backend capabilities register as plugins in `crates/op-plugins/src/default_registry.rs` — never as new gRPC proto service packages.
-- **The plugin IS the schema — one source of truth, nonnegotiable.** That single schema is sealed into the blob, which IS the plugin. D-Bus method signatures, 3tchedFS operation files, gRPC shapes, and UI field renderers derive from it. Validate inputs against it. Each plugin defines its schema under `crates/op-plugins/src/state_plugins/`, using `plugin_scaffold_helpers.rs`. **There must be no parallel plugin schema source in a repository-level or plugin `schemas/` directory.** The former plugin capture directories, separate section files, and JSON-file loader have been removed. `crates/op-grpc-bridge/src/schema_loader.rs` still exists by name, but it reads only a manifest-pinned `PluginSchema` from the sealed blob catalog; it is not a file-schema fallback. **Owner correction (2026-10-18): capture threetched's full `config schema` from the verified binary on every seal.** The shared capture fixes the runtime config directory, checks the binary and manifest, and supplies native_config, MCP, model_routes, plugins and skill_bundles. `tched_router_contract.rs` contains only access/section helpers; the embedded UPSTREAM IMPORT is retired. Build-time generated bridge contracts explicitly prepare the same capture; runtime consumes the sealed catalog and never starts capture as a fallback. Do not restore an embedded schema or add independent captures using the sealer's ambient environment. The per-section generator and generated surface were retired on 2026-10-04. Older docs claiming a single `plugin_schema_defs.rs` are also stale — that file does not exist.
+- **The plugin IS the schema — one source of truth, nonnegotiable.** That single schema is sealed into the blob, which IS the plugin. D-Bus method signatures, 3tchedFS operation files, gRPC shapes, and UI field renderers derive from it. Validate inputs against it. Each plugin defines its schema under `crates/op-plugins/src/state_plugins/`, using `plugin_scaffold_helpers.rs`. **There must be no parallel plugin schema source in a repository-level or plugin `schemas/` directory.** The former plugin capture directories, separate section files, and JSON-file loader have been removed. `crates/op-grpc-bridge/src/schema_loader.rs` still exists by name, but it reads only a manifest-pinned `PluginSchema` from the sealed blob catalog; it is not a file-schema fallback. **Owner correction (2026-10-18): capture threetched's full `config schema` from the verified binary on every seal.** The shared capture fixes the runtime config directory, checks the binary and manifest, and supplies native_config, MCP, model_routes, plugins and skill_bundles. `threetched_contract.rs` contains only access/section helpers; the embedded UPSTREAM IMPORT is retired. Build-time generated bridge contracts explicitly prepare the same capture; runtime consumes the sealed catalog and never starts capture as a fallback. Do not restore an embedded schema or add independent captures using the sealer's ambient environment. The per-section generator and generated surface were retired on 2026-10-04. Older docs claiming a single `plugin_schema_defs.rs` are also stale — that file does not exist.
 - **The sealed blob IS the plugin.** Present state lives in the sealed blob catalog at `/dev/shm/opdbus/plugin-blobs/<plugin_id>.<schema_hash16>.blob`. A plugin exists ⟺ its blob is in the catalog. The sole writer is the blob sealer in `op-blob`. Consumers read SHM directly (zero-copy) — they never re-hash and never consult the Rust registry for existence. The old `/dev/shm/opdbus/schemas` folder and `live-schema.json` are gone.
 - **MutationEngine owns state; streaming comes from SHM (owner reaffirmed 2026-09-13).** MutationEngine folds authoritative backend results into the complete state tree, including child objects, and commits that state to canonical SHM before change notifications. Child updates/deletions must preserve unrelated children and parent fields. Existing subscriptions derive their values from committed SHM; an in-memory event payload, method argument, or generator buffer is not a second state authority. Preserve verified principal/session scope for private state. Do not add a separate per-method streaming control plane or claim a buffered unary response provides state streaming.
 - **MCP retired — initial setup error (owner correction 2026-10-28).** There is no MCP interface. MCP was part of the initial setup in error and has been replaced by 3tchedFS: an identity reads and calls sealed methods only through its own mounted namespace (`operations/<plugin>/<method>/call`), admitted and receipted by the bridge. Do not build on, document as current, or re-enable the bridge's `/mcp` endpoint, the leftover `3tched-fs mcp` subcommand, router MCP bundles, or in-process cognitive/compact MCP. The former text ("MCP gateway (settled): one public MCP door on `:8090`…, compact mode 4 meta-tools in op-web…") is superseded. Never create new shims or point external clients at `op-assistant-grpc`.
-- **External binaries back plugins; the plugin remains the single schema source.** 3tched-router / tched-router (`tched_router` in code) is the framework/schema/plugin integration backed by the autonomous `/usr/bin/threetched` executable. The reproducible threetched input is pinned in `vendor/tched-router/source.pin`; `vendor/tched-router/build-threetched.sh` applies the checked-in patches and emits `target/threetched-artifacts/tched-router/{threetched,manifest.json}` without installing it. `build-golden.sh` validates the pin, patch and binary provenance, then stages the binary, `/usr/share/op-dbus/threetched-manifests/tched-router.json`, `/etc/op-dbus/threetched-runtime.toml`, and the tracked default skill bundle into the golden filesystem. The `tched-router` runit service verifies that manifest, exact commit, binary digest, and version before exec, then seeds its private runtime config and skills from those staged bootstrap files. A fresh checkout includes the digest-pinned upstream source archive, patches and build recipe; the helper verifies and uses that archive by default. Cargo registry dependencies and system build tools still need provisioning. Owner correction (2026-10-11): the executable and runtime-facing branding are lowercase `threetched`; the FUSE discovery source is `threetched-surface.rs`. Preserve upstream repository URLs, licenses and historical provenance. The former instruction to keep the executable named zeroclaw is superseded. The plugin contract remains `tched_router_contract.rs`, and source attribution may identify `zeroclaw config schema`.
+- **`threetched` is retired (owner decision, 2026-11-08).** The name is not a plugin, service, method, schema, route or module. Its former routing and config role belongs to the autonomous `threetched` executable (ZeroClaw-derived, `/usr/bin/threetched`), which is binary-backed; 3tched is our code. Our code reaches that functionality only through the sealed `threetched` plugin and its discovered methods. The `threetched` runit service, the `/var/lib/threetched` config directory, the `threetched.json` manifest names, the `/api/threetched/*` HTTP paths and the `cap.software.threetched.*` capability strings are retained runtime and grant identifiers, not plugin names; changing any of them is a separate live change.
+- **External binaries back plugins; the plugin remains the single schema source.** 3tched / threetched (`threetched` in code, now retired) is the framework/schema/plugin integration backed by the autonomous `/usr/bin/threetched` executable. The reproducible threetched input is pinned in `vendor/threetched/source.pin`; `vendor/threetched/build-threetched.sh` applies the checked-in patches and emits `target/threetched-artifacts/threetched/{threetched,manifest.json}` without installing it. `build-golden.sh` validates the pin, patch and binary provenance, then stages the binary, `/usr/share/op-dbus/threetched-manifests/threetched.json`, `/etc/op-dbus/threetched-runtime.toml`, and the tracked default skill bundle into the golden filesystem. The `threetched` runit service verifies that manifest, exact commit, binary digest, and version before exec, then seeds its private runtime config and skills from those staged bootstrap files. A fresh checkout includes the digest-pinned upstream source archive, patches and build recipe; the helper verifies and uses that archive by default. Cargo registry dependencies and system build tools still need provisioning. Owner correction (2026-10-11): the executable and runtime-facing branding are lowercase `threetched`; the FUSE discovery source is `threetched-surface.rs`. Preserve upstream repository URLs, licenses and historical provenance. The former instruction to keep the executable named zeroclaw is superseded. The plugin contract is `threetched_contract.rs` (the former `threetched_contract.rs` is retired), and source attribution may identify `zeroclaw config schema`.
 - **Owner-confirmed lifecycle and model roles (2026-09-13, reaffirmed 2026-09-14).** Waypipe is retired: its crate directory, Cargo membership, binary target and protocol are absent; `retired-binaries`/`retired-services` prevent stale build or service artifacts from entering golden. Do not restore it in source exports or release inputs. Assistant is the control-plane chatbot, not an `assistant` container. The historical Gemma routing role is model agnostic; the `op-gemma` crate is retired (2026-09-19: directory, Cargo membership and binary removed, listed in `retired-binaries`) — the `gemma_brain` plugin remains and its role does not constrain the model/provider. Cargo membership and legacy names do not establish active deployments.
-- **Factory role correction (2026-09-14).** The former Factory account/platform plugin is retired from the registry and dispatch. The intended access is CLI/SSH; routing belongs to `tched_router`, and Factory billing requires an actual native binding. Provider names or relabelled direct upstream routes do not prove that binding. A future Missions integration needs its own verified native contract; do not restore the retired REST platform methods from historical fixtures or docs.
+- **Factory role correction (2026-09-14).** The former Factory account/platform plugin is retired from the registry and dispatch. The intended access is CLI/SSH; routing belongs to the `threetched` executable (`threetched` is retired, 2026-11-08), and Factory billing requires an actual native binding. Provider names or relabelled direct upstream routes do not prove that binding. A future Missions integration needs its own verified native contract; do not restore the retired REST platform methods from historical fixtures or docs.
 - **Standalone vendor adapters are retired (2026-09-14).** The `op-grpc-adapters` crate directory and its `op.adapters.v1` protocol are absent after Netmaker retirement. Its duplicate mail/MQ services bypassed canonical plugin admission. Do not restore this crate or its old Netmaker clients. The existing bridge `operation.mail.v1` service and retained EMQX plugin are separate surfaces; their presence does not prove every mail or MQTT method is implemented.
 - **Identity minting and metadata (owner reaffirmed 2026-09-13).** The identity subsystem owns minting the identity and its SealedId/SID1 credential blob. This is distinct from an OPBLOB01 plugin blob and does not belong in the plugin catalog. Clients forward the authored credential through the transport's identity metadata; they do not mint or reconstruct it from genesis/trace/key headers. Verify minting, persistence, injection and receiver validation as separate links. Current source assigns session/SID1 creation to MutationEngine with the op-identity format; the existence of an HTTP/MCP helper does not prove every gRPC client injects SID1.
 - **Identity injection (owner decision 2026-09-25).** The decoy mints the sealed identity blob; the 8090 interceptor anchors the session and writes the identity metadata (`anchor_verified_human_session` and `insert_identity_metadata` in `crates/op-grpc-bridge/src/interceptor.rs`). The oracle (OIA1) is the decoy's signed peer proof; the human credential (SID1) is the session identity for that key. The bridge's own client and MutationEngine are the wrong place for session or identity injection. Source and live state did not match this on 2026-09-25: the interceptor still mints genesis server-side when no session exists (`mint_and_store_genesis` in `anchor_verified_human_session`), and the decoy issuer mints only OIA1. Transport paths (decoy, WARP, door addresses) are in `docs/src/operations/network.md`.
@@ -413,3 +466,33 @@ For non-Cargo delegation, choose the appropriate agent role:
 - Smoke checks and tests are manual/on-request under the owner's policy. Do not run them automatically or treat the general `/verify` guidance above as authorization. When requested, `sh scripts/check-workspace.sh smoke` runs `cargo check --locked --workspace`, then `op-core` and `op-plugins` library tests. `verify` is the full fmt, Clippy, and workspace test gate and also requires an explicit request.
 - The Cloud Agent kernel has no `btrfs` filesystem and no `/lib/modules`. Snowball is a session ledger vectorized at the end of the session, so do not add a btrfs fixture to satisfy snapshot tests. These `op-plugins` tests still call `btrfs subvolume create` and fail here: `failed_unknown_rollback_preserves_state_and_retained_snapshots_after_reopen`, `rejects_missing_invalid_and_unsafe_requests`, and `seven_methods_use_persistent_snapshot_state`. Leave them in place until the ledger model replaces that surface.
 - Do not start the control plane here. `op-web`, the gRPC bridge, OVS, catalog seal, and runit need the Artix host, the sealed blob catalog, and identity state. `op-plugin-lint` can read plugin source without those services.
+
+## Branch policy (owner, 2026-11-08)
+
+Only three branches may be used: `main`, `dev` and `hackathon/kiroween` (owner, 2026-11-26: Kiroween hackathon work only; every commit there carries the trailer `Hackathon: kiroween`; worktree `/srv/git/odbus-verified-wt/kiroween`). Do not create, commit to, or push any other branch. The GitHub rulesets `branch-policy-protect-main-dev` and `branch-policy-restrict-others` allow the same three.
+Before starting work, run `scripts/branch-policy.sh`. If it reports a violation, stop and report it
+instead of working around it. Archiving a branch to a tag is safe. Deleting a local off-policy branch
+in use by another worktree is allowed (owner, 2026-11-09): archive it as `archive/<branch>`, detach that
+worktree (`git -C <worktree> switch --detach`, which keeps its files and uncommitted changes), then
+delete the branch; `scripts/branch-policy.sh --apply` does this. Never remove the worktree itself.
+Deleting a remote branch still needs an explicit owner approval. The `.githooks` directory refuses
+commits and pushes to other branches; `git config core.hooksPath .githooks` must be set in the clone.
+
+## Ingress, tracker and egress (owner, 2026-11-22)
+
+- The door is the sole ingress. Every tool/method call, whatever its origin or
+  caller (door CallMethod/Mutate/SetProperty, FUSE, lungs, agents, workflows,
+  workstacks, nested calls, the exchange point), enters `Runtime::call`
+  (`crates/op-grpc-bridge/src/runtime.rs`).
+- The execution tracker is the sole gate before real egress: core operations
+  and `BackendContext`s exist only in `Runtime::call_owned`, after the tracker
+  commits `Running`; backend dispatch (D-Bus, FUSE, network, provider/LLM,
+  tunnel effects) happens only there.
+- The tracker's `ReceiptCompleted` commit and the sled ledger append are one
+  action (`runtime_checkpoint.rs` `checkpoint_record` ->
+  `runtime_sled_ledger::append_from_tracker`, the sole writer). Personal-mode
+  calls, personal namespaces and soul writes are filtered inline and never
+  reach the sled or its vectors.
+- Enforced by `crates/op-grpc-bridge/src/tracker_hub_tests.rs`; do not add a
+  second path. Spec: `.kiro/specs/identity-chat-interface` Requirement 34,
+  tasks 27.7.

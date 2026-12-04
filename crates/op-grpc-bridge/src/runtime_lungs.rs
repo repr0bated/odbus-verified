@@ -20,8 +20,13 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::runtime::{Runtime, RuntimeError};
 
+#[path = "runtime_lungs_browser.rs"]
+mod browser;
 #[path = "runtime_lungs_identity.rs"]
 mod identity;
+#[path = "runtime_lungs_shared.rs"]
+mod shared;
+pub(crate) use browser::{BrowserReceivers, DEFAULT_ALIAS_PORT};
 use identity::{LungsIdentity, ProcessIdentity};
 
 pub(crate) const DEFAULT_LUNGS_SOCKET: &str = "/run/opdbus/lungs/lungs.sock";
@@ -32,6 +37,8 @@ const MAX_IN_FLIGHT_CALLS: usize = 64;
 
 struct LungsBootstrap {
     identity: Arc<LungsIdentity>,
+    browser: Arc<browser::BrowserReceivers>,
+    connection_id: u64,
 }
 
 #[zbus::interface(name = "org.opdbus.v1.LungsV1")]
@@ -45,11 +52,105 @@ impl LungsBootstrap {
         self.identity.bind_current_container().await.map_err(binding_denial)?;
         Ok(true)
     }
+
+    /// Prepare one bridge-registered provider-only turn. The connection must
+    /// already be host-root-bound to the exact forwarded SID1 session.
+    async fn prepare_native_generation(
+        &self,
+        token: &str,
+        credential: &str,
+        native_session_id: &str,
+        agent_alias: &str,
+        provider: &str,
+        model: &str,
+    ) -> zbus::fdo::Result<bool> {
+        let caller = self.identity.caller().await.map_err(binding_denial)?;
+        crate::native_generation_admission::prepare(
+            token,
+            credential,
+            native_session_id,
+            agent_alias,
+            provider,
+            model,
+            &caller,
+        )
+        .await
+        .map_err(native_generation_denial)?;
+        Ok(true)
+    }
+
+    /// Consume the prepared turn exactly once immediately before provider
+    /// egress, while revalidating the same pidfd-backed Lungs identity.
+    async fn commit_native_generation(
+        &self,
+        token: &str,
+        native_session_id: &str,
+        agent_alias: &str,
+        provider: &str,
+        model: &str,
+    ) -> zbus::fdo::Result<bool> {
+        let caller = self.identity.caller().await.map_err(binding_denial)?;
+        crate::native_generation_admission::commit(
+            token,
+            native_session_id,
+            agent_alias,
+            provider,
+            model,
+            &caller,
+        )
+        .map_err(native_generation_denial)?;
+        Ok(true)
+    }
+
+    /// The container's lungs client exports `org.opdbus.v1.BrowserV1` on this
+    /// connection. Returns at once; the host pushes sockets to it from now
+    /// until the connection closes. Also claims the plain-port alias
+    /// (`OP_BROWSER_ALIAS_PORT`, default 8085): first wins; a conflict leaves
+    /// the SNI registration in place and refuses only the alias (logged).
+    async fn register_browser_receiver(
+        &self,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> zbus::fdo::Result<bool> {
+        let session_id = self.identity.browser_session_id().await.map_err(binding_denial)?;
+        self.browser
+            .register(session_id.clone(), self.connection_id, connection.clone())
+            .map_err(|error| zbus::fdo::Error::LimitsExceeded(error.to_string()))?;
+        match browser::BrowserReceivers::alias_claim_port_from_env() {
+            Ok(Some(port)) => {
+                if let Err(error) = self.browser.claim_alias(port, &session_id, self.connection_id) {
+                    tracing::warn!(%error, %session_id, port, "browser plain-port alias not claimed");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "browser alias port setting ignored"),
+        }
+        Ok(true)
+    }
+
+    /// The identity's own UI URI, `https://<label>.<domain>:8080/`, derived
+    /// from its committed `session_id` and the host label key.
+    async fn browser_uri(&self) -> zbus::fdo::Result<String> {
+        let session_id = self.identity.browser_session_id().await.map_err(binding_denial)?;
+        let key_path = std::env::var_os("OP_BROWSER_LABEL_KEY").map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(op_network::browser_label::DEFAULT_LABEL_KEY));
+        let domain = std::env::var("OP_BROWSER_UI_DOMAIN").ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| op_network::browser_label::DEFAULT_UI_DOMAIN.to_owned());
+        let uri = op_network::browser_label::LabelKey::from_root_file(&key_path)
+            .and_then(|key| key.ui_uri(&session_id, domain.trim()))
+            .map_err(|_| zbus::fdo::Error::Failed("UI URI is unavailable".into()))?;
+        Ok(uri)
+    }
 }
 
 fn binding_denial(error: anyhow::Error) -> zbus::fdo::Error {
     tracing::warn!(%error, "native lungs identity binding refused");
     zbus::fdo::Error::AccessDenied("lungs identity binding refused".into())
+}
+
+fn native_generation_denial(error: anyhow::Error) -> zbus::fdo::Error {
+    tracing::warn!(%error, "native generation admission refused");
+    zbus::fdo::Error::AccessDenied("native generation admission refused".into())
 }
 
 struct LungsPlugin {
@@ -61,6 +162,18 @@ struct LungsPlugin {
 
 #[zbus::interface(name = "org.opdbus.v1.PluginV1")]
 impl LungsPlugin {
+    async fn authorize_method(&self, method: &str, capability: &str) -> zbus::fdo::Result<bool> {
+        let caller = self.identity.caller().await.map_err(binding_denial)?;
+        let (_, declaration) = match self.runtime.pinned_method(&self.plugin_id, method) {
+            Ok(declaration) => declaration,
+            Err(_) => return Ok(false),
+        };
+        if capability.is_empty() || declaration.required_capability.as_deref() != Some(capability) {
+            return Ok(false);
+        }
+        Ok(self.runtime.authorize_nested(&caller, &self.plugin_id, method).await.is_ok())
+    }
+
     async fn call_with_operation_id(
         &self,
         method: &str,
@@ -154,24 +267,50 @@ fn runtime_error(error: RuntimeError, operation: uuid::Uuid) -> zbus::fdo::Error
     }
 }
 
-/// Holds the socket inode and exclusive owner lock; never removes another
-/// server's path when a supervisor replaces this instance.
+/// Local listeners own their path. Imported listeners are owned by the chatbot.
+enum SocketCustody {
+    Local { dev: u64, ino: u64, _lock: File },
+    Chatbot { creator: tokio::io::unix::AsyncFd<std::os::fd::OwnedFd> },
+}
+
 struct SocketOwner {
     path: PathBuf,
-    dev: u64,
-    ino: u64,
-    _lock: File,
+    custody: SocketCustody,
 }
 
 impl Drop for SocketOwner {
     fn drop(&mut self) {
+        let SocketCustody::Local { dev, ino, .. } = &self.custody else { return; };
         if let Ok(metadata) = std::fs::symlink_metadata(&self.path) {
-            if metadata.file_type().is_socket() && metadata.dev() == self.dev && metadata.ino() == self.ino {
+            if metadata.file_type().is_socket() && metadata.dev() == *dev && metadata.ino() == *ino {
                 if let Err(error) = std::fs::remove_file(&self.path) {
                     tracing::warn!(%error, socket = %self.path.display(), "lungs socket cleanup failed");
                 }
             }
         }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct BrowserHandoff {
+    receivers: Arc<browser::BrowserReceivers>,
+}
+
+impl BrowserHandoff {
+    /// Push the accepted socket to the identity named by `session_id`.
+    pub(crate) async fn push(&self, session_id: &str, stream: tokio::net::TcpStream) -> Result<()> {
+        stream.set_nodelay(true)?;
+        let stream = stream.into_std()?;
+        let fd: std::os::fd::OwnedFd = stream.into();
+        self.receivers.push(session_id, fd).await
+    }
+
+    /// Push by plain-port alias (no SNI). Unknown ports refuse the socket.
+    pub(crate) async fn push_alias(&self, port: u16, stream: tokio::net::TcpStream) -> Result<()> {
+        stream.set_nodelay(true)?;
+        let stream = stream.into_std()?;
+        let fd: std::os::fd::OwnedFd = stream.into();
+        self.receivers.push_alias(port, fd).await
     }
 }
 
@@ -182,12 +321,17 @@ impl Drop for SocketOwner {
 pub(crate) struct LungsServer {
     socket: Arc<SocketOwner>,
     calls: Arc<Semaphore>,
+    browser: Arc<browser::BrowserReceivers>,
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<Result<()>>>,
 }
 
 impl LungsServer {
     pub(crate) fn socket_path(&self) -> &Path { &self.socket.path }
+
+    pub(crate) fn browser_handoff(&self) -> BrowserHandoff {
+        BrowserHandoff { receivers: self.browser.clone() }
+    }
 
     pub(crate) fn is_finished(&self) -> bool {
         self.task.as_ref().is_none_or(JoinHandle::is_finished)
@@ -271,7 +415,8 @@ async fn bind_socket(path: &Path) -> Result<(tokio::net::UnixListener, SocketOwn
     let listener = tokio::net::UnixListener::bind(path)
         .with_context(|| format!("bind lungs socket {}", path.display()))?;
     let metadata = std::fs::symlink_metadata(path)?;
-    let owner = SocketOwner { path: path.to_owned(), dev: metadata.dev(), ino: metadata.ino(), _lock: lock };
+    let owner = SocketOwner { path: path.to_owned(),
+        custody: SocketCustody::Local { dev: metadata.dev(), ino: metadata.ino(), _lock: lock } };
     // World access grants negotiation, not identity selection or method access.
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
     Ok((listener, owner))
@@ -284,6 +429,7 @@ pub(crate) async fn start(runtime: Arc<Runtime>) -> Result<LungsServer> {
     let catalog_dir = std::env::var_os("OP_BLOB_CATALOG_DIR").map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(op_blob::catalog::DEFAULT_SHM_DIR));
     let state_dir = op_core::projection_shm::shm_state_dir();
+    let identity_store = runtime.identity_store().clone();
     let path = std::env::var_os("OPDBUS_LUNGS_SOCKET").map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(DEFAULT_LUNGS_SOCKET));
     let objects: Arc<Vec<(String, String)>> = Arc::new(runtime.catalog().plugins().iter().map(|plugin| {
@@ -291,11 +437,21 @@ pub(crate) async fn start(runtime: Arc<Runtime>) -> Result<LungsServer> {
     }).collect());
     // Validate paths before taking socket ownership; no partial listener is ready.
     for (path, _) in objects.iter() { zbus::zvariant::ObjectPath::try_from(path.as_str())?; }
-    let (listener, owner) = bind_socket(&path).await?;
+    let (listener, owner) = match std::env::var("OPDBUS_LUNGS_OWNER").as_deref() {
+        Ok("chatbot") => {
+            let imported = shared::acquire(&runtime, &path).await?;
+            (imported.listener, SocketOwner { path: path.clone(),
+                custody: SocketCustody::Chatbot { creator: imported.creator } })
+        }
+        Ok("local") | Err(std::env::VarError::NotPresent) => bind_socket(&path).await?,
+        _ => anyhow::bail!("OPDBUS_LUNGS_OWNER must be local or chatbot"),
+    };
     let socket = Arc::new(owner);
     let owned_socket = socket.clone();
     let calls = Arc::new(Semaphore::new(MAX_IN_FLIGHT_CALLS));
+    let browser = Arc::new(browser::BrowserReceivers::default());
     let active_calls = calls.clone();
+    let active_browser = browser.clone();
     let (stop, mut stopped) = oneshot::channel();
     let task = tokio::spawn(async move {
         let _socket = owned_socket;
@@ -305,6 +461,15 @@ pub(crate) async fn start(runtime: Arc<Runtime>) -> Result<LungsServer> {
             tokio::select! {
                 biased;
                 _ = &mut stopped => break,
+                exited = async {
+                    match &_socket.custody {
+                        SocketCustody::Chatbot { creator } => creator.readable().await.map(|_| ()),
+                        SocketCustody::Local { .. } => std::future::pending().await,
+                    }
+                } => {
+                    exited.context("observe chatbot listener owner")?;
+                    anyhow::bail!("chatbot listener owner exited");
+                }
                 finished = connections.join_next(), if !connections.is_empty() => {
                     if let Some(Err(error)) = finished {
                         tracing::warn!(%error, "lungs connection worker ended");
@@ -313,7 +478,7 @@ pub(crate) async fn start(runtime: Arc<Runtime>) -> Result<LungsServer> {
                 incoming = listener.accept() => {
                     let (stream, _) = incoming.context("accept lungs connection")?;
                     let Ok(permit) = slots.clone().try_acquire_owned() else { continue; };
-                    let identity = match LungsIdentity::capture(&stream, host.clone(), catalog_dir.clone(), state_dir.clone()) {
+                    let identity = match LungsIdentity::capture(&stream, host.clone(), catalog_dir.clone(), state_dir.clone(), identity_store.clone()) {
                         Ok(identity) => identity,
                         Err(error) => {
                             tracing::warn!(%error, "lungs peer proof refused");
@@ -323,9 +488,10 @@ pub(crate) async fn start(runtime: Arc<Runtime>) -> Result<LungsServer> {
                     let runtime = runtime.clone();
                     let objects = objects.clone();
                     let calls = active_calls.clone();
+                    let browser = active_browser.clone();
                     connections.spawn(async move {
                         let _permit = permit;
-                        if let Err(error) = serve_connection(stream, runtime, identity, objects, calls).await {
+                        if let Err(error) = serve_connection(stream, runtime, identity, objects, calls, browser).await {
                             tracing::warn!(%error, "lungs connection ended");
                         }
                     });
@@ -337,7 +503,7 @@ pub(crate) async fn start(runtime: Arc<Runtime>) -> Result<LungsServer> {
         while connections.join_next().await.is_some() {}
         Ok(())
     });
-    Ok(LungsServer { socket, calls, stop: Some(stop), task: Some(task) })
+    Ok(LungsServer { socket, calls, browser, stop: Some(stop), task: Some(task) })
 }
 
 async fn serve_connection(
@@ -346,11 +512,16 @@ async fn serve_connection(
     identity: Arc<LungsIdentity>,
     objects: Arc<Vec<(String, String)>>,
     calls: Arc<Semaphore>,
+    browser: Arc<browser::BrowserReceivers>,
 ) -> Result<()> {
+    static NEXT_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let connection_id = NEXT_CONNECTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut builder = zbus::connection::Builder::unix_stream(stream)
         .server(zbus::Guid::generate())?.p2p()
         .auth_mechanism(zbus::connection::AuthMechanism::Anonymous)
-        .serve_at(LUNGS_OBJECT_PATH, LungsBootstrap { identity: identity.clone() })?;
+        .serve_at(LUNGS_OBJECT_PATH, LungsBootstrap {
+            identity: identity.clone(), browser: browser.clone(), connection_id,
+        })?;
     for (path, plugin_id) in objects.iter() {
         builder = builder.serve_at(path.clone(), LungsPlugin {
             plugin_id: plugin_id.clone(), runtime: runtime.clone(), identity: identity.clone(), calls: calls.clone(),
@@ -358,9 +529,13 @@ async fn serve_connection(
     }
     let connection = tokio::time::timeout(NEGOTIATION_TIMEOUT, builder.build())
         .await.context("lungs D-Bus negotiation timed out")??;
-    identity.wait_bound().await?;
-    connection.closed().await;
-    Ok(())
+    let served = async {
+        identity.wait_bound().await?;
+        connection.closed().await;
+        Ok(())
+    }.await;
+    browser.forget_connection(connection_id);
+    served
 }
 
 #[cfg(test)]
