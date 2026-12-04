@@ -733,6 +733,94 @@ async fn exchange_selection(
     }
 }
 
+/// The AI SDK chat on this container's door. The browser sends the SDK's own
+/// `{ model, messages }` (its `convertToModelMessages` output); the turn is one
+/// sealed `ai_sdk.generateText` call through this container's mount, answered
+/// as the AI SDK UI message stream. `start` goes out at once, the rest when the
+/// call's receipt is read. A refusal or an unconfirmed outcome is an `error`
+/// chunk and is never retried here.
+async fn chat_turn(
+    service: UiService,
+    headers: axum::http::HeaderMap,
+    axum::Json(body): axum::Json<Value>,
+) -> axum::response::Response {
+    use axum::http::{HeaderName, StatusCode, header};
+    use axum::response::IntoResponse;
+    use tokio_stream::StreamExt;
+    let mut request = Request::new(());
+    *request.metadata_mut() = tonic::metadata::MetadataMap::from_headers(headers);
+    if let Err(status) = refuse_identity(request) {
+        return (StatusCode::UNAUTHORIZED, axum::Json(json!({ "error": status.message() })))
+            .into_response();
+    }
+    let arguments = json!({ "model": body["model"], "messages": body["messages"] });
+    let (chunks, receiver) = mpsc::channel::<Value>(8);
+    tokio::spawn(async move {
+        if chunks.send(json!({ "type": "start" })).await.is_err() {
+            return;
+        }
+        let response = service
+            .call_method(Request::new(CallMethodRequest {
+                plugin_id: "ai_sdk".into(),
+                method_name: "generateText".into(),
+                arguments: vec![json_to_proto_value(&arguments)],
+                ..Default::default()
+            }))
+            .await;
+        for chunk in chat_chunks(response) {
+            if chunks.send(chunk).await.is_err() {
+                return;
+            }
+        }
+    });
+    let events = ReceiverStream::new(receiver)
+        .map(|chunk| Ok::<_, std::convert::Infallible>(format!("data: {chunk}\n\n")))
+        .chain(tokio_stream::once(Ok("data: [DONE]\n\n".to_owned())));
+    (
+        [
+            (header::CONTENT_TYPE, "text/event-stream"),
+            (header::CACHE_CONTROL, "no-cache"),
+            (HeaderName::from_static("x-vercel-ai-ui-message-stream"), "v1"),
+            (HeaderName::from_static("x-accel-buffering"), "no"),
+        ],
+        axum::body::Body::from_stream(events),
+    )
+        .into_response()
+}
+
+/// The UI message chunks that follow `start` for one `generateText` receipt.
+fn chat_chunks(response: Result<Response<CallMethodResponse>, Status>) -> Vec<Value> {
+    let error = |text: String| vec![json!({ "type": "error", "errorText": text })];
+    let receipt = match response {
+        Ok(response) => response.into_inner(),
+        Err(status) => return error(status.message().to_owned()),
+    };
+    if !receipt.success {
+        return error(match receipt.error {
+            Some(refusal) => format!("ai_sdk.generateText was refused: {}", refusal.message),
+            // Neither success nor refusal: the model run may have completed.
+            None => {
+                "The reply could not be confirmed. Check the receipt before sending again.".to_owned()
+            }
+        });
+    }
+    let result = receipt.result.as_ref().map(proto_value_to_json).unwrap_or(Value::Null);
+    let result = result.get("result").cloned().unwrap_or(result);
+    // JEV judged the answer in the same call and rejected it; the text stays in the bridge.
+    if let Some(rejected) = result["rejected"].as_str() {
+        return error(format!("JEV rejected the answer ({rejected})."));
+    }
+    let Some(text) = result["text"].as_str() else {
+        return error("ai_sdk.generateText returned no text.".to_owned());
+    };
+    vec![
+        json!({ "type": "text-start", "id": "text" }),
+        json!({ "type": "text-delta", "id": "text", "delta": text }),
+        json!({ "type": "text-end", "id": "text" }),
+        json!({ "type": "finish" }),
+    ]
+}
+
 /// Every other gRPC path gets tonic's `UNIMPLEMENTED` fallback.
 pub(crate) fn router(service: UiService) -> axum::Router {
     let web = tonic_web::GrpcWebLayer::new();
@@ -750,10 +838,15 @@ pub(crate) fn router(service: UiService) -> axum::Router {
     let catalog = service.clone();
     let plugins = service.clone();
     let schema = service.clone();
+    let chat = service.clone();
     axum::Router::new()
         .route(
             crate::exchange_point::PATH,
             axum::routing::post(move |headers, body| exchange_selection(service.clone(), headers, body)),
+        )
+        .route(
+            "/api/chat",
+            axum::routing::post(move |headers, body| chat_turn(chat.clone(), headers, body)),
         )
         // Schema delivery for the browser, read from this container's mounted
         // sealed catalog (the same PluginSchema `GetSchema` returns). These
