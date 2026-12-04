@@ -15,6 +15,10 @@ Deployed outside Golden as release `picker-native-20261204T025517Z` (changed plu
 
 Receipts: `~/provisioning/runs/picker-native-20261204T025517Z` and `~/provisioning/runs/picker-native-containers-*`. Constraints that still hold: do not print secrets, do not send a test chat with the owner's provider key, one cargo at a time, and do not push this branch. `hackathon/kiroween` stays the integration branch.
 
+## 2026-12-04 03:15Z — picker read rechecked inside kiroween
+
+After the sealed stop/start, kiroween's uptime was 806s and `GET /api/plugin-schema/chat_router` shows Models `picker` 2, schema `threetched.config`, read `threetched.config.get` on `agents.@self.model_provider`. A direct call on the container's threetched mount rewrote `@self` to `agents.subsidiary_25b5523cb529475caf5c3837ec0411a6.model_provider` and returned `custom.salad_personal` (7.9s, exit 0). `config.list` with `--filter ["providers.models"]` returned the catalog (7.6s); secret fields came back unset. `config.get` of `agents.dashboard.model_provider` did not return a value: the mount failed with `EIO` after 4.9s. No bridge log line for that refusal was found. The browser picker is still untested.
+
 
 ## 2026-12-03 23:26Z — OMP — Kiroween SDK chat turn completes (live, CLI-verified)
 
