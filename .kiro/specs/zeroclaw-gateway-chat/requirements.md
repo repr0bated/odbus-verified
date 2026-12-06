@@ -28,8 +28,9 @@ so; otherwise they stand:
 - `.kiro/specs/identity-chat-interface/` Requirement 34 — sole ingress
   (`Runtime::call`), tracker before egress, receipt plus sled append as one
   action. Every requirement here keeps it.
-- `.kiro/specs/chat-canvas-ui/` — the canvas. Requirement 7 states the canvas
-  is the chat.
+- `.kiro/specs/chat-canvas-ui/` — superseded where it describes a canvas
+  beside a chat: there is no canvas; the chatbot's interface is what it
+  renders (Requirement 8).
 
 ## Introduction
 
@@ -53,7 +54,10 @@ The owner's direction:
 6. No gateway token: the WireGuard key, OIA1 and SID1 already authenticate.
 7. Every turn already has a receipt in the snowball; do not add another.
 8. JEV only decides whether each message is appropriate, authorized and safe.
-9. The canvas is the chat interface; the user can say "render a view of …".
+9. There is no canvas. The chatbot's interface is the canvas: the chatbot
+   renders its own interface, and the user can say "render a view of …"
+   (owner, 2026-12-06; also 2026-11-22: "the chatbot is the canvas … not a
+   separate canvas next to a chat").
 
 ## Capability map
 
@@ -64,7 +68,7 @@ The owner's direction:
 | `gateway-chat` | Bridge as an ordinary `/ws/chat` client; one sealed chat-turn call per user message; frames streamed through 3tchedFS to the door | `gateway-config`, `identity-mcp` |
 | `jev-gate` | JEV admission per message: user turn, each tool call, final answer | `gateway-chat`, `identity-mcp` |
 | `picker-surface` | Mode, provider and model as a declared schema surface | `gateway-config` |
-| `chat-ui` | AI SDK / Chat SDK chat on the canvas; json-render specs from the stream | `gateway-chat`, `picker-surface` |
+| `chat-ui` | The chatbot renders its own interface from json-render specs in the stream; AI SDK / Chat SDK carry it | `gateway-chat`, `picker-surface` |
 | `chat-router-removal` | Remove `chat_router`, its bridge paths and the ZeroClaw patch | all of the above working |
 
 Build order: `gateway-config` → `identity-mcp` → `gateway-chat` → `jev-gate`,
@@ -282,22 +286,33 @@ pickers the schema declares, so that the UI never invents its own options.
 5. The UI SHALL render the pickers only from the declared surface. Every
    visible element SHALL be in the active json-render catalog.
 
-### Requirement 8: The canvas is the chat (`chat-ui`)
+### Requirement 8: The chatbot renders its own interface (`chat-ui`)
 
-**User Story:** As a chat user, I want to say "render a view of X" and see it
-on the canvas as it streams.
+**User Story:** As a user, I want to tell the chatbot "render a view of X" and
+have its interface become that view as it streams, so that the chatbot is the
+interface and not a pane beside one.
 
 #### Acceptance Criteria
 
-1. The UI SHALL use the AI SDK `Chat` with `DefaultChatTransport` to the
+1. There SHALL be no canvas component, canvas pane or canvas state. What the
+   user sees is what the chatbot renders.
+2. The UI SHALL use the AI SDK `Chat` with `DefaultChatTransport` to the
    container door's `/api/chat`, in Svelte/SvelteKit with json-render's Svelte
-   renderer only.
-2. Fenced spec text in the answer SHALL become `data-spec` parts before it
-   reaches the renderer, and the canvas SHALL update as the spec streams.
-3. A follow-up such as "make that a table" SHALL work from ZeroClaw's history
-   alone. The UI SHALL keep no separate canvas state store.
-4. Tool calls and results SHALL be shown from the stream's tool parts.
-5. Regenerate, edit and branch SHALL NOT be offered (ZeroClaw has no rewind).
+   renderer only. `Chat` is the transport and message model, not a fixed
+   chat layout.
+3. Fenced spec text in an answer SHALL become `data-spec` parts, and the
+   rendered interface SHALL update as the spec streams. Plain answer text is
+   rendered as a catalog text element.
+4. The chatbot SHALL be able to render any layout the active json-render
+   catalog allows, including replacing its whole interface. The only fixed
+   elements are the message input and the picker (Requirement 7), and they
+   too SHALL be catalog elements.
+5. A follow-up such as "make that a table" SHALL work from ZeroClaw's history
+   alone. The UI SHALL keep no separate interface state store.
+6. Tool calls and results SHALL be available to the renderer from the
+   stream's tool parts; how they are shown is part of what the chatbot
+   renders.
+7. Regenerate, edit and branch SHALL NOT be offered (ZeroClaw has no rewind).
 
 ### Requirement 9: Remove `chat_router` (`chat-router-removal`)
 
@@ -329,8 +344,8 @@ chat path and one provider connection.
 1. From a container UI, a message streams its first token within the same
    time as today's gateway turn, through 3tchedFS, with one receipt in the
    snowball.
-2. "Render a view of …" produces a canvas that builds as tokens arrive, and a
-   follow-up edit of it works.
+2. "Render a view of …" turns the chatbot's interface into that view as
+   tokens arrive, and a follow-up edit of it works.
 3. A tool call runs in the caller's container and appears in that turn's
    receipt. The same call with no running turn is refused before effect.
 4. An identity's agent lists only its own tools. Calling another identity's

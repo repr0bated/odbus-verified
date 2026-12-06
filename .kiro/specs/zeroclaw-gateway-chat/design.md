@@ -8,7 +8,7 @@ config edit, restart or release.
 ## Overview
 
 ```
-browser (canvas = chat, AI SDK Chat + DefaultChatTransport)
+browser (the chatbot's own rendered interface; AI SDK Chat + DefaultChatTransport)
   │ POST /api/chat   (container door 127.0.0.1:8443, identity = container)
   ▼
 container bridge door  ── one FUSE call ──►  operations/chat_sdk/Turn/call
@@ -266,16 +266,27 @@ shape from `llm_projection.rs:250`: path, name, schema, purpose) named
 `PickerSelect`; every `chat_router` call is removed. The selected `mode` goes
 in the `/api/chat` body (D2.2).
 
-## D6. Chat UI (`chat-ui`, Req 8)
+## D6. The chatbot renders its interface (`chat-ui`, Req 8)
 
-- `ChatPanel.svelte`: `Chat` + `DefaultChatTransport('/api/chat')`; body
+- No canvas component or pane. The page is one json-render root whose spec is
+  the chatbot's latest rendered interface; `ChatPanel.svelte` stops drawing a
+  message list and a side canvas.
+- `Chat` + `DefaultChatTransport('/api/chat')` carry messages; body
   `{ id, messages, mode }` (the door reads only the last user message).
-- Specs: the bridge emits text; the door's SSE writer runs the
-  fenced-spec transform (port of json-render's `createJsonRenderTransform`:
-  lines inside a fenced `spec` block are JSON patches → `data-spec` parts;
-  everything else passes through). Doing it in the door keeps one stream
-  format for every client. The UI keeps `buildSpecFromParts`.
-- Tool parts render from `tool-input-available` / `tool-output-available`.
+- The root spec is built with `buildSpecFromParts` over the latest assistant
+  message's `data-spec` parts. Plain text with no spec renders as a catalog
+  text element, so a text-only answer still shows.
+- The message input and the picker are catalog elements the chatbot's spec
+  places; a default spec (input + picker + text) is used until the first
+  answer and whenever a spec fails to validate.
+- Specs: the bridge emits text; the door's SSE writer runs the fenced-spec
+  transform (a port of json-render's `createJsonRenderTransform`: lines inside
+  a fenced `spec` block are JSON patches → `data-spec` parts; everything else
+  passes through). Doing it in the door keeps one stream format for every
+  client.
+- Tool parts (`tool-input-available` / `tool-output-available`) are passed to
+  the renderer as data; the chatbot's spec decides whether and how to show
+  them.
 - Regenerate/edit/branch controls removed.
 
 ## D7. `chat_router` removal (`chat-router-removal`, Req 9)
