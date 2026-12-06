@@ -21,7 +21,8 @@ impl CompleteTextInput {
     pub fn validate(&self)->Result<()> {
         ensure!(!self.messages.is_empty()&&self.messages.len()<=128&&(1..=32768).contains(&self.max_output_tokens),"text completion bounds invalid");
         let bytes=self.messages.iter().try_fold(0usize,|sum,message|sum.checked_add(message.content.len()).context("text context overflow"))?;
-        ensure!(bytes<=128*1024&&self.messages.iter().any(|m|!m.content.trim().is_empty()),"text context empty or exceeds bound");Ok(())
+        // 512 KiB leaves room for the chatbot system prompt plus the conversation.
+        ensure!(bytes<=512*1024&&self.messages.iter().any(|m|!m.content.trim().is_empty()),"text context empty or exceeds bound");Ok(())
     }
 }
 #[derive(Debug,Clone,Serialize,Deserialize,JsonSchema)]

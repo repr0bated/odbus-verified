@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const APPLICATION_BUDGET: Duration = Duration::from_secs(600);
-pub const ORDINARY_BUDGET: Duration = Duration::from_secs(30);
+/// A model turn measured 14–26s, with the gateway's own reads inside the
+/// same call. 30s left no room. Application calls keep the longer budget.
+pub const ORDINARY_BUDGET: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Deadline(Instant);

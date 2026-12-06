@@ -25,7 +25,9 @@ const MAX_CREDENTIAL_BYTES: u64 = 16 * 1024;
 const LUNGS_OBJECT_PATH: &str = "/org/opdbus/v1/lungs";
 const LUNGS_INTERFACE: &str = "org.opdbus.v1.LungsV1";
 const LUNGS_NEGOTIATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-const METHOD_RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// A model turn measured 14–26s, with the gateway's own reads inside the
+/// same call. 30s left no room.
+const METHOD_RESPONSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
 #[derive(Debug, Serialize)]
 pub struct CallReceipt {
