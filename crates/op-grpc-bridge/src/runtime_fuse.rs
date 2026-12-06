@@ -724,7 +724,11 @@ async fn start_identity_mounts(
             .spawn(move || {
                 let options = vec![
                     fuser::MountOption::FSName(surface.mount_name().to_string()),
-                    fuser::MountOption::Subtype("3tchedFS".to_string()),
+                    // fuser 0.16's direct mount(2) (the bridge runs as root)
+                    // drops `Subtype` and mounts type `fuse`; the kernel takes
+                    // `subtype=` as a mount option, so the mount is
+                    // `fuse.3tchedFS`, as zcall and every probe require.
+                    fuser::MountOption::CUSTOM("subtype=3tchedFS".to_string()),
                     fuser::MountOption::DefaultPermissions,
                     fuser::MountOption::NoDev,
                     fuser::MountOption::NoSuid,
