@@ -27,13 +27,22 @@ private state, no caller-supplied topology.
 
 ## Requirements
 
-### Requirement 1: Event-driven, not polled
-1. WHEN a graph-relevant change is committed THEN the bridge SHALL schedule a
-   refresh. There SHALL be no timer-only polling.
-2. Changes SHALL be coalesced: one refresh after 30 s with no further change,
-   and at most one refresh per 5 minutes while changes keep arriving.
-3. WHEN the bridge starts THEN it SHALL schedule one refresh, so a graph
-   missed while the bridge was down is caught up.
+### Requirement 1: Pushed by the change, no watchers
+Owner (2026-12-06): "no watchers. this is a push only system".
+1. The code that commits a graph-relevant change SHALL push the refresh
+   itself, inline, after its commit. No task, subscriber, timer or poll SHALL
+   wait for changes.
+2. Push points: (a) MutationEngine's public state commit
+   (`commit_state_change` / `commit_state_update*`), after the SHM commit;
+   (b) bridge start, after the catalog is loaded, which is where a seal,
+   publish or release activation takes effect.
+3. Rate limit at the push point, with no background task: a push is skipped
+   when a refresh is already in flight or the last one started less than
+   5 minutes ago. A skipped push changes nothing; the next commit after the
+   window pushes. (Known limit: a change during the window is reflected only
+   at the next push.)
+4. Pushing SHALL NOT delay or fail the commit that pushed it: the refresh runs
+   as its own admitted call after the commit is done.
 
 ### Requirement 2: Runs as the chatbot identity
 1. Each refresh SHALL be one `cozo.refresh_system_graph` call entering
@@ -63,8 +72,8 @@ private state, no caller-supplied topology.
 ## Success criteria
 1. After a release activation, `cozo.list_system_graphs` shows a new revision
    within 1 minute, with the chatbot as the caller in the receipt.
-2. Changing one plugin's public state produces exactly one refresh after the
-   quiet period; a burst of changes produces at most one per 5 minutes.
+2. Changing one plugin's public state pushes one refresh; a burst of commits
+   pushes at most one per 5 minutes. No watcher task exists in the bridge.
 3. With the chatbot identity absent, no refresh runs and nothing else changes.
 
 ## Out of scope (deferred)
@@ -74,8 +83,8 @@ private state, no caller-supplied topology.
 - Source call graphs (Rust call sites). The graph is plugin-level.
 
 ## Open question
-1. The bridge makes the call on the chatbot's behalf using the chatbot
-   session it already derives at startup; the chatbot container itself does
-   not initiate it (3tchedFS has no change notification a container could wait
-   on). Is a bridge-originated call as the chatbot acceptable, or must the
-   call come from inside `3tchedChatbot`?
+1. The push comes from the bridge code that commits the change, made as the
+   chatbot identity using the chatbot session the bridge already derives at
+   startup; the chatbot container does not initiate it. Is a bridge-pushed
+   call as the chatbot acceptable, or must the call come from inside
+   `3tchedChatbot`?

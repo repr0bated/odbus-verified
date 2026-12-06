@@ -2,17 +2,19 @@
 
 Status: DRAFT FOR OWNER REVIEW (2026-12-06).
 
-## D1. Trigger
-New `crates/op-grpc-bridge/src/system_graph_auto.rs`, spawned once at bridge
-start when `OP_SYSTEM_GRAPH_AUTO_REFRESH` is not `0` and the chatbot session
-bootstraps (`bootstrap_control_plane_chatbot_identity` → `Some`).
-- Wake sources: `core.rs` `state_tx` (`StateChange`, committed public SHM
-  state) and the catalog `RegistryEvent` broadcast (`grpc_server.rs`), plus
-  one wake at start.
-- Coalescing: a single task with `tokio::select!` over the receivers and a
-  deadline: first wake sets `due = now + 30 s`; further wakes move `due` to
-  `now + 30 s` but never past `first_wake + 5 min`. A lagged receiver counts as
-  a wake. No interval timer runs while there are no wakes.
+## D1. Push points (no watchers)
+New `crates/op-grpc-bridge/src/system_graph_auto.rs` exposes one function,
+`push_refresh(engine)`, and holds only an in-flight flag and the last start
+time (an `AtomicBool` and an `AtomicU64`, process memory, not a store).
+- `MutationEngine::commit_state_change*`: after the SHM commit returns and
+  the change is public, call `push_refresh`. It returns at once: skip if in
+  flight or last start < 5 min ago; otherwise set the flag and spawn the one
+  call of D2, which clears the flag when it finishes.
+- Bridge start: after the catalog is loaded and the chatbot session is
+  bootstrapped, call `push_refresh` once.
+- No subscriber on `state_tx` or `RegistryEvent`, no timer, no poll.
+- Disabled when `OP_SYSTEM_GRAPH_AUTO_REFRESH=0` or the chatbot session is
+  absent (checked inside `push_refresh`).
 
 ## D2. Call
 At `due`: `Runtime::call(chatbot_caller, "cozo", "system_graph_status", {})`
@@ -32,7 +34,8 @@ receipt carries time and outcome. No new relation.
 | File | Change |
 |---|---|
 | `crates/op-grpc-bridge/src/system_graph_auto.rs` | new |
-| `crates/op-grpc-bridge/src/lib.rs`, bridge startup (`server.rs`/`main`) | module + spawn |
+| `crates/op-grpc-bridge/src/lib.rs`, bridge startup (`server.rs`/`main`) | module + one push at start |
+| `crates/op-grpc-bridge/src/mutation_engine.rs` | `push_refresh` after public state commits |
 | `deploy/runit/op-grpc-bridge/run` | read `OP_SYSTEM_GRAPH_AUTO_REFRESH` from `/etc/op-dbus/env/` |
 
 ## Grants
