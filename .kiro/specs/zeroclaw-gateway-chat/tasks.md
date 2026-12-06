@@ -125,6 +125,26 @@ Rules for every task:
 
 ## Phase E — removal and release
 
+- [ ] 11a. Inventory `chat_router` methods and callers before removal (Req 9; owner, 2026-12-06)
+  - Runtime edges: Cozo system graph through 3tchedFS —
+    `cozo.refresh_system_graph`, then `cozo.traverse_system_graph` /
+    `query_system_graph_edges` from the `chat_router` plugin node and its
+    method nodes (incoming and outgoing). The graph projects sealed plugin
+    contracts and committed public state (`system_graph_projection.rs`), so
+    it shows plugin-to-plugin and subsystem edges (e.g. `model_picker` →
+    `model_registry`), not Rust call sites.
+  - Code callers: `rg` over `crates/`, `vendor/kiroween-ui/`, `deploy/`,
+    `tools/` for every `chat_router` method name, plus the gateway config's
+    `cp_route_*` agents and who writes them.
+  - Output: a table in `design.md` D7 — method → callers (graph and source) →
+    destination (`threetched`, ZeroClaw native, or dropped with reason).
+    Anything with a live caller and no destination blocks task 12.
+  - Known constraint (2026-12-06): writing `operations/cozo/*/call` on the
+    host view `/run/mounts/3tchedFS` as `jeremy` returns `EACCES` even though
+    the file is mode `rw` for `jeremy`; the call must be made from an admitted
+    identity's mount. The graph was last confirmed stale on 2026-10-06
+    (`SIGNALS.md`, OD-99), hence the refresh first.
+
 - [ ] 12. Remove `chat_router` (Req 9.1–9.4; D7)
   - Remove the D7 inventory (`rg -l chat_router` at start of task, listed in
     the commit), `sdk_model_reply`, `native_client`, `__opdbus_need_model`,
