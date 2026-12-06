@@ -168,6 +168,8 @@ pub async fn run_from_env() -> anyhow::Result<()> {
     // start_local_mounts, so a bad container never fails bridge startup.
     // The guard detaches mounts at teardown.
     let fuse_mounts = crate::runtime_fuse::start_local_mounts(runtime.clone()).await?;
+    // Catalog changes (seal, publish, activation) take effect at start: push one graph refresh.
+    crate::system_graph_auto::push_refresh(&runtime);
     let (stop, receive) = watch::channel(false);
     let mut workers = JoinSet::new();
     let mut ready = None;

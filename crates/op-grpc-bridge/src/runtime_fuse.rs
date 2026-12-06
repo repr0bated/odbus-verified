@@ -432,6 +432,16 @@ async fn resolve_container(
     Ok((VerifiedCaller::new(&identity, authority), binding))
 }
 
+/// The verified caller a container's committed binding resolves to, the same
+/// one its mount uses. For bridge-pushed system calls made as that container.
+pub(crate) async fn resolve_container_caller(
+    catalog_dir: &Path,
+    state_dir: &str,
+    container: &str,
+) -> Result<VerifiedCaller> {
+    resolve_container(catalog_dir, state_dir, container).await.map(|(caller, _)| caller)
+}
+
 struct FuseExecutor {
     runtime: Arc<Runtime>,
     caller: VerifiedCaller,

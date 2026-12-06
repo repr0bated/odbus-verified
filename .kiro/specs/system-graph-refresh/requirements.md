@@ -1,6 +1,6 @@
 # Requirements Document — Automated system graph refresh as the control-plane chatbot — V1
 
-Status: DRAFT FOR OWNER REVIEW (2026-12-06).
+Status: ACCEPTED (owner, 2026-12-06).
 Spec id: `system-graph-refresh`. Related: `zeroclaw-gateway-chat` task 11a
 (needs a current graph), WISHLIST OD-99, SIGNALS 2026-10-06 (graph stale at
 its Sep 30 revision 1).
@@ -82,8 +82,9 @@ Owner (2026-12-06): "no watchers. this is a push only system".
   capture current.
 - Source call graphs (Rust call sites). The graph is plugin-level.
 
-## Open question
-1. The push comes from the bridge code that commits the change, made as the
+## Open question — answered
+1. Owner, 2026-12-06: "thats fine" — a bridge-pushed call as the chatbot is
+   acceptable. The push comes from the bridge code that commits the change, made as the
    chatbot identity using the chatbot session the bridge already derives at
    startup; the chatbot container does not initiate it. Is a bridge-pushed
    call as the chatbot acceptable, or must the call come from inside

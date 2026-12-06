@@ -1000,6 +1000,10 @@ impl Runtime {
                         }
                     };
                     runtime.checkpoint_transition(&context, &target, status, Some(proof)).await?;
+                    if status == Status::Completed {
+                        // Push-only graph refresh: the completed change pushes it.
+                        crate::system_graph_auto::after_completed(&runtime, &plugin, &method);
+                    }
                     Ok(completed)
                 };
                 let outcome = std::panic::AssertUnwindSafe(owned).catch_unwind().await

@@ -71,6 +71,12 @@ binds. No `/opt/run-mounts` for these.
   capability, or backing implementation. Do not route around the identity.
 - Use underlying D-Bus/RPC interfaces only when explicitly working on or
   diagnosing that infrastructure through its supported maintenance path.
+- **System and dev calls run as the control-plane chatbot (owner,
+  2026-12-06).** Every automated system call (for example the pushed
+  system-graph refresh) and every dev/agent call to a sealed method is made
+  as `3tchedChatbot`, resolved from its committed container binding
+  (`runtime_fuse::resolve_container`); never as the host user, never as
+  another identity, and never by minting a credential.
 ## Agent operating contract
 
 ### Scope and execution

@@ -53,6 +53,8 @@ pub(crate) mod chat_router_generation;
 pub(crate) mod native_generation_admission;
 #[path = "runtime_fuse.rs"]
 pub(crate) mod runtime_fuse;
+#[path = "system_graph_auto.rs"]
+pub(crate) mod system_graph_auto;
 #[path = "chat_router_runtime.rs"]
 pub(crate) mod chat_router_runtime;
 pub mod cockpit;
