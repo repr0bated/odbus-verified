@@ -1524,15 +1524,27 @@ const SDK_MODEL_REPLIES: &str = "__opdbus_model_replies";
 const SDK_NEED_MODEL: &str = "__opdbus_need_model";
 /// Model replies one SDK call may use (tool steps included).
 const SDK_MODEL_STEPS: usize = 8;
+/// The chatbot's system prompt: SDK and framework docs plus the repo map.
+const CHATBOT_SYSTEM_PROMPT: &str = "/etc/op-dbus/chatbot-system-prompt.md";
 
 /// One model request from the identity's `ai-sdk` binary, answered on the
 /// caller's own native agent route and sent straight to that route's provider.
 /// Text only, inside the SDK command's operation: no nested operation and no
 /// gateway socket.
 async fn sdk_model_reply(ctx: &BackendContext<'_>, request: &Value, streaming: bool) -> Result<Value, RuntimeError> {
-    let input: op_agents::inference::CompleteTextInput = serde_json::from_value(request.clone())
+    let mut input: op_agents::inference::CompleteTextInput = serde_json::from_value(request.clone())
         .map_err(|error| RuntimeError::unknown(error.into()))?;
     input.validate().map_err(RuntimeError::unknown)?;
+    // Read on every model call so the prompt can change without a rebuild.
+    // An absent or empty file adds nothing.
+    if let Ok(prompt) = tokio::fs::read_to_string(CHATBOT_SYSTEM_PROMPT).await
+        && !prompt.trim().is_empty()
+    {
+        input.messages.insert(
+            0,
+            op_agents::inference::TextMessage { role: op_agents::inference::TextRole::System, content: prompt },
+        );
+    }
     // A subsidiary uses its own native agent; the route lookup below refuses
     // an alias the native config does not define.
     let alias = subsidiary_agent_alias(ctx)
