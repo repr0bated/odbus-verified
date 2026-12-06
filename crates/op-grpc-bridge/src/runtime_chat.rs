@@ -224,6 +224,10 @@ impl ChatRuntime {
                 // replies so far. One execution, no callback into the runtime.
                 let mut request = args.clone();
                 let mut replies: Vec<Value> = Vec::new();
+                // The turn's live buffer, served to the caller's own mount
+                // while this operation runs (crate::chat_stream).
+                let streaming = plugin == "ai_sdk" && crate::chat_stream::enabled();
+                let _turn = streaming.then(|| crate::chat_stream::open(ctx.operation_id));
                 let result = loop {
                     if !replies.is_empty() {
                         request[SDK_MODEL_REPLIES] = Value::Array(replies.clone());
@@ -237,9 +241,28 @@ impl ChatRuntime {
                             "{label} asked for more model replies than one call allows"
                         )));
                     }
-                    replies.push(sdk_model_reply(ctx, need).await?);
+                    if streaming {
+                        crate::chat_stream::step(ctx.operation_id, replies.len() + 1);
+                    }
+                    replies.push(sdk_model_reply(ctx, need, streaming).await?);
                 };
-                let result = admit_answer(args, result, &jev_source).await?;
+                // The canvas may only use catalog components. A component the
+                // catalog lacks is the one rejection that asks the model to
+                // compose it from catalog components (crate::chat_components).
+                let mut result = result;
+                let composites = match render_catalog(ctx, plugin, args, &mut result, streaming).await? {
+                    CanvasCheck::NotInCatalog => return Ok(unchanged(ctx, result)),
+                    CanvasCheck::Rendered(composites) => composites,
+                };
+                if streaming {
+                    crate::chat_stream::judging(ctx.operation_id);
+                }
+                let (result, passed) = admit_answer(args, result, &jev_source, &composites).await?;
+                // Only composites in an answer JEV passed are kept, pending review.
+                if passed && !composites.is_empty() {
+                    crate::chat_components::register(&ctx.caller.principal_id, composites)
+                        .map_err(RuntimeError::unknown)?;
+                }
                 Ok(unchanged(ctx, result))
             }
             "threetched" => {
@@ -384,7 +407,7 @@ impl ChatRuntime {
             let alias = checkpoint.native_agent_alias.as_deref().context("approved inference native-agent route is absent")?;
             let _guard = ChatRouterRuntimeClient::selection_guard().await;
             let client = native_client(ctx,alias).await?;
-            let result = client.complete_text_under_guard(input,direct_provider_admission(ctx)?,&config_secrets(ctx.schema)?).await
+            let result = client.complete_text_under_guard(input,direct_provider_admission(ctx)?,&config_secrets(ctx.schema)?,None).await
                 .map_err(provider_error)?;
             return Ok(unchanged(ctx,serde_json::to_value(result)?));
         }
@@ -1056,9 +1079,10 @@ async fn admit_answer(
     args: &Value,
     result: Value,
     source: &op_plugins::state_plugins::sdk_cli::SdkCliState,
-) -> Result<Value, RuntimeError> {
+    components: &[op_plugins::state_plugins::json_render::pending::PendingComposite],
+) -> Result<(Value, bool), RuntimeError> {
     if args.get("model").is_none() {
-        return Ok(result);
+        return Ok((result, true));
     }
     let mut answer = result.clone();
     strip_call_metadata(&mut answer);
@@ -1068,7 +1092,27 @@ async fn admit_answer(
         }
     }
     if answer.is_null() || answer.as_object().is_some_and(serde_json::Map::is_empty) {
-        return Ok(result);
+        return Ok((result, true));
+    }
+    // Components the model composed for this turn are part of what it
+    // generated: JEV judges their definitions with the rendered turn.
+    if !components.is_empty()
+        && let Some(fields) = answer.as_object_mut()
+    {
+        fields.insert(
+            "components".to_owned(),
+            Value::Array(
+                components
+                    .iter()
+                    .map(|c| json!({
+                        "name": c.name,
+                        "description": c.description,
+                        "props_schema": c.props_schema,
+                        "expansion": c.expansion,
+                    }))
+                    .collect(),
+            ),
+        );
     }
     let questions = chat_jev_questions().map_err(RuntimeError::before_effect)?;
     // This call did not execute tools. An empty receipts array is that fact.
@@ -1099,19 +1143,116 @@ async fn admit_answer(
         .await
         .map_err(RuntimeError::before_effect)?;
     match chat_decision(&judgment).map_err(RuntimeError::before_effect)? {
-        None => Ok(result),
-        Some(decision) => {
-            let notice = format!("JEV rejected this answer ({decision}).");
-            let mut shown = result;
-            redact_generated_text(&mut shown, &notice);
-            // `generateText`'s `output` is the generated output again (the
-            // text, or the parsed structured output); its schema is open.
-            if let Some(output) = shown.get_mut("output") {
-                *output = Value::String(notice);
+        None => Ok((result, true)),
+        Some(decision) => Ok((rejected(result, &decision.to_string()), false)),
+    }
+}
+
+/// The result with every generated text replaced by the rejection notice.
+fn rejected(result: Value, decision: &str) -> Value {
+    let notice = format!("JEV rejected this answer ({decision}).");
+    let mut shown = result;
+    redact_generated_text(&mut shown, &notice);
+    // `generateText`'s `output` is the generated output again (the
+    // text, or the parsed structured output); its schema is open.
+    if let Some(output) = shown.get_mut("output") {
+        *output = Value::String(notice);
+    }
+    shown
+}
+
+enum CanvasCheck {
+    /// The canvas renders from the catalog; carries the composites composed
+    /// for this turn (empty when none were needed).
+    Rendered(Vec<op_plugins::state_plugins::json_render::pending::PendingComposite>),
+    /// Rejected `not_in_catalog`; the result already carries the notice.
+    NotInCatalog,
+}
+
+/// Check the turn's canvas against json_render's sealed catalog. Components
+/// the catalog lacks are composed by the model from catalog components; the
+/// canvas is then expanded so the browser receives catalog components only.
+/// A canvas that cannot be brought into the catalog is rejected
+/// `not_in_catalog`. Any other canvas fault is left to the renderer.
+async fn render_catalog(
+    ctx: &BackendContext<'_>,
+    plugin: &str,
+    args: &Value,
+    result: &mut Value,
+    streaming: bool,
+) -> Result<CanvasCheck, RuntimeError> {
+    use crate::chat_components as components;
+    use op_plugins::state_plugins::json_render::chat_canvas::ChatCanvasValidator;
+    let unchanged = || -> Result<CanvasCheck, RuntimeError> { Ok(CanvasCheck::Rendered(Vec::new())) };
+    if plugin != "ai_sdk" || args.get("model").is_none() {
+        return unchanged();
+    }
+    let Some(text) = result.get("text").and_then(Value::as_str).map(str::to_owned) else {
+        return unchanged();
+    };
+    let Some(spec) = components::turn_spec(&text) else {
+        return unchanged();
+    };
+    let renderer = crate::catalog::Catalog::sealed_plugin(ctx.runtime.catalog_dir(), "json_render")
+        .map_err(RuntimeError::before_effect)?;
+    let validator = ChatCanvasValidator::from_pinned_schema_json(
+        renderer
+            .sealed_schema_json
+            .as_deref()
+            .context("sealed renderer bytes are absent")
+            .map_err(RuntimeError::before_effect)?,
+    )
+    .map_err(RuntimeError::before_effect)?;
+    let principal = ctx.caller.principal_id.as_str();
+    let layer = components::layer_for(principal);
+    let missing = components::missing_types(&validator, &layer, &spec);
+    if missing.is_empty() && !components::uses_pending(&layer, &spec) {
+        return unchanged();
+    }
+    let reject = |result: &mut Value| -> Result<CanvasCheck, RuntimeError> {
+        *result = rejected(std::mem::take(result), components::NOT_IN_CATALOG);
+        Ok(CanvasCheck::NotInCatalog)
+    };
+    let mut trial = layer.clone();
+    let mut composed = Vec::new();
+    if !missing.is_empty() {
+        if streaming {
+            crate::chat_stream::composing(ctx.operation_id);
+        }
+        let request = components::composite_request(validator.profile(), &missing, &spec);
+        let reply = sdk_model_reply(ctx, &request, false).await?;
+        let parsed = reply["content"]
+            .as_str()
+            .context("model reply has no content")
+            .and_then(|content| components::parse_composites(content, principal, &validator, &layer, &missing));
+        match parsed {
+            Ok(created) => {
+                for composite in &created {
+                    if trial.insert(composite.clone()).is_err() {
+                        return reject(result);
+                    }
+                }
+                composed = created;
             }
-            Ok(shown)
+            Err(error) => {
+                tracing::info!(%error, "turn canvas components could not be composed");
+                return reject(result);
+            }
         }
     }
+    let expanded = match components::expand(&spec, &trial) {
+        Ok(expanded) => expanded,
+        Err(_) => return reject(result),
+    };
+    if validator.validate_with_pending(&spec, &trial).is_err() || validator.validate(&expanded).is_err() {
+        return reject(result);
+    }
+    let rendered = components::rewrite_text(&text, &expanded);
+    if result.get("output").and_then(Value::as_str) == Some(text.as_str()) {
+        result["output"] = Value::String(rendered.clone());
+    }
+    result["text"] = Value::String(rendered);
+    Ok(CanvasCheck::Rendered(composed))
 }
 
 /// Replace every generated `text` with `notice` and clear reasoning text,
@@ -1463,7 +1604,7 @@ const SDK_MODEL_STEPS: usize = 8;
 /// caller's own native agent route and sent straight to that route's provider.
 /// Text only, inside the SDK command's operation: no nested operation and no
 /// gateway socket.
-async fn sdk_model_reply(ctx: &BackendContext<'_>, request: &Value) -> Result<Value, RuntimeError> {
+async fn sdk_model_reply(ctx: &BackendContext<'_>, request: &Value, streaming: bool) -> Result<Value, RuntimeError> {
     let input: op_agents::inference::CompleteTextInput = serde_json::from_value(request.clone())
         .map_err(|error| RuntimeError::unknown(error.into()))?;
     input.validate().map_err(RuntimeError::unknown)?;
@@ -1482,8 +1623,10 @@ async fn sdk_model_reply(ctx: &BackendContext<'_>, request: &Value) -> Result<Va
         method: ctx.declaration.name.clone(),
     });
     let _guard = ChatRouterRuntimeClient::selection_guard().await;
+    let operation = ctx.operation_id;
+    let sink = move |text: &str| crate::chat_stream::delta(operation, text);
     let output = client
-        .complete_text_under_guard(input, admission, &secrets)
+        .complete_text_under_guard(input, admission, &secrets, streaming.then_some(&sink as &(dyn Fn(&str) + Send + Sync)))
         .await
         .map_err(provider_error)?;
     serde_json::to_value(output).map_err(|error| RuntimeError::unknown(error.into()))

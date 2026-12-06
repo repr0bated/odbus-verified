@@ -44,7 +44,7 @@ impl ChatRouterRuntimeClient {
 
     pub(crate) async fn complete_text_under_guard(&self,input:CompleteTextInput,
         admission:std::sync::Arc<dyn crate::chat_router_generation::NativeProviderAdmission>,
-        secrets:&dyn ConfigSecretPolicy)->Result<CompleteTextOutput>{
+        secrets:&dyn ConfigSecretPolicy,on_delta:Option<&(dyn Fn(&str)+Send+Sync)>)->Result<CompleteTextOutput>{
         input.validate()?;admission.check().await?;
         let route=self.direct_route(secrets).await?;
         admission.check_profile(&route.approval_profile()).await?;
@@ -52,7 +52,11 @@ impl ChatRouterRuntimeClient {
         let endpoint=format!("{}/{}",route.uri.trim_end_matches('/'),suffix);
         let(auth,key)=bound_credentials(&route,&endpoint).await?;
         let client=SYSTEM_ONE_HTTP.as_ref().map_err(|_|anyhow!("direct provider HTTPS client unavailable"))?;
-        let mut request=client.post(&endpoint).header(reqwest::header::ACCEPT,"application/json");
+        // With a delta sink the same one request asks for server-sent events;
+        // the whole reply is still assembled and returned exactly as before.
+        let stream=on_delta.is_some();
+        let accept=if stream{"text/event-stream"}else{"application/json"};
+        let mut request=client.post(&endpoint).header(reqwest::header::ACCEPT,accept);
         request=match(auth,key){(ProviderAuth::Bearer,Some(key))=>request.bearer_auth(key),(ProviderAuth::None,None)=>request,_=>anyhow::bail!("direct text protocol authentication is unsupported")};
         // opencode Go refuses a request without `x-opencode-session`
         // (MissingSessionID). Send one opaque tag per caller trace; no identity.
@@ -67,12 +71,13 @@ impl ChatRouterRuntimeClient {
             Some("chat_completions")=>{
                 #[derive(Serialize)]
                 struct Body<'a>{model:&'a str,messages:&'a [op_agents::inference::TextMessage],max_tokens:u32,stream:bool}
-                request=request.json(&Body{model:&route.selection.selected_model,messages:&input.messages,max_tokens:input.max_output_tokens,stream:false});
+                request=request.json(&Body{model:&route.selection.selected_model,messages:&input.messages,max_tokens:input.max_output_tokens,stream});
             }
             Some("responses")=>{
                 #[derive(Serialize)]
-                struct Body<'a>{model:&'a str,input:&'a [op_agents::inference::TextMessage],max_output_tokens:u32,store:bool}
-                request=request.json(&Body{model:&route.selection.selected_model,input:&input.messages,max_output_tokens:input.max_output_tokens,store:false});
+                struct Body<'a>{model:&'a str,input:&'a [op_agents::inference::TextMessage],max_output_tokens:u32,store:bool,
+                    #[serde(skip_serializing_if="std::ops::Not::not")] stream:bool}
+                request=request.json(&Body{model:&route.selection.selected_model,input:&input.messages,max_output_tokens:input.max_output_tokens,store:false,stream});
             }
             _=>unreachable!("wire protocol was validated before credential access"),
         }
@@ -81,13 +86,24 @@ impl ChatRouterRuntimeClient {
         let response=request.send().await.map_err(|_|InferenceOutcomeUnknown)?;
         if !response.status().is_success(){return Err(rejected_status(response.status()));}
         let mut bytes=Vec::new();let mut chunks=response.bytes_stream();
+        let mut events=match(on_delta,route.wire_api.as_deref()){
+            (Some(sink),Some("chat_completions"))=>Some(SseReply::chat(sink)),
+            (Some(sink),Some("responses"))=>Some(SseReply::responses(sink)),
+            _=>None,
+        };
+        let limit=if events.is_some(){STREAM_BYTE_LIMIT}else{1024*1024};
+        let mut total=0usize;
         while let Some(chunk)=chunks.next().await{
             let chunk=chunk.map_err(|_|InferenceOutcomeUnknown)?;
-            ensure!(bytes.len().checked_add(chunk.len()).is_some_and(|size|size<=1024*1024),InferenceOutcomeUnknown);
-            bytes.extend_from_slice(&chunk);
+            total=total.checked_add(chunk.len()).filter(|size|*size<=limit).ok_or(InferenceOutcomeUnknown)?;
+            match events.as_mut(){
+                Some(events)=>events.feed(&chunk).map_err(|_|InferenceOutcomeUnknown)?,
+                None=>bytes.extend_from_slice(&chunk),
+            }
         }
-        let mut output=match route.wire_api.as_deref(){
-            Some("chat_completions")=>parse_chat(&bytes),Some("responses")=>parse_responses(&bytes),_=>unreachable!(),
+        let mut output=match(events,route.wire_api.as_deref()){
+            (Some(events),_)=>events.finish(),
+            (None,Some("chat_completions"))=>parse_chat(&bytes),(None,Some("responses"))=>parse_responses(&bytes),_=>unreachable!(),
         }.map_err(|_|InferenceOutcomeUnknown)?;
         ensure!(!output.content.trim().is_empty()&&output.content.len()<=256*1024
             && output.usage.output_tokens<=u64::from(input.max_output_tokens),InferenceOutcomeUnknown);
@@ -120,6 +136,112 @@ pub(super) async fn bound_credentials(route:&DirectRoute,target:&str)->Result<(P
         };
         Ok((provider.auth,key))
     }).await.context("provider credential owner unavailable")?
+}
+
+/// A streamed reply may carry many small events; bound the whole exchange.
+const STREAM_BYTE_LIMIT:usize=8*1024*1024;
+/// Bound on one server-sent event line.
+const SSE_LINE_LIMIT:usize=1024*1024;
+
+/// One provider reply read as server-sent events. Each text delta goes to the
+/// sink as it arrives; `finish` yields the same `CompleteTextOutput` a whole
+/// reply would, with the same refusals (tool calls, non-text, unfinished).
+struct SseReply<'a>{
+    sink:&'a (dyn Fn(&str)+Send+Sync),
+    wire:Wire,
+    line:Vec<u8>,
+    done:bool,
+    model:String,
+    content:String,
+    finish:Option<String>,
+    usage:Option<(u64,u64)>,
+    completed:Option<Vec<u8>>,
+}
+enum Wire{Chat,Responses}
+impl<'a> SseReply<'a>{
+    fn chat(sink:&'a (dyn Fn(&str)+Send+Sync))->Self{Self::new(sink,Wire::Chat)}
+    fn responses(sink:&'a (dyn Fn(&str)+Send+Sync))->Self{Self::new(sink,Wire::Responses)}
+    fn new(sink:&'a (dyn Fn(&str)+Send+Sync),wire:Wire)->Self{
+        Self{sink,wire,line:Vec::new(),done:false,model:String::new(),content:String::new(),finish:None,usage:None,completed:None}
+    }
+    fn feed(&mut self,chunk:&[u8])->Result<()>{
+        for byte in chunk{
+            if *byte==b'\n'{
+                let line=std::mem::take(&mut self.line);
+                self.line_event(&line)?;
+            }else{
+                ensure!(self.line.len()<SSE_LINE_LIMIT,"event line bound exceeded");
+                self.line.push(*byte);
+            }
+        }
+        Ok(())
+    }
+    fn line_event(&mut self,line:&[u8])->Result<()>{
+        let line=std::str::from_utf8(line)?.trim_end_matches('\r');
+        let Some(data)=line.strip_prefix("data:") else{return Ok(())};
+        let data=data.trim_start();
+        if data=="[DONE]"{self.done=true;return Ok(());}
+        ensure!(!self.done,"event after end of stream");
+        let event:Value=serde_json::from_str(data)?;
+        match self.wire{Wire::Chat=>self.chat_event(&event),Wire::Responses=>self.responses_event(&event)}
+    }
+    fn delta(&mut self,text:&str)->Result<()>{
+        if text.is_empty(){return Ok(());}
+        ensure!(self.content.len().checked_add(text.len()).is_some_and(|size|size<=256*1024),"streamed text bound exceeded");
+        self.content.push_str(text);
+        (self.sink)(text);
+        Ok(())
+    }
+    fn chat_event(&mut self,event:&Value)->Result<()>{
+        if let Some(error)=event.get("error"){anyhow::bail!("provider stream error: {error}");}
+        if let Some(model)=event.get("model").and_then(Value::as_str).filter(|model|!model.is_empty()){self.model=model.to_owned();}
+        if let Some(usage)=event.get("usage").filter(|usage|!usage.is_null()){
+            self.usage=Some((usage["prompt_tokens"].as_u64().unwrap_or(0),usage["completion_tokens"].as_u64().unwrap_or(0)));
+        }
+        let Some(choices)=event.get("choices").and_then(Value::as_array) else{return Ok(())};
+        ensure!(choices.len()<=1,"unexpected completion shape");
+        let Some(choice)=choices.first() else{return Ok(())};
+        ensure!(choice.get("index").and_then(Value::as_u64).unwrap_or(0)==0,"unexpected completion choice");
+        let delta=&choice["delta"];
+        ensure!(delta.get("tool_calls").is_none_or(Value::is_null)&&delta.get("function_call").is_none_or(Value::is_null),
+            "non-text completion refused");
+        if let Some(role)=delta.get("role").and_then(Value::as_str){ensure!(role=="assistant","completion role invalid");}
+        if let Some(text)=delta.get("content").and_then(Value::as_str){self.delta(text)?;}
+        if let Some(reason)=choice.get("finish_reason").and_then(Value::as_str){self.finish=Some(reason.to_owned());}
+        Ok(())
+    }
+    fn responses_event(&mut self,event:&Value)->Result<()>{
+        match event.get("type").and_then(Value::as_str).unwrap_or_default(){
+            "response.output_text.delta"=>self.delta(event["delta"].as_str().unwrap_or_default()),
+            "response.completed"|"response.incomplete"=>{
+                self.completed=Some(serde_json::to_vec(event.get("response").context("completed response absent")?)?);
+                self.done=true;Ok(())
+            }
+            "response.failed"|"error"=>anyhow::bail!("provider stream failed"),
+            _=>Ok(()),
+        }
+    }
+    fn finish(self)->Result<CompleteTextOutput>{
+        match self.wire{
+            Wire::Responses=>{
+                // The terminal event carries the whole response: check it the
+                // same way as an unstreamed reply, and against what was shown.
+                let output=parse_responses(&self.completed.context("response stream ended before completion")?)?;
+                ensure!(output.content==self.content,"streamed text differs from completed response");
+                Ok(output)
+            }
+            Wire::Chat=>{
+                ensure!(!self.model.is_empty(),"completion model absent");
+                let status=match self.finish.as_deref(){
+                    Some("stop")=>CompletionStatus::Complete,Some("length")=>CompletionStatus::Truncated,
+                    _=>anyhow::bail!("completion did not finish as text"),
+                };
+                let(input_tokens,output_tokens)=self.usage.unwrap_or((0,0));
+                Ok(CompleteTextOutput{content:self.content,model:self.model,provider_reference:String::new(),status,
+                    usage:Usage{input_tokens,output_tokens}})
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]

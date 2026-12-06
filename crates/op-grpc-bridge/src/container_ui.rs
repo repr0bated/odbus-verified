@@ -30,16 +30,20 @@ pub(crate) fn mount_path() -> Result<PathBuf> {
 const OWN_SESSION: &str = "/agent/user/session_id";
 
 /// Open this container's own view. The container is the identity, so the view
-/// is used as given, in either form a container receives: an Incus guest mounts
+/// is used as given, in any form a container receives: an Incus guest mounts
 /// it in-kernel (`guest_kernel`); the host projects an LXD subsidiary's view
-/// bound to that container's own session (`host_session`). A view bound to any
-/// other session, a credential or nothing is not this container's.
+/// bound to that container's own session (`host_session`); the host bridge
+/// hosts the container's socketless view, pinned to that container when it
+/// built the mount, and binds it in (`container_bound`). Only that last form
+/// streams a running chat turn, with no lungs socket on the path. A view bound
+/// to any other session, a credential or nothing is not this container's.
 pub(crate) fn open_own_mount(mount: &Path) -> Result<MountedNamespace> {
     let declaration: serde_json::Value = serde_json::from_slice(
         &std::fs::read(mount.join(".3tchedfs.json")).context("read the container view declaration")?,
     )?;
     let expected = match declaration["mount_identity"]["kind"].as_str() {
         Some("guest_kernel") => MountIdentity::GuestKernel,
+        Some("container_bound") => MountIdentity::ContainerBound,
         Some("host_session") => MountIdentity::HostSession {
             session: std::fs::read_to_string(OWN_SESSION)
                 .context("this container's session is unavailable")?

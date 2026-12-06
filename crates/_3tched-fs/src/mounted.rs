@@ -382,6 +382,25 @@ impl MountedNamespace {
         )
     }
 
+    /// `invoke`, and while the call runs, read the same descriptor for what
+    /// the operation has published so far and hand each new document to
+    /// `progress` (a bridge-hosted mount serves the operation's live buffer
+    /// there; any other mount answers `EAGAIN` and `progress` is never
+    /// called). The receipt is read after fsync exactly as `invoke` reads it.
+    pub fn invoke_streaming(
+        &self,
+        path: &str,
+        arguments: Value,
+        confirm_side_effects: bool,
+        progress: impl FnMut(&[u8]) + Send,
+    ) -> Result<Value> {
+        self.invoke_with(path, arguments, confirm_side_effects, |plugin, method, decl, args| {
+            self.call_with(plugin, method, decl, args, |file, bytes| {
+                execute_descriptor_streaming(file, bytes, plugin, method, decl, progress)
+            })
+        })
+    }
+
     /// Bind before ANY write, then execute/read only this actual mounted FD.
     /// An ioctl/write/fsync/receipt failure is never replaced by private success.
     pub fn invoke_bound(&self, path: &str, arguments: Value, token: uuid::Uuid,
@@ -507,6 +526,69 @@ impl MountedNamespace {
 fn execute_descriptor(mut file: File, bytes: &[u8], plugin: &str, method: &str, decl: &MethodDecl) -> Result<Value> {
     file.write_all(bytes).context("write mounted operation arguments")?;
     let synced = file.sync_all();
+    file.seek(SeekFrom::Start(0)).context("seek operation receipt")?;
+    let body = read_bounded(file, MAX_RECEIPT).context("read operation receipt")?;
+    terminal_receipt(&body, synced, plugin, method, decl)
+}
+
+/// Interval between reads of a running call's published progress.
+const PROGRESS_POLL: std::time::Duration = std::time::Duration::from_millis(60);
+/// Bound on one progress document, matching the receipt bound.
+const MAX_PROGRESS: usize = 1024 * 1024;
+
+fn execute_descriptor_streaming(
+    mut file: File,
+    bytes: &[u8],
+    plugin: &str,
+    method: &str,
+    decl: &MethodDecl,
+    mut progress: impl FnMut(&[u8]) + Send,
+) -> Result<Value> {
+    use std::os::unix::fs::FileExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    file.write_all(bytes).context("write mounted operation arguments")?;
+    // Same open file description, so the same FUSE handle: reads made while
+    // fsync is outstanding see the running operation, not a new call.
+    let reader = file.try_clone().context("duplicate mounted call descriptor")?;
+    let done = AtomicBool::new(false);
+    let synced = std::thread::scope(|scope| {
+        let poller = scope.spawn(|| {
+            let mut last: Vec<u8> = Vec::new();
+            let mut buffer = vec![0u8; 64 * 1024];
+            while !done.load(Ordering::Acquire) {
+                std::thread::sleep(PROGRESS_POLL);
+                if done.load(Ordering::Acquire) {
+                    break;
+                }
+                let mut document = Vec::new();
+                let mut offset = 0u64;
+                let complete = loop {
+                    match reader.read_at(&mut buffer, offset) {
+                        Ok(0) => break true,
+                        Ok(read) => {
+                            if document.len() + read > MAX_PROGRESS {
+                                break false;
+                            }
+                            document.extend_from_slice(&buffer[..read]);
+                            offset += read as u64;
+                        }
+                        // EAGAIN: this mount publishes nothing while running.
+                        Err(_) => break false,
+                    }
+                };
+                // A read racing completion returns the receipt; only report
+                // while fsync is still outstanding.
+                if complete && !document.is_empty() && document != last && !done.load(Ordering::Acquire) {
+                    progress(&document);
+                    last = document;
+                }
+            }
+        });
+        let synced = file.sync_all();
+        done.store(true, Ordering::Release);
+        let _ = poller.join();
+        synced
+    });
     file.seek(SeekFrom::Start(0)).context("seek operation receipt")?;
     let body = read_bounded(file, MAX_RECEIPT).context("read operation receipt")?;
     terminal_receipt(&body, synced, plugin, method, decl)

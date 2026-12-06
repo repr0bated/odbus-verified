@@ -77,6 +77,16 @@ pub(crate) trait UiNamespace: Send {
     fn schema(&self, plugin: &str) -> Result<PluginSchema>;
     fn state(&self, plugin: &str) -> Result<Value>;
     fn invoke(&self, path: &str, arguments: Value) -> Result<Value>;
+    /// `invoke`, handing each progress document the running call publishes
+    /// to `progress`. A mount that publishes none behaves as `invoke`.
+    fn invoke_streaming(
+        &self,
+        path: &str,
+        arguments: Value,
+        _progress: &mut (dyn FnMut(&[u8]) + Send),
+    ) -> Result<Value> {
+        self.invoke(path, arguments)
+    }
 }
 
 impl UiNamespace for MountedNamespace {
@@ -92,6 +102,14 @@ impl UiNamespace for MountedNamespace {
     fn invoke(&self, path: &str, arguments: Value) -> Result<Value> {
         // Approval is its own call in the chat flow, before this one.
         MountedNamespace::invoke(self, path, arguments, true)
+    }
+    fn invoke_streaming(
+        &self,
+        path: &str,
+        arguments: Value,
+        progress: &mut (dyn FnMut(&[u8]) + Send),
+    ) -> Result<Value> {
+        MountedNamespace::invoke_streaming(self, path, arguments, true, |bytes| progress(bytes))
     }
 }
 
@@ -403,25 +421,7 @@ impl PluginService for UiService {
             }
         };
         let (plugin, method) = (req.plugin_id, req.method_name);
-        let (response, operation) = self
-            .on_mount(move |namespace| {
-                let view = namespace.view().map_err(read_failed)?;
-                let schema = mounted_schema(namespace, &view, &plugin)?;
-                let declaration = schema
-                    .methods
-                    .get(&method)
-                    .ok_or_else(|| Status::not_found("method is absent"))?;
-                check_capability(declaration, named.iter().map(String::as_str))?;
-                _3tched_fs::dispatch::validate_arguments(declaration, &arguments)
-                    .map_err(|error| Status::invalid_argument(error.to_string()))?;
-                let path = format!(
-                    "plugins/{}/operations/{}/call",
-                    _3tched_fs::namespace::encode_component(&plugin),
-                    _3tched_fs::namespace::encode_component(&method)
-                );
-                Ok(call_response(namespace.invoke(&path, arguments)))
-            })
-            .await?;
+        let (response, operation) = self.call_mounted(plugin, method, arguments, named, None).await?;
         let mut response = Response::new(response);
         if let Some(operation) = operation {
             response.metadata_mut().insert(
@@ -462,6 +462,41 @@ fn not_served() -> Status {
 }
 
 impl UiService {
+    /// One sealed method call through this container's mount. With a progress
+    /// sender, each progress document the running call publishes is sent on.
+    async fn call_mounted(
+        &self,
+        plugin: String,
+        method: String,
+        arguments: Value,
+        named: Vec<String>,
+        progress: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    ) -> Result<(CallMethodResponse, Option<String>), Status> {
+        self.on_mount(move |namespace| {
+            let view = namespace.view().map_err(read_failed)?;
+            let schema = mounted_schema(namespace, &view, &plugin)?;
+            let declaration = schema
+                .methods
+                .get(&method)
+                .ok_or_else(|| Status::not_found("method is absent"))?;
+            check_capability(declaration, named.iter().map(String::as_str))?;
+            _3tched_fs::dispatch::validate_arguments(declaration, &arguments)
+                .map_err(|error| Status::invalid_argument(error.to_string()))?;
+            let path = format!(
+                "plugins/{}/operations/{}/call",
+                _3tched_fs::namespace::encode_component(&plugin),
+                _3tched_fs::namespace::encode_component(&method)
+            );
+            Ok(call_response(match progress {
+                Some(progress) => namespace.invoke_streaming(&path, arguments, &mut |bytes: &[u8]| {
+                    let _ = progress.send(bytes.to_vec());
+                }),
+                None => namespace.invoke(&path, arguments),
+            }))
+        })
+        .await
+    }
+
     /// Replace a committed frame's value with the mount's own projection.
     /// `None` when the mount discloses nothing for that plugin.
     #[allow(clippy::result_large_err)]
@@ -754,24 +789,9 @@ async fn chat_turn(
             .into_response();
     }
     let arguments = json!({ "model": body["model"], "messages": body["messages"] });
-    let (chunks, receiver) = mpsc::channel::<Value>(8);
+    let (chunks, receiver) = mpsc::channel::<Value>(64);
     tokio::spawn(async move {
-        if chunks.send(json!({ "type": "start" })).await.is_err() {
-            return;
-        }
-        let response = service
-            .call_method(Request::new(CallMethodRequest {
-                plugin_id: "ai_sdk".into(),
-                method_name: "generateText".into(),
-                arguments: vec![json_to_proto_value(&arguments)],
-                ..Default::default()
-            }))
-            .await;
-        for chunk in chat_chunks(response) {
-            if chunks.send(chunk).await.is_err() {
-                return;
-            }
-        }
+        let _ = render_turn(service, arguments, chunks).await;
     });
     let events = ReceiverStream::new(receiver)
         .map(|chunk| Ok::<_, std::convert::Infallible>(format!("data: {chunk}\n\n")))
@@ -788,15 +808,15 @@ async fn chat_turn(
         .into_response()
 }
 
-/// The UI message chunks that follow `start` for one `generateText` receipt.
-fn chat_chunks(response: Result<Response<CallMethodResponse>, Status>) -> Vec<Value> {
-    let error = |text: String| vec![json!({ "type": "error", "errorText": text })];
+/// The turn's answer text from one `generateText` receipt, or the error the
+/// browser is shown.
+fn receipt_text(response: Result<(CallMethodResponse, Option<String>), Status>) -> Result<String, String> {
     let receipt = match response {
-        Ok(response) => response.into_inner(),
-        Err(status) => return error(status.message().to_owned()),
+        Ok((receipt, _)) => receipt,
+        Err(status) => return Err(status.message().to_owned()),
     };
     if !receipt.success {
-        return error(match receipt.error {
+        return Err(match receipt.error {
             Some(refusal) => format!("ai_sdk.generateText was refused: {}", refusal.message),
             // Neither success nor refusal: the model run may have completed.
             None => {
@@ -808,17 +828,202 @@ fn chat_chunks(response: Result<Response<CallMethodResponse>, Status>) -> Vec<Va
     let result = result.get("result").cloned().unwrap_or(result);
     // JEV judged the answer in the same call and rejected it; the text stays in the bridge.
     if let Some(rejected) = result["rejected"].as_str() {
-        return error(format!("JEV rejected the answer ({rejected})."));
+        return Err(format!("JEV rejected the answer ({rejected})."));
     }
-    let Some(text) = result["text"].as_str() else {
-        return error("ai_sdk.generateText returned no text.".to_owned());
+    result["text"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "ai_sdk.generateText returned no text.".to_owned())
+}
+
+/// The chat turn as one ordered UI render stream (AI SDK UI message chunks):
+/// `start`; then, as they happen, `data-turn` status, prose as `text-*`,
+/// canvas patches as `data-spec`, and this container's committed SHM plugin
+/// state as `data-state` frames (re-read from the mount, as `Subscribe` does);
+/// then the receipt. What streamed is shown before JEV's verdict; the receipt
+/// is the answer, so when it differs (JEV rejected the turn, or a later model
+/// step replaced the text) a `data-replace` carries the whole rendered turn
+/// that stands, prose and patches, and the browser shows only that.
+async fn render_turn(service: UiService, arguments: Value, chunks: mpsc::Sender<Value>) -> Option<()> {
+    let send = |chunk: Value| {
+        let chunks = chunks.clone();
+        async move { chunks.send(chunk).await.ok() }
     };
-    vec![
-        json!({ "type": "text-start", "id": "text" }),
-        json!({ "type": "text-delta", "id": "text", "delta": text }),
-        json!({ "type": "text-end", "id": "text" }),
-        json!({ "type": "finish" }),
-    ]
+    send(json!({ "type": "start" })).await?;
+    // Subscribe before the call so no commit made during the turn is missed.
+    let mut notices = service.core.subscribe_commits();
+    let mut notices_open = true;
+    let (progress, mut updates) = mpsc::unbounded_channel::<Vec<u8>>();
+    let mut call = {
+        let service = service.clone();
+        tokio::spawn(async move {
+            service
+                .call_mounted("ai_sdk".into(), "generateText".into(), arguments, Vec::new(), Some(progress))
+                .await
+        })
+    };
+    let mut live = LiveTurn::default();
+    let response = loop {
+        tokio::select! {
+            biased;
+            Some(bytes) = updates.recv() => {
+                for chunk in live.progress(&bytes) { send(chunk).await?; }
+            }
+            notice = notices.recv(), if notices_open => match notice {
+                Ok(notice) if notice.state_committed && notice.scope == StateScope::Public => {
+                    if let Ok(Some(frame)) = service.live_frame(notice).await {
+                        send(state_chunk(&frame)).await?;
+                    }
+                }
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => notices_open = false,
+            },
+            joined = &mut call => {
+                break joined.unwrap_or_else(|_| Err(Status::internal("chat turn worker failed")));
+            }
+        }
+    };
+    while let Ok(bytes) = updates.try_recv() {
+        for chunk in live.progress(&bytes) {
+            send(chunk).await?;
+        }
+    }
+    for chunk in live.finish(receipt_text(response)) {
+        send(chunk).await?;
+    }
+    Some(())
+}
+
+/// One committed state frame as a UI chunk, in the browser feed's own shape.
+fn state_chunk(frame: &StateChange) -> Value {
+    json!({
+        "type": "data-state",
+        "transient": true,
+        "data": {
+            "plugin_id": frame.plugin_id,
+            "object_path": frame.object_path,
+            "change_type": frame.change_type,
+            "value": frame.new_value.as_ref().map(proto_value_to_json),
+            "schema_hash": frame.schema_hash,
+            "catalog_hash": frame.catalog_hash,
+            "state_generation": frame.state_generation.to_string(),
+        }
+    })
+}
+
+/// What the browser has been shown of the running turn.
+#[derive(Default)]
+struct LiveTurn {
+    status: String,
+    step: u64,
+    raw: String,
+    compiler: crate::ui_render_stream::RenderCompiler,
+    text_id: u32,
+    text_open: bool,
+    prose: String,
+    patches: Vec<Value>,
+    shown: bool,
+    restarted: bool,
+}
+
+impl LiveTurn {
+    fn progress(&mut self, bytes: &[u8]) -> Vec<Value> {
+        let mut out = Vec::new();
+        // A read racing completion can return the receipt; only progress counts.
+        let Ok(document) = serde_json::from_slice::<Value>(bytes) else { return out };
+        let Some(live) = document.get("stream") else { return out };
+        let status = live["status"].as_str().unwrap_or_default();
+        let step = live["step"].as_u64().unwrap_or(0);
+        if !status.is_empty() && (status != self.status || step != self.step) {
+            self.status = status.to_owned();
+            out.push(json!({ "type": "data-turn", "transient": true, "data": { "status": status, "step": step } }));
+        }
+        if step != self.step {
+            // A new model request starts a new text; what showed is settled by
+            // the receipt's `data-replace`.
+            let events = self.compiler.flush();
+            self.emit(events, &mut out);
+            self.close(&mut out);
+            if self.shown {
+                self.restarted = true;
+            }
+            self.step = step;
+            self.raw.clear();
+            self.compiler = Default::default();
+        }
+        let text = live["text"].as_str().unwrap_or_default();
+        if let Some(delta) = text.strip_prefix(self.raw.as_str()).filter(|delta| !delta.is_empty()) {
+            let events = self.compiler.feed(delta);
+            self.raw = text.to_owned();
+            self.emit(events, &mut out);
+        }
+        out
+    }
+
+    fn emit(&mut self, events: Vec<crate::ui_render_stream::RenderEvent>, out: &mut Vec<Value>) {
+        use crate::ui_render_stream::RenderEvent;
+        for event in events {
+            self.shown = true;
+            match event {
+                RenderEvent::Text(text) => {
+                    if !self.text_open {
+                        self.text_id += 1;
+                        self.text_open = true;
+                        out.push(json!({ "type": "text-start", "id": format!("text-{}", self.text_id) }));
+                    }
+                    out.push(json!({ "type": "text-delta", "id": format!("text-{}", self.text_id), "delta": text }));
+                    self.prose.push_str(&text);
+                }
+                RenderEvent::Patch(patch) => {
+                    self.close(out);
+                    out.push(json!({ "type": "data-spec", "data": { "type": "patch", "patch": patch } }));
+                    self.patches.push(patch);
+                }
+            }
+        }
+    }
+
+    fn close(&mut self, out: &mut Vec<Value>) {
+        if self.text_open {
+            out.push(json!({ "type": "text-end", "id": format!("text-{}", self.text_id) }));
+            self.text_open = false;
+        }
+    }
+
+    fn finish(mut self, outcome: Result<String, String>) -> Vec<Value> {
+        let mut out = Vec::new();
+        let events = self.compiler.flush();
+        self.emit(events, &mut out);
+        self.close(&mut out);
+        match outcome {
+            Err(error) => {
+                if self.shown {
+                    out.push(json!({ "type": "data-replace", "data": { "text": "", "patches": [] } }));
+                }
+                out.push(json!({ "type": "data-turn", "transient": true, "data": { "status": "failed", "step": self.step } }));
+                out.push(json!({ "type": "error", "errorText": error }));
+            }
+            Ok(text) => {
+                let rejected = text.starts_with("JEV rejected this answer (");
+                if !self.shown {
+                    let mut compiler = crate::ui_render_stream::RenderCompiler::default();
+                    let mut events = compiler.feed(&text);
+                    events.extend(compiler.flush());
+                    self.emit(events, &mut out);
+                    self.close(&mut out);
+                } else {
+                    let (prose, patches) = crate::ui_render_stream::split_all(&text);
+                    if self.restarted || prose != self.prose || patches != self.patches {
+                        out.push(json!({ "type": "data-replace", "data": { "text": prose, "patches": patches } }));
+                    }
+                }
+                let status = if rejected { "rejected" } else { "done" };
+                out.push(json!({ "type": "data-turn", "transient": true, "data": { "status": status, "step": self.step } }));
+                out.push(json!({ "type": "finish" }));
+            }
+        }
+        out
+    }
 }
 
 /// Every other gRPC path gets tonic's `UNIMPLEMENTED` fallback.
