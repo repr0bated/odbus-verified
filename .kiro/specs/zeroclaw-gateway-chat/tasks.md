@@ -1,0 +1,156 @@
+# Implementation Plan — `zeroclaw-gateway-chat` — V1
+
+Implements `requirements.md` and `design.md` (both accepted 2026-12-06).
+Branch `dev` only. HANDOFF task `zeroclaw-mcp-chat-20261206`.
+
+Rules for every task:
+- One Cargo process at a time; JEV owns Cargo routing; native target
+  `x86_64-unknown-linux-gnu`. Commit and push to `dev` at the end of each task.
+- Tests, Clippy and fmt run only on owner request (AGENTS.md). "Check" below
+  means `cargo check -p <crate>` (a build), not a test run.
+- Live steps (marked **LIVE**) are prepared and recorded but run only inside
+  the release in task 12, never by an earlier task.
+- No ZeroClaw patching, no hand edit of ZeroClaw's config, no provider call
+  from the bridge, no new per-turn store.
+
+## Phase A — gateway (`gateway-config`)
+
+- [ ] 1. Scratch-gateway checks (Req 1, 2, D1.3, D1.4)
+  - Build the pinned upstream `threetched` with no patch into a disposable
+    target dir (task 2's script change, run from a scratch copy).
+  - Start it on a free loopback port with a disposable config dir and a
+    scratch agent shaped as D1.3 (MCP server URL pointing at a dummy).
+  - Confirm: `require_pairing=false` accepts `/ws/chat` with no token;
+    `GET /api/tools` for the agent lists no built-in or skill tool;
+    `PUT /api/config/prop` changing `agents.<a>.model_provider` shows the new
+    provider/model in the next connection's `done` frame with no reload;
+    `127.0.0.1:8445` is free on the host (`ss -ltn`, read-only).
+  - Record results in the HANDOFF row. If the provider change needs a reload,
+    stop and reopen Req 2.6 with the owner.
+  - Files: none in the repo except HANDOFF.md.
+
+- [ ] 2. Unpatched build (Req 1.1, 1.5; D1.1)
+  - `vendor/threetched/build-threetched.sh`: drop the patch variable, apply
+    step and `patches` manifest field; `source.mode = "upstream"`.
+  - Delete `vendor/threetched/patches/0001-native-stateless-lungs-admission.patch`;
+    update `vendor/threetched/README.md`.
+  - `deploy/runit/threetched*/run`, `deploy/lib/golden/build-golden.sh`:
+    accept the manifest without `patches`, refuse one with it.
+  - Verify: the script emits `target/threetched-artifacts/threetched/{threetched,manifest.json}`
+    and `manifest.json` has no `patches`.
+
+- [ ] 3. Runtime config, no token (Req 1.2–1.4; D1.2)
+  - `deploy/config/threetched-runtime.toml`: `require_pairing = false`,
+    `[mcp] deferred_loading = true`, `[risk_profiles.identity_mcp_only]`
+    (sentinel `allowed_tools`, generated `excluded_tools` from task 1,
+    `auto_approve = ["*"]`).
+  - Bridge: remove every `THREETCHED_RUNTIME_TOKEN` read; loopback check on
+    `THREETCHED_RUNTIME_ENDPOINT` (reuse `gateway_reload_addr`).
+  - **LIVE** note for task 12: remove the token file from
+    `/etc/op-dbus/secrets/`.
+  - Verify: `cargo check -p op-grpc-bridge`; `rg THREETCHED_RUNTIME_TOKEN`
+    finds nothing outside history.
+
+- [ ] 4. Config writes without restart (Req 2.5–2.6; D1.4)
+  - `crates/op-plugins/src/state_plugins/threetched.rs`: identity-agent keys
+    (`agents.<own alias>.*`, `mcp.servers` entry `id_<own alias>`,
+    `mcp_bundles.id_<own alias>`) go through `PUT /api/config/prop` on the
+    loopback gateway; other keys keep CLI + restart.
+  - Verify: `cargo check -p op-plugins`.
+
+## Phase B — tools (`identity-mcp`, `jev-gate`)
+
+- [ ] 5. Identity MCP endpoint skeleton (Req 4.1–4.2; D3.1–D3.3)
+  - New `crates/op-grpc-bridge/src/identity_mcp.rs`: loopback listener from
+    `OP_IDENTITY_MCP_LISTEN` (default `127.0.0.1:8445`), `POST
+    /identity-mcp/:alias`, header check against
+    `/etc/op-dbus/secrets/identity-mcp-<alias>` (constant time), alias →
+    identity mapping, `initialize`, `notifications/initialized`, `ping`,
+    `-32601` for the rest. Start it from the bridge's server setup.
+  - Verify: `cargo check -p op-grpc-bridge`.
+
+- [ ] 6. Tool list and resources (Req 4.3–4.6; D3.4, D3.6)
+  - `tools/list` from the sealed catalog filtered by the identity's grants;
+    reversible names (`.`→`_2e`, `<plugin>__<method>`); input schemas as
+    sealed; exclude `chat_sdk.Turn` and `threetched` config writes.
+  - `resources/list`/`read`: `opdbus://ui/catalog`,
+    `opdbus://chat/system-prompt`.
+  - Verify: `cargo check -p op-grpc-bridge`.
+
+- [ ] 7. Tool call through `Runtime::call`, with JEV (Req 5, 6; D3.5, D4)
+  - `jev::admit(ctx, subject, text)` (admit/refuse + reason) in-process.
+  - `tools/call`: decode name → find the identity's running `chat_sdk.Turn`
+    in the tracker → JEV → `Runtime::call` as the identity with the turn as
+    parent → receipt result as MCP content; uncertain → `isError`, no retry.
+  - Verify: `cargo check -p op-grpc-bridge`.
+
+## Phase C — chat turn (`gateway-chat`)
+
+- [ ] 8. `chat_sdk.Turn` method and gateway client (Req 3; D2.1, D2.3, D2.5)
+  - `crates/op-plugins/src/state_plugins/chat_sdk.rs`: `Turn` in
+    `bridge_methods` (input/output per D2.1, cap
+    `cap.software.chat-sdk.turn@v1`).
+  - New `crates/op-grpc-bridge/src/gateway_chat.rs`: `/ws/chat` client
+    (tokio-tungstenite, `zeroclaw.v1`), derived session id, send the one
+    message, read frames to the end, close on cancel.
+  - `runtime_chat.rs`: `chat_sdk`/`Turn` arm → JEV(user message) →
+    `gateway_chat`; `chat_agent_alias` without `chat_router` reads.
+  - Verify: `cargo check -p op-plugins -p op-grpc-bridge` (one Cargo run).
+
+- [ ] 9. Typed stream and door (Req 3.5–3.7, 8.3; D2.2, D2.4, D6 transform)
+  - `chat_stream.rs`: typed UI parts (table in D2.4), fixed error texts,
+    approval auto-deny.
+  - `container_ui_door.rs` `chat_turn`: call `chat_sdk.Turn` with the last
+    user message, `chat_id`, `mode`; SSE writer emits the parts and runs the
+    fenced-spec → `data-spec` transform.
+  - Verify: `cargo check -p op-grpc-bridge`.
+
+## Phase D — picker and UI
+
+- [ ] 10. Picker on `threetched` (Req 7; D5)
+  - `threetched.rs`: `ui_surfaces` entry `chat.picker`; bridge methods
+    `PickerOptions`, `PickerSelection`, `PickerSelect` (profiles as options;
+    select points own agent's `model_provider` via task 4; skip unchanged).
+  - Verify: `cargo check -p op-plugins -p op-grpc-bridge`.
+
+- [ ] 11. Chatbot-rendered interface (Req 8; D5.2, D6)
+  - `vendor/kiroween-ui/ui/src/lib/app/ChatPanel.svelte`: one json-render
+    root from the latest answer's `data-spec` parts; default spec (input,
+    picker, text); body `{id, messages, mode}`; no message list, no side
+    pane, no regenerate/edit/branch.
+  - `app/session.ts`, `shell/ModelModePicker.svelte`: `threetched.Picker*`
+    only; input and picker as catalog elements.
+  - Verify: `npm run build` in `vendor/kiroween-ui/ui` (svelte-check and
+    vitest only on owner request).
+
+## Phase E — removal and release
+
+- [ ] 12. Remove `chat_router` (Req 9.1–9.4; D7)
+  - Remove the D7 inventory (`rg -l chat_router` at start of task, listed in
+    the commit), `sdk_model_reply`, `native_client`, `__opdbus_need_model`,
+    `tools/ai-sdk-cli` provider wiring, op-web handlers/routes.
+  - Verify: `cargo check --workspace` (explicit workspace build for this
+    task); `rg chat_router crates/ vendor/kiroween-ui/` empty except
+    historical docs.
+
+- [ ] 13. Release (Req 1, 9.5–9.6) — **LIVE**, normal release path only
+  - `CXXFLAGS="-include cstdint" cargo build --workspace --release`.
+  - `seal-plugins <new-catalog-dir>`; review the removal list (`chat_router`
+    only, plus any id the build drops on purpose); keep a copy of the current
+    catalog.
+  - Prepared live changes, recorded in HANDOFF before activation: gateway
+    token file removed; `OP_IDENTITY_MCP_LISTEN` in `/etc/op-dbus/env/`;
+    per-identity secrets `identity-mcp-<alias>` and agent entries (D1.3) for
+    each chatting identity (host provisioner); grants for the three new caps
+    (smallest set: each chatting identity, own agent only).
+  - `OP_PERSISTED_CATALOG_SOURCE=<new-catalog-dir> ./activate-golden.sh`
+    detached with a receipt log.
+  - Verify after activation: live and persisted catalogs match and have no
+    `chat_router`; gateway on loopback only with no token; requirements
+    success criteria 1–7 from a container UI.
+
+- [ ] 14. Close out
+  - HANDOFF row → DONE with release id, rollback id, results; dated
+    Handoff entry; `SIGNALS.md` rows for anything surprising; mark
+    `ai-sdk-door-adapter` and `chat-canvas-ui` superseded where this spec
+    says so.

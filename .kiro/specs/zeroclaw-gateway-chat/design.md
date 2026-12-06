@@ -1,6 +1,6 @@
 # Design Document — `zeroclaw-gateway-chat` — V1
 
-Status: DRAFT FOR OWNER REVIEW (2026-12-06). Implements
+Status: ACCEPTED (owner, 2026-12-06: "i trust your judgement"). Implements
 `requirements.md` (owner answers of 2026-12-06 included). `tasks.md` follows
 approval of this design. Nothing here authorizes a seal, grant change, live
 config edit, restart or release.
@@ -60,7 +60,7 @@ allow_remote_admin = false
 Written per identity (and per mode agent, A3) through the `threetched` plugin:
 ```toml
 [agents.<alias>]
-model_provider = "<ref>"            # set by the picker (D6)
+model_provider = "<type>.<alias>"   # an existing provider profile; set by the picker (D5)
 skill_bundles = []
 mcp_bundles = ["id_<alias>"]
 risk_profile = "identity_mcp_only"
@@ -78,15 +78,19 @@ tool_timeout_secs = 600
 [risk_profiles.identity_mcp_only]
 allowed_tools = ["__opdbus_no_builtin__"]   # sentinel: matches nothing built in
 excluded_tools = [ …every built-in and skill tool name… ]
-auto_approve = ["id_<alias>__*"]
+auto_approve = ["*"]   # exact names or "*" only (approval/mod.rs:199); the profile
+                        # is used only by identity agents, whose only tools are their own MCP tools
 ```
 - The excluded list is generated from the live gateway's `GET /api/tools`
   for a scratch agent, so it tracks the pinned binary instead of a hand list.
 - `mcp.deferred_loading = true` globally (Req 4.5).
+- Key names confirmed in `zeroclaw-config/src/schema.rs` (v0.8.4):
+  `agents.<a>.{model_provider,risk_profile,skill_bundles,mcp_bundles}`
+  (3556–3583), `risk_profiles.<p>.{auto_approve,always_ask,allowed_tools,
+  excluded_tools}` (11772–11847), `mcp_bundles.<b>.servers` (12058),
+  `mcp.{servers,deferred_loading}` and `pinned_resources` (4982–5020).
 - Verification (Req 2.4): `GET /api/tools?agent=<alias>` lists only
-  `id_<alias>__*`. Exact key names (`risk_profile`, `auto_approve` glob
-  syntax) are confirmed against `zeroclaw-config/src/schema.rs` in task 1
-  before anything is written.
+  `id_<alias>__*` (plus `tool_search` with deferred loading).
 
 ### D1.4 Config writes without a restart (Req 2.6)
 Today `threetched` `config.set` runs the CLI (writes the file only), then
@@ -255,8 +259,16 @@ shape from `llm_projection.rs:250`: path, name, schema, purpose) named
 - `modes`: the declared `ChatMode` values the caller may use.
 - `providers`/`models`: ZeroClaw `providers.models` through the gateway's
   `GET /api/config/prop`.
+- A model is not an agent field in ZeroClaw: `agents.<a>.model_provider` names
+  a profile `model_providers.<type>.<alias>`, and the profile holds the model.
+  So the options are the existing profiles (provider = type, model = the
+  profile's model), and selecting one points the caller's agent at it. No
+  profile is copied or edited, so no provider secret is duplicated and no
+  shared profile changes (this ends the 2026-12-02 side effect where a
+  subsidiary selection rewrote a shared profile's model). A model with no
+  profile is added by the owner as a new profile, not by the picker.
 - `PickerSelect`: resolves the caller's own alias for `mode`, writes
-  `agents.<alias>.model_provider` / model with D1.4. Refuses another alias and
+  `agents.<alias>.model_provider` with D1.4. Refuses another alias and
   any shared `providers.*` key (Req 7.3). Skips the write when the value is
   already selected.
 
@@ -357,10 +369,15 @@ keep the current catalog copy, then the normal release.
 - Provider error bodies never reach the UI (D2.4).
 - No provider secrets in the bridge after D7.
 
-## Decisions for the owner in this design
+## Decisions (owner delegated to the implementer, 2026-12-06: "i trust your judgement")
 
-1. Identity MCP listener `127.0.0.1:8445` (new loopback port).
-2. New capabilities: `cap.software.chat-sdk.turn@v1`, and read/write caps for
-   the three picker methods; a grant change is needed for every identity
-   that chats.
-3. Fenced-spec transform in the container door (Rust) rather than in the UI.
+1. Identity MCP listener on host loopback, `127.0.0.1:8445`, configurable by
+   `/etc/op-dbus/env/OP_IDENTITY_MCP_LISTEN`. Task 1 confirms the port is
+   free on the host before it is fixed in config.
+2. New capabilities `cap.software.chat-sdk.turn@v1`,
+   `cap.software.threetched.picker.read@v1`,
+   `cap.software.threetched.picker.select@v1`. The grant change for each
+   chatting identity is a prepared, reviewed step in the release (not
+   applied by a build).
+3. Fenced-spec transform in the container door (Rust), so every client gets
+   one stream format.

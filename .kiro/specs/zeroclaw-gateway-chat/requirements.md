@@ -1,7 +1,6 @@
 # Requirements Document — Chat through the ZeroClaw gateway, tools through a per-identity MCP endpoint — V1
 
-Status: REQUIREMENTS ANSWERED BY OWNER (2026-12-06); `design.md` drafted for
-review, `tasks.md` follows its approval. Nothing here authorizes a seal, reseal,
+Status: ACCEPTED (owner answers and "i trust your judgement", 2026-12-06). Nothing here authorizes a seal, reseal,
 grant change, live config edit, service restart or release.
 
 Spec id: `zeroclaw-gateway-chat`
@@ -278,9 +277,10 @@ pickers the schema declares, so that the UI never invents its own options.
    declared method.
 2. Providers and models SHALL be read from ZeroClaw's own config
    (`providers.models`) through the sealed `threetched` plugin.
-3. Setting a provider and model SHALL change only the caller's own identity
-   agent (`model_provider` / model), through the sealed `threetched` plugin.
-   A subsidiary SHALL NOT change a shared profile.
+3. Setting a provider and model SHALL point only the caller's own identity
+   agent's `model_provider` at an existing ZeroClaw provider profile (which
+   holds the model), through the sealed `threetched` plugin. No caller SHALL
+   change, copy or create a shared profile through the picker.
 4. Mode SHALL be one of the declared chat modes and SHALL choose the agent
    (A3). Personal mode SHALL keep its ledger exclusion.
 5. The UI SHALL render the pickers only from the declared surface. Every
