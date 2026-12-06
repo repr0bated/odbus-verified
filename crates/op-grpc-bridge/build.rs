@@ -61,12 +61,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
     ] {
         println!("cargo:rerun-if-changed={binary}");
-        match capture() {
-            Ok(()) => {}
-            Err(op_plugins::state_plugins::sdk_cli::PrepareError::Unavailable(_)) => fallback(),
-            Err(op_plugins::state_plugins::sdk_cli::PrepareError::Failed(error)) => {
-                return Err(format!("capture sdk binary {binary}: {error}").into());
+        // `prepare` stores the miss in a OnceLock. Calling the fallback after
+        // that cannot replace it, and schema() then stays empty.
+        if std::path::Path::new(binary).is_file() {
+            match capture() {
+                Ok(()) => {}
+                Err(error) => {
+                    let detail = match error {
+                        op_plugins::state_plugins::sdk_cli::PrepareError::Unavailable(error)
+                        | op_plugins::state_plugins::sdk_cli::PrepareError::Failed(error) => error,
+                    };
+                    return Err(format!("capture sdk binary {binary}: {detail}").into());
+                }
             }
+        } else {
+            fallback();
         }
     }
     op_plugins::state_plugins::jev::prepare_build_contract();
@@ -80,9 +89,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let plugins = runtime.block_on(registry.load_all_plugins())?;
     let mut contracts = std::collections::BTreeMap::new();
     for plugin in plugins {
-        let schema = plugin
-            .schema()
-            .ok_or("native plugin has no compatibility contract")?;
+        let schema = plugin.schema().ok_or_else(|| {
+            format!(
+                "native plugin {} has no compatibility contract",
+                plugin.name()
+            )
+        })?;
         contracts.insert(
             schema.name.clone(),
             serde_json::json!({
