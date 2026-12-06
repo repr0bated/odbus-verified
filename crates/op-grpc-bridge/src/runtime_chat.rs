@@ -1077,6 +1077,9 @@ async fn admit_answer(
     source: &op_plugins::state_plugins::sdk_cli::SdkCliState,
     components: &[op_plugins::state_plugins::json_render::pending::PendingComposite],
 ) -> Result<(Value, bool), RuntimeError> {
+    // JEV is off for the Kiroween demo (owner, 2026-12-04): every answer passes unjudged.
+    let _ = (args, source, components);
+    return Ok((result, true));
     if args.get("model").is_none() {
         return Ok((result, true));
     }
