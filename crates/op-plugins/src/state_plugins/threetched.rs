@@ -324,7 +324,13 @@ impl StatePlugin for ThreetchedPlugin {
         VERSION
     }
     fn schema(&self) -> Option<PluginSchema> {
-        Some(threetched_schema().subsidiary(|_| false))
+        // config.list and config.set are how a container's picker reads and
+        // binds its own ZeroClaw profile. Every other discovered command stays
+        // off the subsidiary purpose; a grant alone cannot admit it.
+        let allowed = subsidiary_config_capabilities();
+        Some(threetched_schema().subsidiary(move |capability| {
+            allowed.iter().any(|item| item == capability)
+        }))
     }
     async fn calculate_diff(
         &self,
@@ -502,6 +508,211 @@ fn prepare_command(method: &str, value: &Value, source: &ThreetchedState) -> Res
     Ok(command)
 }
 
+fn subsidiary_config_capabilities() -> [String; 2] {
+    ["config.list", "config.set"].map(|method| command_policy(method).0)
+}
+
+/// `config.set` and `config.patch` write the file and leave the gateway's
+/// in-memory copy unchanged until `POST /admin/reload`.
+fn config_write_needs_reload(method: &str) -> bool {
+    matches!(method, "config.set" | "config.patch")
+}
+
+/// Digest of the document the gateway process reads. Absent when the file is
+/// not there yet. `config set` prints "updated" and touches mtime even when
+/// the bytes are unchanged, so this digest, not the command text, decides
+/// whether the shared gateway has to be restarted.
+fn config_toml_digest(config_dir: &Path) -> Result<Option<String>> {
+    let path = config_dir.join("config.toml");
+    let mut file = match File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error).with_context(|| format!("open {}", path.display()));
+        }
+    };
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file
+            .read(&mut buffer)
+            .with_context(|| format!("read {}", path.display()))?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    Ok(Some(format!("{:x}", hasher.finalize())))
+}
+
+/// `threetched-gateway` is the one listener on 127.0.0.1:844 for every agent.
+/// Restart it only when `config.toml` bytes changed.
+fn gateway_refresh_required(before: Option<&str>, after: Option<&str>) -> bool {
+    before != after
+}
+
+/// `THREETCHED_RUNTIME_ENDPOINT` is the bridge's loopback gateway origin
+/// (`http://127.0.0.1:844`). Anything else is refused: reload is not a
+/// caller-supplied URL.
+fn gateway_reload_addr(endpoint: &str) -> Result<std::net::SocketAddr> {
+    let rest = endpoint
+        .trim()
+        .strip_prefix("http://")
+        .context("threetched gateway reload endpoint must be http")?;
+    ensure!(
+        !rest.is_empty()
+            && !rest.contains('@')
+            && !rest.contains('/')
+            && !rest.contains('?')
+            && !rest.contains('#'),
+        "threetched gateway reload endpoint must be an origin"
+    );
+    let (host, port_text) = if let Some(inner) = rest.strip_prefix('[') {
+        let (host, port_text) = inner
+            .split_once("]:")
+            .context("threetched gateway reload endpoint must include a port")?;
+        ensure!(
+            host == "::1",
+            "threetched gateway reload must target loopback"
+        );
+        (host, port_text)
+    } else {
+        let (host, port_text) = rest
+            .split_once(':')
+            .context("threetched gateway reload endpoint must include a port")?;
+        ensure!(
+            host == "127.0.0.1",
+            "threetched gateway reload must target loopback"
+        );
+        (host, port_text)
+    };
+    let port: u16 = port_text
+        .parse()
+        .context("threetched gateway reload port is invalid")?;
+    ensure!(port != 0, "threetched gateway reload port is invalid");
+    Ok(match host {
+        "127.0.0.1" => std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port)),
+        _ => std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)),
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GatewayRefresh {
+    /// The running gateway applied the file in place.
+    Reloaded,
+    /// `gateway start` has no daemon supervisor, so `/admin/reload` returns
+    /// 503 and the supervised process has to be restarted to read the file.
+    Standalone,
+}
+
+/// Security headers on this gateway sit past 512 bytes. Stopping there misses
+/// the 503 body and a standalone gateway is reported as a refused reload.
+const RELOAD_RESPONSE_CAP: usize = 8192;
+
+fn reload_response_complete(bytes: &[u8]) -> bool {
+    let Some(split) = bytes.windows(4).position(|window| window == b"\r\n\r\n") else {
+        return false;
+    };
+    let header_end = split + 4;
+    let headers = std::str::from_utf8(&bytes[..header_end]).unwrap_or("");
+    for line in headers.split("\r\n").skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("content-length") {
+            let Ok(length) = value.trim().parse::<usize>() else {
+                return true;
+            };
+            return bytes.len() >= header_end.saturating_add(length);
+        }
+    }
+    false
+}
+
+fn read_reload_response(stream: &mut std::net::TcpStream) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut response = Vec::new();
+    let mut chunk = [0u8; 512];
+    while response.len() < RELOAD_RESPONSE_CAP {
+        let space = RELOAD_RESPONSE_CAP - response.len();
+        let take = space.min(chunk.len());
+        let read = stream
+            .read(&mut chunk[..take])
+            .context("threetched gateway reload returned nothing")?;
+        if read == 0 {
+            break;
+        }
+        response.extend_from_slice(&chunk[..read]);
+        if reload_response_complete(&response) {
+            break;
+        }
+    }
+    Ok(response)
+}
+
+fn classify_reload_response(bytes: &[u8]) -> Result<GatewayRefresh> {
+    let text = std::str::from_utf8(bytes).unwrap_or("");
+    let status = text.split_whitespace().nth(1).unwrap_or("");
+    if status.len() == 3
+        && status.bytes().all(|byte| byte.is_ascii_digit())
+        && status.starts_with('2')
+    {
+        return Ok(GatewayRefresh::Reloaded);
+    }
+    if status == "503" && text.contains("no daemon supervisor") {
+        return Ok(GatewayRefresh::Standalone);
+    }
+    bail!("threetched gateway reload was refused");
+}
+
+fn request_admin_reload() -> Result<GatewayRefresh> {
+    let endpoint = std::env::var("THREETCHED_RUNTIME_ENDPOINT")
+        .unwrap_or_else(|_| "http://127.0.0.1:844".to_owned());
+    let addr = gateway_reload_addr(&endpoint)?;
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3))
+        .context("threetched gateway reload did not connect")?;
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .context("threetched gateway reload timeout was not set")?;
+    stream
+        .set_write_timeout(Some(std::time::Duration::from_secs(3)))
+        .context("threetched gateway reload timeout was not set")?;
+    let host = match addr {
+        std::net::SocketAddr::V4(_) => "127.0.0.1".to_owned(),
+        std::net::SocketAddr::V6(_) => "[::1]".to_owned(),
+    };
+    let request = format!(
+        "POST /admin/reload HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        port = addr.port()
+    );
+    use std::io::Write;
+    stream
+        .write_all(request.as_bytes())
+        .context("threetched gateway reload was not sent")?;
+    classify_reload_response(&read_reload_response(&mut stream)?)
+}
+
+/// The live unit is `threetched gateway start` under runit. `gateway restart`
+/// would start a second process outside that unit, so the unit restarts it.
+fn restart_supervised_gateway() -> Result<()> {
+    let output = Command::new("/usr/bin/sv")
+        .args(["-w", "30", "restart", "threetched-gateway"])
+        .output()
+        .context("threetched gateway restart did not start")?;
+    ensure!(
+        output.status.success(),
+        "threetched gateway restart failed"
+    );
+    Ok(())
+}
+
+fn reload_gateway_config() -> Result<()> {
+    match request_admin_reload()? {
+        GatewayRefresh::Reloaded => Ok(()),
+        GatewayRefresh::Standalone => restart_supervised_gateway(),
+    }
+}
+
 /// Called only after canonical method admission and its final queued-call
 /// recheck. The bounded runner kills/reaps the whole child group on timeout,
 /// cancellation or output exhaustion; it does not retry an uncertain result.
@@ -520,9 +731,21 @@ pub async fn dispatch(
         // A cancelled RPC must not release service serialization before the
         // worker has killed and reaped its child group.
         let _operation = operation;
+        let config_dir = Path::new(&source.config_dir);
+        let digest_before = if config_write_needs_reload(&method) {
+            Some(config_toml_digest(config_dir)?)
+        } else {
+            None
+        };
         let mut command = prepare_command(&method, &value, &source)?;
         let output = _3tched_fs::fuse_process::run_command(&mut command, &cancelled)?;
         ensure!(output.exit == 0, "threetched command exited with {}; inspect the identity-bound method receipt before retrying", output.exit);
+        if let Some(before) = digest_before {
+            let after = config_toml_digest(config_dir)?;
+            if gateway_refresh_required(before.as_deref(), after.as_deref()) {
+                reload_gateway_config()?;
+            }
+        }
         Ok(serde_json::to_value(&output)?)
     }).await.context("threetched execution worker failed")?
 }
@@ -758,6 +981,75 @@ esac
         .unwrap();
         validate_noninteractive_command("widgets.publish", &serde_json::json!({}), &restored)
             .unwrap();
+    }
+
+    #[test]
+    fn subsidiaries_may_list_and_set_zeroclaw_config_only() {
+        let allowed = subsidiary_config_capabilities();
+        assert!(allowed.contains(&command_policy("config.list").0));
+        assert!(allowed.contains(&command_policy("config.set").0));
+        assert!(!allowed.contains(&command_policy("config.patch").0));
+        assert!(!allowed.contains(&command_policy("gateway.restart").0));
+        assert!(!allowed.contains(&command_policy("plugin.install").0));
+        assert!(config_write_needs_reload("config.set"));
+        assert!(config_write_needs_reload("config.patch"));
+        assert!(!config_write_needs_reload("config.list"));
+        assert!(!gateway_refresh_required(Some("same"), Some("same")));
+        assert!(!gateway_refresh_required(None, None));
+        assert!(gateway_refresh_required(Some("before"), Some("after")));
+        assert!(gateway_refresh_required(None, Some("created")));
+        assert!(gateway_refresh_required(Some("removed"), None));
+    }
+
+    #[test]
+    fn standalone_reload_is_recognized_after_a_long_header() {
+        let body = br#"{"error":"no daemon supervisor - running as standalone gateway. Restart the process to pick up config changes."}"#;
+        let header = format!(
+            "HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\nx-pad: {}\r\ncontent-length: {}\r\n\r\n",
+            "p".repeat(700),
+            body.len()
+        );
+        let mut raw = header.into_bytes();
+        assert!(raw.len() > 512);
+        assert!(!reload_response_complete(&raw[..512]));
+        assert!(!reload_response_complete(&raw));
+        raw.extend_from_slice(body);
+        assert!(reload_response_complete(&raw));
+        assert_eq!(
+            classify_reload_response(&raw).unwrap(),
+            GatewayRefresh::Standalone
+        );
+        assert_eq!(
+            classify_reload_response(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").unwrap(),
+            GatewayRefresh::Reloaded
+        );
+        assert!(classify_reload_response(
+            b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 2\r\n\r\n{}"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn gateway_reload_accepts_only_a_loopback_http_origin() {
+        assert_eq!(
+            gateway_reload_addr("http://127.0.0.1:844").unwrap(),
+            std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 844))
+        );
+        assert_eq!(
+            gateway_reload_addr("http://[::1]:844").unwrap(),
+            std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 844))
+        );
+        for refused in [
+            "http://localhost:844",
+            "http://10.0.0.1:844",
+            "https://127.0.0.1:844",
+            "http://user@127.0.0.1:844",
+            "http://127.0.0.1:844/admin/reload",
+            "http://127.0.0.1",
+            "http://127.0.0.1:0",
+        ] {
+            assert!(gateway_reload_addr(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]
