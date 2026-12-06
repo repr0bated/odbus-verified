@@ -1,0 +1,1 @@
+{"version":3,"file":"_layout.ts.js","names":[],"sources":["../../../../../src/routes/+layout.ts"],"sourcesContent":["// Static build: everything is rendered in the browser from the door.\nexport const prerender = true;\nexport const ssr = false;\n"],"mappings":";AACA,IAAa,YAAY;AACzB,IAAa,MAAM"}

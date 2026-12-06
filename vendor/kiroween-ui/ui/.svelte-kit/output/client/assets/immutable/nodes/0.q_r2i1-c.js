@@ -1,0 +1,1 @@
+import{t as e}from"../chunks/DK3Fl9T5.js";import{A as t,k as n,w as r,z as i}from"../chunks/zkiHyP-T.js";var a=e({prerender:()=>!0,ssr:()=>!1});function o(e,a){var o=t(),s=i(o);r(s,()=>a.children),n(e,o)}export{o as component,a as universal};

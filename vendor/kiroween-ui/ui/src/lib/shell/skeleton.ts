@@ -1,87 +1,38 @@
-/** The page skeleton and the surface list, read from chat_router's sealed `ui_surfaces`. The UI only
- * lays out what the surfaces declare and sets the chat mode and model for the backend; it adds no
- * surfaces of its own. The built-in copy below is used only until the sealed list arrives; it
- * matches the sealed "Shell" surface in odbus-verified chat_router.rs. User changes stay in memory.
- *
- * There is no canvas. The chatbot fills the window and what it renders is its own background; the
- * conversation sits over it. */
+/** The page skeleton: the default layout, read from the `purpose` of chat_router's sealed "Shell"
+ * ui_surface. The built-in copy below is used only until the resealed plugin delivers it; it
+ * matches odbus-verified e5d00f2. Changes the user makes stay in memory and are never stored. */
 import type { Spec } from '@json-render/svelte';
 
 export type Slot =
-  | { id: string; kind: 'chatbot'; fills: 'window'; surface: string }
-  | { id: string; kind: 'drawer'; edge: 'top'; open: boolean; height: number; surface: string }
-  | { id: string; kind: 'row'; edge: 'bottom'; render: 'chatbot' };
+  | { id: string; kind: 'canvas'; render: 'chatbot' }
+  | { id: string; kind: 'drawer'; edge: 'top' | 'bottom'; open: boolean; height: number; holds: 'model_mode' | 'chat' }
+  | { id: string; kind: 'row'; edge: 'bottom'; below?: string; render: 'chatbot' };
 
 export interface Skeleton {
-  skeleton: 2;
+  skeleton: 1;
   slots: Slot[];
 }
 
-export interface Surface {
-  path: string;
-  name: string;
-  schema: string;
-  purpose: string;
-}
-
 export const builtInSkeleton: Skeleton = {
-  skeleton: 2,
+  skeleton: 1,
   slots: [
-    { id: 'chatbot', kind: 'chatbot', fills: 'window', surface: '/chat' },
-    { id: 'picker', kind: 'drawer', edge: 'top', open: false, height: 0.3, surface: '/models' },
-    { id: 'nav', kind: 'row', edge: 'bottom', render: 'chatbot' }
+    { id: 'canvas', kind: 'canvas', render: 'chatbot' },
+    { id: 'picker', kind: 'drawer', edge: 'top', open: false, height: 0.3, holds: 'model_mode' },
+    { id: 'chat', kind: 'drawer', edge: 'bottom', open: false, height: 0.4, holds: 'chat' },
+    { id: 'nav', kind: 'row', edge: 'bottom', below: 'chat', render: 'chatbot' }
   ]
 };
 
-/** The surfaces the top bar links to, before the sealed list arrives. */
-export const builtInSurfaces: Surface[] = [
-  { path: '/chat', name: 'Chat', schema: 'chat_router.chat', purpose: '' },
-  { path: '/models', name: 'Models', schema: 'chat_router.providers', purpose: '' },
-  { path: '/grpc', name: 'gRPC', schema: 'plugin-service', purpose: '' }
-];
-
-function isSurface(s: unknown): s is Surface {
-  if (!s || typeof s !== 'object') return false;
-  const x = s as Record<string, unknown>;
-  return typeof x.path === 'string' && typeof x.name === 'string';
-}
-
-/** The sealed surfaces as a list (ListUiSurfaces result), or null if it isn't one. */
-export function surfacesFrom(surfaces: unknown): Surface[] | null {
-  if (!Array.isArray(surfaces)) return null;
-  const list = surfaces.filter(isSurface).map((s) => ({
-    path: s.path,
-    name: s.name,
-    schema: typeof s.schema === 'string' ? s.schema : '',
-    purpose: typeof s.purpose === 'string' ? s.purpose : ''
-  }));
-  return list.length ? list : null;
-}
-
-/** True when the surface's purpose says the door serves it as its own app (e.g. /compliance):
- * navigate with a full page load, not the client router. */
-export function servedByDoor(s: Surface): boolean {
-  if (!s.purpose.startsWith('{')) return false;
-  try {
-    return (JSON.parse(s.purpose) as { served_by?: unknown }).served_by === 'door';
-  } catch {
-    return false;
-  }
-}
-
-/** Surfaces a person navigates to: everything but the Shell skeleton itself. */
-export function pageSurfaces(list: Surface[]): Surface[] {
-  return list.filter((s) => s.path !== '/' && s.name !== 'Shell');
-}
-
-/** The Shell skeleton from the sealed surfaces, or null if it isn't there or isn't version 2. */
+/** The Shell skeleton from a ListUiSurfaces result, or null if it isn't there or isn't one. */
 export function skeletonFrom(surfaces: unknown): Skeleton | null {
-  const list = surfacesFrom(surfaces);
-  const shell = list?.find((s) => s.name === 'Shell');
-  if (!shell?.purpose) return null;
+  if (!Array.isArray(surfaces)) return null;
+  const shell = surfaces.find((s) => s && typeof s === 'object' && (s as { name?: unknown }).name === 'Shell') as
+    | { purpose?: unknown }
+    | undefined;
+  if (typeof shell?.purpose !== 'string') return null;
   try {
     const parsed = JSON.parse(shell.purpose) as Skeleton;
-    return parsed?.skeleton === 2 && Array.isArray(parsed.slots) ? parsed : null;
+    return parsed?.skeleton === 1 && Array.isArray(parsed.slots) ? parsed : null;
   } catch {
     return null;
   }
@@ -104,8 +55,11 @@ export interface Picker {
 
 /** The picker declared by the sealed Models surface's purpose, or null if absent or not version 1. */
 export function pickerFrom(surfaces: unknown): Picker | null {
-  const models = surfacesFrom(surfaces)?.find((s) => s.path === '/models');
-  if (!models?.purpose.startsWith('{')) return null;
+  if (!Array.isArray(surfaces)) return null;
+  const models = surfaces.find((s) => s && typeof s === 'object' && (s as { path?: unknown }).path === '/models') as
+    | { purpose?: unknown }
+    | undefined;
+  if (typeof models?.purpose !== 'string' || !models.purpose.startsWith('{')) return null;
   try {
     const parsed = JSON.parse(models.purpose) as Picker;
     return parsed?.picker === 1 && Array.isArray(parsed.properties) ? parsed : null;
@@ -129,15 +83,15 @@ export function atPointer(value: unknown, pointer: string): unknown {
   }, value);
 }
 
-type FlatSpec ={ root: string; elements: Record<string, { children?: string[] } & Record<string, unknown>> };
+type FlatSpec = { root: string; elements: Record<string, { children?: string[] } & Record<string, unknown>> };
 
-/** Split one chatbot spec: an element keyed by a chatbot-rendered slot id (the nav row) is that
- * slot's view; everything else is the chatbot's own background. */
-export function splitSpec(spec: Spec | null, slotIds: string[]): { chatbot: Spec | null; slots: Record<string, Spec> } {
+/** Split one chatbot spec across slots: an element keyed by a chatbot-rendered slot id (other
+ * than the canvas) is that slot's view; everything else stays on the canvas. */
+export function splitSpec(spec: Spec | null, slotIds: string[]): { canvas: Spec | null; slots: Record<string, Spec> } {
   const flat = spec as unknown as FlatSpec | null;
-  if (!flat?.elements || typeof flat.root !== 'string') return { chatbot: spec, slots: {} };
+  if (!flat?.elements || typeof flat.root !== 'string') return { canvas: spec, slots: {} };
   const taken = slotIds.filter((id) => id in flat.elements && id !== flat.root);
-  if (!taken.length) return { chatbot: spec, slots: {} };
+  if (!taken.length) return { canvas: spec, slots: {} };
   const slots = Object.fromEntries(taken.map((id) => [id, { ...flat, root: id } as unknown as Spec]));
   const elements = Object.fromEntries(
     Object.entries(flat.elements).map(([k, el]) => [
@@ -145,5 +99,5 @@ export function splitSpec(spec: Spec | null, slotIds: string[]): { chatbot: Spec
       Array.isArray(el.children) ? { ...el, children: el.children.filter((c) => !taken.includes(c)) } : el
     ])
   );
-  return { chatbot: { ...flat, elements } as unknown as Spec, slots };
+  return { canvas: { ...flat, elements } as unknown as Spec, slots };
 }

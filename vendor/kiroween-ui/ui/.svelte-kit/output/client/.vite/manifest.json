@@ -1,0 +1,156 @@
+{
+  ".svelte-kit/generated/build/client-optimized/app.js": {
+    "file": "assets/immutable/entry/app.DVcC8_RF.js",
+    "name": "entry/app",
+    "src": ".svelte-kit/generated/build/client-optimized/app.js",
+    "isEntry": true,
+    "imports": [
+      "_DclECHGd.js"
+    ],
+    "dynamicImports": [
+      ".svelte-kit/generated/build/client-optimized/nodes/0.js",
+      ".svelte-kit/generated/build/client-optimized/nodes/1.js",
+      ".svelte-kit/generated/build/client-optimized/nodes/2.js",
+      ".svelte-kit/generated/build/client-optimized/nodes/3.js",
+      ".svelte-kit/generated/build/shared/error-template.js"
+    ]
+  },
+  ".svelte-kit/generated/build/client-optimized/nodes/0.js": {
+    "file": "assets/immutable/nodes/0.q_r2i1-c.js",
+    "name": "nodes/0",
+    "src": ".svelte-kit/generated/build/client-optimized/nodes/0.js",
+    "isEntry": true,
+    "imports": [
+      "_DK3Fl9T5.js",
+      "_zkiHyP-T.js"
+    ],
+    "css": [
+      "assets/immutable/assets/0.DlhODT5W.css"
+    ],
+    "assets": [
+      "assets/immutable/assets/Bangers-Regular.DN579fIx.ttf",
+      "assets/immutable/assets/ComicNeue-Regular.D0CInZzy.ttf",
+      "assets/immutable/assets/ComicNeue-Bold.nXe1ztkF.ttf"
+    ]
+  },
+  ".svelte-kit/generated/build/client-optimized/nodes/1.js": {
+    "file": "assets/immutable/nodes/1.MrzrtRZw.js",
+    "name": "nodes/1",
+    "src": ".svelte-kit/generated/build/client-optimized/nodes/1.js",
+    "isEntry": true,
+    "imports": [
+      "_zkiHyP-T.js",
+      "_D0PVhfYh.js"
+    ]
+  },
+  ".svelte-kit/generated/build/client-optimized/nodes/2.js": {
+    "file": "assets/immutable/nodes/2.CP7t0dkI.js",
+    "name": "nodes/2",
+    "src": ".svelte-kit/generated/build/client-optimized/nodes/2.js",
+    "isEntry": true,
+    "imports": [
+      "_zkiHyP-T.js",
+      "_CSsU0MHZ.js"
+    ],
+    "css": [
+      "assets/immutable/assets/2.CpmRcOa_.css"
+    ]
+  },
+  ".svelte-kit/generated/build/client-optimized/nodes/3.js": {
+    "file": "assets/immutable/nodes/3.CYoOsp8B.js",
+    "name": "nodes/3",
+    "src": ".svelte-kit/generated/build/client-optimized/nodes/3.js",
+    "isEntry": true,
+    "imports": [
+      "_zkiHyP-T.js",
+      "_CSsU0MHZ.js",
+      "node_modules/@sveltejs/kit/src/runtime/client/payload.js"
+    ],
+    "css": [
+      "assets/immutable/assets/3.C74Ve8hg.css"
+    ]
+  },
+  ".svelte-kit/generated/build/shared/error-template.js": {
+    "file": "assets/immutable/chunks/Beqi9dRN.js",
+    "name": "error-template",
+    "src": ".svelte-kit/generated/build/shared/error-template.js",
+    "isDynamicEntry": true
+  },
+  "_CSsU0MHZ.js": {
+    "file": "assets/immutable/chunks/CSsU0MHZ.js",
+    "name": "registry",
+    "imports": [
+      "_DK3Fl9T5.js",
+      "_zkiHyP-T.js"
+    ],
+    "css": [
+      "assets/immutable/assets/registry.CpmY-YSQ.css"
+    ]
+  },
+  "_D0PVhfYh.js": {
+    "file": "assets/immutable/chunks/D0PVhfYh.js",
+    "name": "client.svelte",
+    "imports": [
+      "_zkiHyP-T.js",
+      "node_modules/@sveltejs/kit/src/runtime/client/payload.js"
+    ]
+  },
+  "_DK3Fl9T5.js": {
+    "file": "assets/immutable/chunks/DK3Fl9T5.js",
+    "name": "rolldown-runtime"
+  },
+  "_DclECHGd.js": {
+    "file": "assets/immutable/chunks/DclECHGd.js",
+    "name": "preload-helper"
+  },
+  "_registry.CpmY-YSQ.css": {
+    "file": "assets/immutable/assets/registry.CpmY-YSQ.css",
+    "src": "_registry.CpmY-YSQ.css"
+  },
+  "_zkiHyP-T.js": {
+    "file": "assets/immutable/chunks/zkiHyP-T.js",
+    "name": "client"
+  },
+  "node_modules/@sveltejs/kit/src/runtime/client/client-entry.js": {
+    "file": "assets/immutable/chunks/DfQW63du.js",
+    "name": "client-entry",
+    "src": "node_modules/@sveltejs/kit/src/runtime/client/client-entry.js",
+    "isDynamicEntry": true,
+    "imports": [
+      "_zkiHyP-T.js",
+      "_D0PVhfYh.js",
+      "node_modules/@sveltejs/kit/src/runtime/client/payload.js"
+    ]
+  },
+  "node_modules/@sveltejs/kit/src/runtime/client/entry.js": {
+    "file": "assets/immutable/entry/start.DPBBH2oO.js",
+    "name": "entry/start",
+    "src": "node_modules/@sveltejs/kit/src/runtime/client/entry.js",
+    "isEntry": true,
+    "imports": [
+      "node_modules/@sveltejs/kit/src/runtime/client/payload.js",
+      "_DclECHGd.js"
+    ],
+    "dynamicImports": [
+      "node_modules/@sveltejs/kit/src/runtime/client/client-entry.js"
+    ]
+  },
+  "node_modules/@sveltejs/kit/src/runtime/client/payload.js": {
+    "file": "assets/immutable/entry/payload.DSmR2FwN.js",
+    "name": "entry/payload",
+    "src": "node_modules/@sveltejs/kit/src/runtime/client/payload.js",
+    "isEntry": true
+  },
+  "src/lib/comic/fonts/Bangers-Regular.ttf": {
+    "file": "assets/immutable/assets/Bangers-Regular.DN579fIx.ttf",
+    "src": "src/lib/comic/fonts/Bangers-Regular.ttf"
+  },
+  "src/lib/comic/fonts/ComicNeue-Bold.ttf": {
+    "file": "assets/immutable/assets/ComicNeue-Bold.nXe1ztkF.ttf",
+    "src": "src/lib/comic/fonts/ComicNeue-Bold.ttf"
+  },
+  "src/lib/comic/fonts/ComicNeue-Regular.ttf": {
+    "file": "assets/immutable/assets/ComicNeue-Regular.D0CInZzy.ttf",
+    "src": "src/lib/comic/fonts/ComicNeue-Regular.ttf"
+  }
+}
