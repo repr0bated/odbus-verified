@@ -1,0 +1,355 @@
+# Design Document — `zeroclaw-gateway-chat` — V1
+
+Status: DRAFT FOR OWNER REVIEW (2026-12-06). Implements
+`requirements.md` (owner answers of 2026-12-06 included). `tasks.md` follows
+approval of this design. Nothing here authorizes a seal, grant change, live
+config edit, restart or release.
+
+## Overview
+
+```
+browser (canvas = chat, AI SDK Chat + DefaultChatTransport)
+  │ POST /api/chat   (container door 127.0.0.1:8443, identity = container)
+  ▼
+container bridge door  ── one FUSE call ──►  operations/chat_sdk/Turn/call
+                                                 │ Runtime::call (identity)
+                                                 │ tracker Running → JEV(user msg)
+                                                 ▼
+host bridge  chat_sdk.Turn arm  ── ws://127.0.0.1:844/ws/chat?agent=<alias>&session_id=<derived>
+  ▲  frames → UI stream parts → chat_stream(operation) → door SSE          │
+  │                                                                       ▼
+  │                                                     ZeroClaw agent (no built-ins)
+  │                                                       provider (ZeroClaw's own)
+  │                                                       MCP client ──► http://127.0.0.1:<port>/identity-mcp/<agent>
+  └──────────── identity MCP endpoint (bridge) ◄──────────────────────────┘
+                 tools/call → Runtime::call (identity) → tracker → JEV(tool call)
+                 → execute in identity's container → receipt → result
+```
+
+One way in (`Runtime::call`), one provider connection (ZeroClaw), one record
+per turn (the tracker receipt in the snowball), one picker, one release.
+
+## D1. Gateway configuration (`gateway-config`, Req 1–2)
+
+### D1.1 Unpatched build
+- `vendor/threetched/build-threetched.sh`: delete `native_generation_patch`
+  (line 7), its apply step and `patches.native_generation_sha256` in the
+  manifest (line 239). Manifest `source.mode` becomes `"upstream"`.
+- Delete `vendor/threetched/patches/0001-native-stateless-lungs-admission.patch`
+  and the README section describing it.
+- `deploy/runit/threetched*/run` and `build-golden.sh` provenance checks:
+  accept the manifest without `patches`; refuse one that still has it.
+
+### D1.2 Runtime config (`deploy/config/threetched-runtime.toml`)
+```toml
+[gateway]
+host = "127.0.0.1"
+port = 844
+require_pairing = false
+allow_public_bind = false
+allow_remote_admin = false
+```
+- Bridge: remove `THREETCHED_RUNTIME_TOKEN` reads; `THREETCHED_RUNTIME_ENDPOINT`
+  stays (default `http://127.0.0.1:844`). The endpoint must parse to a
+  loopback address or the chat arm refuses (Req 1.4); reuse
+  `gateway_reload_addr`'s loopback check from `threetched.rs`.
+- Remove the token file from `/etc/op-dbus/secrets/` in the release's
+  activation notes (live change, owner step).
+
+### D1.3 Identity agent shape
+Written per identity (and per mode agent, A3) through the `threetched` plugin:
+```toml
+[agents.<alias>]
+model_provider = "<ref>"            # set by the picker (D6)
+skill_bundles = []
+mcp_bundles = ["id_<alias>"]
+risk_profile = "identity_mcp_only"
+
+[mcp_bundles.id_<alias>]
+servers = ["id_<alias>"]
+
+[[mcp.servers]]
+name = "id_<alias>"
+transport = "http"
+url = "http://127.0.0.1:<identity_mcp_port>/identity-mcp/<alias>"
+headers = { "x-opdbus-identity-mcp" = "<secret from /etc/op-dbus/secrets/identity-mcp-<alias>>" }
+tool_timeout_secs = 600
+
+[risk_profiles.identity_mcp_only]
+allowed_tools = ["__opdbus_no_builtin__"]   # sentinel: matches nothing built in
+excluded_tools = [ …every built-in and skill tool name… ]
+auto_approve = ["id_<alias>__*"]
+```
+- The excluded list is generated from the live gateway's `GET /api/tools`
+  for a scratch agent, so it tracks the pinned binary instead of a hand list.
+- `mcp.deferred_loading = true` globally (Req 4.5).
+- Verification (Req 2.4): `GET /api/tools?agent=<alias>` lists only
+  `id_<alias>__*`. Exact key names (`risk_profile`, `auto_approve` glob
+  syntax) are confirmed against `zeroclaw-config/src/schema.rs` in task 1
+  before anything is written.
+
+### D1.4 Config writes without a restart (Req 2.6)
+Today `threetched` `config.set` runs the CLI (writes the file only), then
+`POST /admin/reload`, which returns 503 on the standalone gateway, so the
+plugin restarts `threetched-gateway` (all agents drop in-flight turns).
+
+New path, inside `crates/op-plugins/src/state_plugins/threetched.rs`, for
+identity-agent keys only (`agents.<own alias>.*`, `mcp.servers` entry
+`id_<own alias>`, `mcp_bundles.id_<own alias>`): `PUT /api/config/prop`
+(`{path, value}`) on the loopback gateway, which saves to disk and swaps the
+in-memory config (`persist_and_swap`). `/ws/chat` clones the live config per
+connection (`ws.rs:336`), and the bridge opens one connection per turn, so
+the next turn uses it. Other keys keep the current CLI + restart path.
+
+Risk: ZeroClaw's reload banner says provider subsystems may need re-init.
+Task 1 checks on a scratch agent that a `model_provider` change shows in the
+next turn's `done.provider/model`. If it does not, the picker falls back to
+the restart path and the requirement is reopened with the owner.
+
+## D2. Chat turn (`gateway-chat`, Req 3)
+
+### D2.1 Method
+`chat_sdk` gets one bridge method through `SdkCliKind.bridge_methods`
+(`sdk_cli.rs:72`), so it is sealed with the plugin and served by the bridge,
+not the CLI:
+
+`chat_sdk.Turn`
+- input: `{ chat_id: string (uuid), mode: ChatMode, message: string }`
+  (`deny_unknown_fields`; max message length from the schema)
+- output: `{ text: string, model: string, provider: string,
+  input_tokens: u64, output_tokens: u64, tool_calls: u32,
+  status: "complete" | "aborted" | "refused" | "error" }`
+- side effect: `External` (provider egress), capability
+  `cap.software.chat-sdk.turn@v1`, observation `obs.service.chat-sdk.turn@v1`.
+
+### D2.2 Door
+`container_ui_door.rs` `chat_turn` (line 777): replace the
+`ai_sdk.generateText` call with `call_mounted("chat_sdk","Turn",{chat_id,
+mode, message})`, where `message` is the text of the last user UIMessage
+and `chat_id` is the AI SDK chat `id`. Earlier messages in the request are
+ignored. `mode` comes from the picker selection in the request body.
+
+### D2.3 Bridge arm
+`runtime_chat.rs`: a `"chat_sdk"` arm for `Turn` (the CLI path keeps the
+discovered methods). Steps:
+1. `alias = chat_agent_alias(ctx, mode)` with the `chat_router` reads
+   removed (agent existence is read from the gateway's
+   `GET /api/config/prop?path=agents.<alias>`).
+2. `session_id = "op-" + uuid_v5(NAMESPACE_OPDBUS_CHAT, identity_id ‖ chat_id)`
+   — deterministic, nothing stored (Req 3.3).
+3. JEV admits the user message (D4) before connecting.
+4. Connect `ws://127.0.0.1:844/ws/chat?agent=<alias>&session_id=<id>`
+   with subprotocol `zeroclaw.v1` (tokio-tungstenite, already a dependency).
+   Wait for `session_start`; send `{"type":"message","content":message}`.
+5. Map frames to `chat_stream` events (D2.4) until `done`, `error` or
+   `aborted`. Return the output; the tracker writes the receipt.
+
+New file `crates/op-grpc-bridge/src/gateway_chat.rs` holds the client and the
+frame mapping; `runtime_chat.rs` only dispatches to it.
+
+### D2.4 Streaming through 3tchedFS
+`chat_stream.rs` today carries text (`delta`) plus step markers. It becomes
+a buffer of typed UI message stream parts:
+
+| Frame | Part |
+|---|---|
+| `chunk{content}` | `text-delta` |
+| `thinking{content}` | `reasoning-delta` |
+| `tool_call{id,name,args}` | `tool-input-available` `{toolCallId:id, toolName:name, input:args, dynamic:true, providerExecuted:true}` |
+| `tool_result{id,output}` | `tool-output-available` |
+| `done{…}` | `finish` with `messageMetadata {model, provider, input_tokens, output_tokens}` |
+| `error{code}` | `error` with a fixed user-safe text per code (Req 3.6) |
+| `aborted` | `abort` |
+| `approval_request{request_id,tool}` | send `approval_response{decision:"deny"}`; emit `error` "unexpected approval request for <tool>" (Req 3.7) |
+| `plan`, `history_trimmed` | dropped |
+
+The door's `/api/chat` SSE reads the same buffer it reads today, so tokens
+keep flowing through the mount. Fenced spec handling is in D7.
+
+### D2.5 Cancellation
+Door: when the SSE body is dropped, the door cancels the FUSE call (existing
+cancel path). Bridge arm: on cancel, close the WebSocket; status `aborted`;
+the tracker records an aborted receipt (Req 3.8).
+
+### D2.6 No new records
+No turn table, cursor or session map. The receipt (tracker
+`ReceiptCompleted` → snowball append) is the record. Personal mode is
+filtered where it is today (Req 3.9–3.10).
+
+## D3. Identity MCP endpoint (`identity-mcp`, Req 4–5)
+
+### D3.1 Where it runs
+A new Axum listener in the host bridge on `127.0.0.1:<port>` (port from
+`/etc/op-dbus/env/OP_IDENTITY_MCP_LISTEN`, default `127.0.0.1:8445`), route
+`POST /identity-mcp/:alias`. Not on the 8090 door, not on the container door.
+New file `crates/op-grpc-bridge/src/identity_mcp.rs`. It does not reuse the
+retired `mcp_frontend.rs` (4829 lines, MutationEngine dispatch, external
+clients); `mcp_frontend.rs` is left as is and is out of scope.
+
+### D3.2 Protocol
+Streamable HTTP, JSON responses only (no SSE stream needed). Methods:
+`initialize` (answer the client's `2024-11-05`), `notifications/initialized`,
+`tools/list`, `tools/call`, `resources/list`, `resources/read`, `ping`.
+Anything else: JSON-RPC `-32601`. Implementation with `rmcp` 3.5 (already in
+`Cargo.lock` via `_3tched-fs`) if its server side fits Axum without a second
+listener; otherwise a small hand-written JSON-RPC handler.
+
+### D3.3 Authentication and identity
+- Header `x-opdbus-identity-mcp` compared in constant time with
+  `/etc/op-dbus/secrets/identity-mcp-<alias>` (32 random bytes, hex). Wrong or
+  missing → HTTP 401, nothing else read.
+- `:alias` → identity: the same mapping `chat_agent_alias` uses, in reverse
+  (`subsidiary_<uuid>` → that subsidiary; mode agents → the owner identity).
+- The secret is created once, at identity provisioning, by the host
+  provisioner, together with the agent entry (D1.3).
+
+### D3.4 Tool list
+- Source: the sealed catalog's methods for which the identity holds a grant
+  (`load_capability_grants`), read with `read_manifest_pinned_catalog`.
+- Name: `<plugin>__<method>` with `.`→`_` escaping as `_2e`; reversible
+  (Req 4.4). ZeroClaw prefixes `id_<alias>__`.
+- `inputSchema`: the method's sealed input schema, unchanged.
+- `chat_sdk.Turn` and `threetched` config writes are excluded (no recursion,
+  no self-reconfiguration from inside a turn).
+
+### D3.5 Tool call
+1. Decode name → `(plugin, method)`; unknown → tool error, no effect.
+2. Find the identity's admitted `Running` `chat_sdk.Turn` in the tracker
+   (Req 5.2). None → tool error `no running chat turn`, refusal recorded.
+3. JEV admits the call (D4). Refused → tool error with JEV's reason.
+4. `Runtime::call` as the identity, parent = that turn's operation, through
+   the identity's own mount (`operations/<plugin>/<method>/call`), executed
+   in the identity's container.
+5. Result = the receipt's result as MCP `content` (`text` JSON). Uncertain
+   outcome → `isError:true`, `outcome_unknown`, no retry (Req 5.4).
+
+### D3.6 Resources (Req 4.6)
+- `opdbus://ui/catalog` — the active json-render catalog (component list and
+  props) from the sealed UI catalog the door already serves (`/api/schema`).
+- `opdbus://chat/system-prompt` — `/etc/op-dbus/chatbot-system-prompt.md`.
+Both listed in the server's `pinned_resources` so ZeroClaw puts them in the
+agent's context.
+
+## D4. JEV gate (`jev-gate`, Req 6)
+
+One function, `jev::admit(ctx, subject, text) -> Admit | Refuse(reason)`,
+called in-process (as `sdk-plugins-20261203` already does with
+`jev::dispatch`) at two points: D2.3 step 3 (user message) and D3.5 step 3
+(tool call: plugin, method, arguments). No final-answer check. The existing
+`admit_answer` call after generation is removed. JEV's prompt is limited to
+"appropriate, authorized, safe → admit/refuse + reason".
+
+## D5. Picker surface (`picker-surface`, Req 7)
+
+### D5.1 Declaration
+`threetched`'s sealed schema gains a `ui_surfaces` entry (the `UiSurface`
+shape from `llm_projection.rs:250`: path, name, schema, purpose) named
+`chat.picker`, plus three bridge methods (bridge-served, like D2.1):
+
+| Method | Input | Output | Effect |
+|---|---|---|---|
+| `PickerOptions` | `{}` | `{modes:[{id,label}], providers:[{ref,label,models:[…]}]}` | Read |
+| `PickerSelection` | `{mode}` | `{mode, provider, model}` | Read |
+| `PickerSelect` | `{mode, provider, model}` | `{mode, provider, model}` | Write (own agent only) |
+
+- `modes`: the declared `ChatMode` values the caller may use.
+- `providers`/`models`: ZeroClaw `providers.models` through the gateway's
+  `GET /api/config/prop`.
+- `PickerSelect`: resolves the caller's own alias for `mode`, writes
+  `agents.<alias>.model_provider` / model with D1.4. Refuses another alias and
+  any shared `providers.*` key (Req 7.3). Skips the write when the value is
+  already selected.
+
+### D5.2 UI
+`vendor/kiroween-ui/ui/src/lib/shell/ModelModePicker.svelte` and
+`app/session.ts` read `threetched.PickerOptions` / `PickerSelection` and call
+`PickerSelect`; every `chat_router` call is removed. The selected `mode` goes
+in the `/api/chat` body (D2.2).
+
+## D6. Chat UI (`chat-ui`, Req 8)
+
+- `ChatPanel.svelte`: `Chat` + `DefaultChatTransport('/api/chat')`; body
+  `{ id, messages, mode }` (the door reads only the last user message).
+- Specs: the bridge emits text; the door's SSE writer runs the
+  fenced-spec transform (port of json-render's `createJsonRenderTransform`:
+  lines inside a fenced `spec` block are JSON patches → `data-spec` parts;
+  everything else passes through). Doing it in the door keeps one stream
+  format for every client. The UI keeps `buildSpecFromParts`.
+- Tool parts render from `tool-input-available` / `tool-output-available`.
+- Regenerate/edit/branch controls removed.
+
+## D7. `chat_router` removal (`chat-router-removal`, Req 9)
+
+Removed (task list carries the full inventory from `rg -l chat_router`, 117
+files at last count):
+- `crates/op-plugins/src/state_plugins/chat_router*.rs` and registration.
+- `crates/op-grpc-bridge/src/{chat_router_runtime,chat_router_generation,
+  generation_runtime,runtime_chat_generations,runtime_agent_provider}.rs`,
+  `generation_jobs_tests.rs`, the `chat_router` arms in `runtime_chat.rs`,
+  `sdk_model_reply`, `native_client`, `__opdbus_need_model` handling.
+- op-web `chat_router` handlers and routes.
+- UI calls in `vendor/kiroween-ui/ui`.
+- `tools/ai-sdk-cli` provider wiring (`createOpenAICompatible` → `:844/v1`).
+Reseal: `seal-plugins <new-catalog-dir>`, review the removal list
+(`chat_router` only, plus any plugin ids the build legitimately drops),
+keep the current catalog copy, then the normal release.
+
+## Error handling
+
+| Case | Result |
+|---|---|
+| Gateway not on loopback / unreachable | turn `error`, before effect |
+| No agent for alias | turn `error` "no agent for this mode", before effect |
+| JEV refuses user message | turn `refused`, no gateway connection |
+| ZeroClaw `error` frame | turn `error`, fixed text per code |
+| Browser cancels | WebSocket closed, turn `aborted` |
+| MCP call without running turn | tool error, refusal recorded, no effect |
+| MCP call refused by JEV | tool error with reason, no effect |
+| MCP call outcome unknown | `isError`, `outcome_unknown`, no retry |
+
+## Testing (run only on owner request, per AGENTS.md)
+
+- Unit: frame→part mapping table (D2.4); session id derivation; tool-name
+  escaping round trip; MCP auth (wrong/missing header); "no running turn"
+  refusal; picker refuses another alias.
+- Integration against a scratch ZeroClaw on loopback (disposable config dir):
+  tool-less agent's `/api/tools`; one turn with one MCP tool call; a
+  `model_provider` change visible in the next `done` without restart.
+- Live acceptance after release: success criteria 1–7 in `requirements.md`.
+
+## File changes summary
+
+| File | Change |
+|---|---|
+| `vendor/threetched/build-threetched.sh`, `patches/0001-…`, `README.md` | remove patch |
+| `deploy/config/threetched-runtime.toml` | `require_pairing=false`, deferred MCP loading |
+| `deploy/runit/threetched*/run`, `deploy/lib/golden/build-golden.sh` | manifest without patches |
+| `crates/op-grpc-bridge/src/gateway_chat.rs` | new: `/ws/chat` client + frame mapping |
+| `crates/op-grpc-bridge/src/identity_mcp.rs` | new: per-identity MCP endpoint |
+| `crates/op-grpc-bridge/src/chat_stream.rs` | typed UI parts |
+| `crates/op-grpc-bridge/src/container_ui_door.rs` | `chat_sdk.Turn`; spec transform |
+| `crates/op-grpc-bridge/src/runtime_chat.rs` | `chat_sdk.Turn` arm; chat_router arms removed; JEV points |
+| `crates/op-plugins/src/state_plugins/chat_sdk.rs` | `Turn` bridge method |
+| `crates/op-plugins/src/state_plugins/threetched.rs` | picker methods + surface; `PUT /api/config/prop` path |
+| `crates/op-plugins/src/state_plugins/chat_router*.rs` and the D7 list | removed |
+| `vendor/kiroween-ui/ui/src/lib/{app/ChatPanel.svelte,app/session.ts,shell/ModelModePicker.svelte}` | Turn body, picker, no chat_router |
+
+## Security considerations
+
+- The gateway has no token; its trust boundary is host loopback. A host
+  process could drive any agent, but every tool reaches the system only
+  through the identity MCP endpoint, which requires the identity's running,
+  admitted turn (D3.5) and JEV — the turn is opened only through the door's
+  WireGuard/OIA1/SID1 admission.
+- MCP endpoint: loopback only, per-identity secret, constant-time compare,
+  grants re-read per call, no external clients.
+- Provider error bodies never reach the UI (D2.4).
+- No provider secrets in the bridge after D7.
+
+## Decisions for the owner in this design
+
+1. Identity MCP listener `127.0.0.1:8445` (new loopback port).
+2. New capabilities: `cap.software.chat-sdk.turn@v1`, and read/write caps for
+   the three picker methods; a grant change is needed for every identity
+   that chats.
+3. Fenced-spec transform in the container door (Rust) rather than in the UI.

@@ -1,7 +1,7 @@
 # Requirements Document — Chat through the ZeroClaw gateway, tools through a per-identity MCP endpoint — V1
 
-Status: DRAFT FOR OWNER REVIEW (2026-12-06). Requirements only. `design.md`
-and `tasks.md` follow after approval. Nothing here authorizes a seal, reseal,
+Status: REQUIREMENTS ANSWERED BY OWNER (2026-12-06); `design.md` drafted for
+review, `tasks.md` follows its approval. Nothing here authorizes a seal, reseal,
 grant change, live config edit, service restart or release.
 
 Spec id: `zeroclaw-gateway-chat`
@@ -150,8 +150,10 @@ tools, so that nothing runs on the host on my behalf.
    only `<server>__<tool>` names from its own endpoint. This is the check
    that a tool-less agent builds and runs.
 5. Agent and MCP entries SHALL be written through the sealed `threetched`
-   plugin's config methods and applied with the gateway's reload, never by
-   editing the config file by hand.
+   plugin's config methods, never by editing the config file by hand.
+6. A config write for one identity (agent, MCP entry, provider/model
+   selection) SHALL NOT restart the shared gateway or drop another
+   identity's in-flight turn.
 
 ### Requirement 3: Bridge as a `/ws/chat` client (`gateway-chat`)
 
@@ -161,7 +163,8 @@ tokens appearing as they are generated, so that chat feels live.
 #### Acceptance Criteria
 
 1. WHEN the door receives `POST /api/chat` THEN it SHALL make exactly one
-   sealed chat-turn call through the identity's 3tchedFS mount, entering
+   sealed chat-turn call, a method on the `chat_sdk` plugin (owner,
+   2026-12-06), through the identity's 3tchedFS mount, entering
    `Runtime::call` as that identity. No other path SHALL start a turn.
 2. The bridge SHALL resolve the agent alias from the verified identity and the
    selected mode (A3). The client SHALL NOT be able to name an agent.
@@ -247,8 +250,10 @@ is appropriate, authorized and safe.
 
 #### Acceptance Criteria
 
-1. JEV SHALL check the user message before the turn reaches the gateway, each
-   tool call before it executes, and the final answer.
+1. JEV SHALL check the user message before the turn reaches the gateway and
+   each tool call before it executes. There is no check of the final answer
+   after it has streamed (owner, 2026-12-06: "what is the point of checking
+   if it is after?").
 2. JEV's verdict SHALL be admit or refuse, with a reason. JEV SHALL NOT grade
    answer quality, choose a model or provider, rewrite content, or steer the
    tool loop.
@@ -264,8 +269,8 @@ pickers the schema declares, so that the UI never invents its own options.
 
 #### Acceptance Criteria
 
-1. The pickers SHALL be declared as a UI surface in a sealed plugin schema
-   that survives `chat_router` removal. Every option and setter SHALL be a
+1. The pickers SHALL be declared as a UI surface in the sealed `threetched`
+   plugin schema (owner, 2026-12-06). There SHALL be exactly one picker. Every option and setter SHALL be a
    declared method.
 2. Providers and models SHALL be read from ZeroClaw's own config
    (`providers.models`) through the sealed `threetched` plugin.
@@ -315,6 +320,9 @@ chat path and one provider connection.
    SHALL call a provider outside ZeroClaw.
 5. WHEN the release is activated THEN the live and persisted catalogs SHALL
    match and contain no `chat_router` blob.
+6. There SHALL be one release path, the normal release. The Duet picker
+   deploy and its `chat_router` pin `50623d1e…` are retired (owner,
+   2026-12-06: "there should only be one").
 
 ## Success criteria
 
@@ -362,18 +370,20 @@ and personal-mode exclusion.
 - An MCP server inside the container. Needs the OpenFlow container route,
   which is not built.
 
-## Open questions
+## Open questions — answered 2026-12-06
 
-1. Which sealed method carries a chat turn: a method on the existing
-   `chat_sdk` plugin, or a new one? (The current turn is
-   `ai_sdk.generateText`, whose `__opdbus_need_model` loop goes away.)
-2. Which plugin's schema declares the picker surface once `chat_router` is
-   gone: `threetched`, `chat_sdk`, or `project` (which owns chat modes)?
-3. JEV and streaming: the final answer is shown while it streams. Should a
-   JEV refusal of the final answer retract what was shown, or hold the answer
-   until JEV admits it?
-4. Gateway reload: with `allow_remote_admin = false` and pairing off, is
-   `POST /admin/reload` from loopback enough, or does a new agent need a
-   gateway restart?
-5. Duet: the Duet picker deploy pins `chat_router` hash `50623d1e…`.
-   Confirm it is retired with this release.
+1. Chat-turn method: a method on `chat_sdk`.
+2. Picker surface: the `threetched` plugin schema.
+3. JEV on the final answer: dropped; checking after it streamed has no point.
+   JEV checks the user message and each tool call before effect.
+4. Gateway reload: owner did not know. Source answer (ZeroClaw v0.8.4): the
+   live service is `threetched gateway start` (standalone), so
+   `POST /admin/reload` returns 503 and today's `threetched` plugin restarts
+   `threetched-gateway`, dropping every agent's in-flight turn for about a
+   second (commit `3fce3fad`). The gateway's own `PUT /api/config/prop`
+   saves to disk and swaps the in-memory config with no restart
+   (`api_config.rs` `persist_and_swap`), and `/ws/chat` builds its agent from
+   the live config per connection (`ws.rs:336`). Requirement 2.6 follows; the
+   design uses that path. Whether provider changes apply without a subsystem
+   re-init is checked on a test agent first.
+5. One release path and one picker; Duet retired.
