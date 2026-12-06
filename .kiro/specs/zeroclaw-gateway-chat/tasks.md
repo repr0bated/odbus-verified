@@ -139,6 +139,11 @@ Rules for every task:
   - Output: a table in `design.md` D7 — method → callers (graph and source) →
     destination (`threetched`, ZeroClaw native, or dropped with reason).
     Anything with a live caller and no destination blocks task 12.
+  - Also inventory `cron_gateway.rs` / `cron_observer.rs`: the cron plugin
+    reaches ZeroClaw through `ChatRouterRuntimeClient` and its bearer token,
+    so it needs a new gateway client before removal (found 2026-12-06).
+  - Graph freshness comes from `.kiro/specs/system-graph-refresh/`
+    (automated refresh as the control-plane chatbot); run 11a after it.
   - Known constraint (2026-12-06): writing `operations/cozo/*/call` on the
     host view `/run/mounts/3tchedFS` as `jeremy` returns `EACCES` even though
     the file is mode `rw` for `jeremy`; the call must be made from an admitted
