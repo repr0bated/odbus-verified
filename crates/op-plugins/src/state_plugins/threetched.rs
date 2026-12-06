@@ -324,9 +324,11 @@ impl StatePlugin for ThreetchedPlugin {
         VERSION
     }
     fn schema(&self) -> Option<PluginSchema> {
-        // config.list and config.set are how a container's picker reads and
-        // binds its own ZeroClaw profile. Every other discovered command stays
-        // off the subsidiary purpose; a grant alone cannot admit it.
+        // The picker (owner, 2026-12-04): a subsidiary may list the model
+        // profiles and read or set its own agent's `model_provider`; the host
+        // scopes those calls to the caller's own agent (`runtime_chat`). Every
+        // other discovered command stays off the subsidiary purpose; a grant
+        // alone cannot admit it.
         let allowed = subsidiary_config_capabilities();
         Some(threetched_schema().subsidiary(move |capability| {
             allowed.iter().any(|item| item == capability)
@@ -508,8 +510,8 @@ fn prepare_command(method: &str, value: &Value, source: &ThreetchedState) -> Res
     Ok(command)
 }
 
-fn subsidiary_config_capabilities() -> [String; 2] {
-    ["config.list", "config.set"].map(|method| command_policy(method).0)
+fn subsidiary_config_capabilities() -> [String; 3] {
+    ["config.get", "config.list", "config.set"].map(|method| command_policy(method).0)
 }
 
 /// `config.set` and `config.patch` write the file and leave the gateway's
@@ -596,7 +598,7 @@ fn gateway_reload_addr(endpoint: &str) -> Result<std::net::SocketAddr> {
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GatewayRefresh {
     /// The running gateway applied the file in place.
     Reloaded,
@@ -986,6 +988,7 @@ esac
     #[test]
     fn subsidiaries_may_list_and_set_zeroclaw_config_only() {
         let allowed = subsidiary_config_capabilities();
+        assert!(allowed.contains(&command_policy("config.get").0));
         assert!(allowed.contains(&command_policy("config.list").0));
         assert!(allowed.contains(&command_policy("config.set").0));
         assert!(!allowed.contains(&command_policy("config.patch").0));

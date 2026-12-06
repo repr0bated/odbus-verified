@@ -6,23 +6,21 @@
 @font-face { font-family: 'Comic Neue'; src: url('./fonts/ComicNeue-Bold.ttf') format('truetype'); font-weight: 700; font-display: swap; }
 /* 1960s comic pop art, drawn for this project: Ben-Day dots, thick black outlines,
    flat colors on white. No copied artworks, characters, logos or lettering.
-   Palette: BIG WAVE (blues and cyan • Ben-Day waves) from the pop-art mockup
-   themes.ts id 'wave' (primary #0055FF, secondary #00D4FF, accent #FFE600, bg #F0F8FF).
-   Token names are kept so components don't change: --pop-red is the primary blue,
-   --pop-yellow is the yellow accent, --pop-blue is the cyan secondary. */
+   Palette: blue, yellow and dark navy on a pale blue-white paper (owner's choice, 2026-12-04).
+   The token names are kept so components don't change: --pop-red is the main blue, --pop-blue
+   is the dark navy accent. */
 :root {
   --ink: #141414;
-  --paper: #f0f8ff;
-  --pop-red: #0055ff;
-  --pop-yellow: #ffe600;
-  --pop-blue: #00d4ff;
+  --paper: #f7faff;
+  --pop-red: #1f5fd6;
+  --pop-yellow: #ffd60a;
+  --pop-blue: #0b1f4d;
   --outline: 4px solid var(--ink);
   --dot-size: 7px;
   --font-display: 'Bangers', 'Impact', 'Arial Black', system-ui, sans-serif;
   --font-body: 'Comic Neue', 'Trebuchet MS', system-ui, sans-serif;
 }
 .ben-day {
-  /* Default dots use primary blue on alice-blue paper; .blue/.yellow swap the ink. */
   background-color: var(--paper);
   background-image: radial-gradient(var(--dot-color, var(--pop-red)) 28%, transparent 30%);
   background-size: var(--dot-size) var(--dot-size);
@@ -47,7 +45,7 @@ body {
   background: var(--paper);
   font-family: var(--font-body);
 }
-/* Keyboard focus: dashed primary blue so it stays visible on the light paper. */
+/* Keyboard focus stays visible on every control, in the same ink as the outlines. */
 :focus-visible { outline: 3px dashed var(--pop-red); outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }

@@ -1,29 +1,24 @@
 <script lang="ts">
-  // The chat, as the AI SDK Chat class over the mounted ai_sdk.generateText method.
-  // Views travel as data-spec parts and become the chatbot's own background (there is no canvas);
-  // text shows in speech balloons.
+  // The chat: the AI SDK Chat class over this container's door (POST /api/chat, the SDK's own UI
+  // message stream). Canvas patches arrive as json-render spec parts and go to the canvas.
   import { Chat } from '@ai-sdk/svelte';
+  import { DefaultChatTransport, convertToModelMessages } from 'ai';
   import { buildSpecFromParts, getTextFromParts, type Spec } from '@json-render/svelte';
-  import { ChatDeliveryUnconfirmed, doorChatTransport } from '../chat/transport';
-  import { chatbotStateStream, isStateChunk, type StateChunk } from '../chat/state-stream';
   import type { Session } from './session';
 
-  let { session, onview, onstate = () => {}, incoming = null }: { session: Session; onview: (spec: Spec) => void; onstate?: (chunk: StateChunk) => void; incoming?: { id: number; text: string } | null } = $props();
-  let lastIncoming = 0;
+  let { session, onview }: { session: Session; onview: (spec: Spec | null) => void } = $props();
+  /** The model string sent before the picker has read this container's ZeroClaw binding. */
+  const AGENT_ROUTE = 'zeroclaw-agent';
 
   // svelte-ignore state_referenced_locally
-  // The chatbot is one continuous turn: live state rides in it as transient data-state chunks
-  // (in an open message turn via onData, between turns via onState), so the chat stays one unit.
   const chat = new Chat({
-    transport: doorChatTransport({
-      call: (p, m, a) => session.call(p, m, a),
-      model: () => session.model,
-      state: chatbotStateStream(session),
-      onState: (c) => onstate(c)
-    }),
-    onData: (part) => {
-      if (isStateChunk(part)) onstate(part);
-    }
+    transport: new DefaultChatTransport({
+      api: '/api/chat',
+      credentials: 'omit',
+      prepareSendMessagesRequest: async ({ messages }) => ({
+        body: { model: session.model ?? AGENT_ROUTE, messages: await convertToModelMessages(messages) }
+      })
+    })
   });
   let text = $state('');
 
@@ -32,13 +27,6 @@
     if (last?.role === 'assistant') {
       const spec = buildSpecFromParts(last.parts as never);
       if (spec) onview(spec);
-    }
-  });
-
-  $effect(() => {
-    if (incoming && incoming.id !== lastIncoming) {
-      lastIncoming = incoming.id;
-      void chat.sendMessage({ text: incoming.text });
     }
   });
 
@@ -60,9 +48,7 @@
   </ol>
   {#if chat.status === 'submitted' || chat.status === 'streaming'}<p class="display busy" role="status">On it!</p>{/if}
   {#if chat.error}
-    <p class="err" role="alert">
-      {chat.error instanceof ChatDeliveryUnconfirmed ? chat.error.message : 'The chat request failed.'}
-    </p>
+    <p class="err" role="alert">{chat.error.message || 'The chat request failed.'}</p>
   {/if}
   <form onsubmit={(e) => { e.preventDefault(); send(); }}>
     <textarea bind:value={text} rows="1" aria-label="Message" placeholder="Type your question…"

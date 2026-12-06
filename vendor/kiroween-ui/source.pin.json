@@ -4,8 +4,8 @@
   "source": {
     "repo_url": "https://github.com/repr0bated/subsidiary",
     "branch": "main",
-    "commit": "efd7dbfc6fe83fa779ded22f7d84d2050b6396ae",
-    "commit_date": "2026-11-28T21:38:43-05:00",
+    "commit": "59545f66abcefddc59f33cff81566f8c5db3a756",
+    "commit_date": "2026-12-05T21:26:08-05:00",
     "vps_checkout": "/srv/git/kiroween"
   },
   "lineage": {

@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { Session, isRetryable } from './session';
+import { describe, expect, it, vi } from 'vitest';
+import { Session, ZEROCLAW, isRetryable } from './session';
 import type { Door, Receipt } from '../door/types';
 import type { Frame } from '../state/reducer';
 
@@ -57,109 +57,74 @@ describe('session', () => {
     expect(isRetryable(new Error('proof expired'))).toBe(true);
   });
 
-  it('submits only the selected values to the exchange point', async () => {
-    const { door, calls } = fakeDoor();
-    const selections: unknown[] = [];
-    const s = new Session(door, async function* () {}, async (selection) => {
-      selections.push(selection);
-      return { success: true };
-    });
-    await s.selectContext('accountability');
-    await s.setSelection('p', 'm');
-    expect(selections).toEqual([{ mode: 'accountability' }, { provider_id: 'p', model_id: 'm' }]);
-    expect(s.model).toBe('m');
-    expect(calls).toEqual([]);
-  });
-
-  it('reads offered modes from the exchange-point schema without probing resolve_context', async () => {
-    const { door, calls } = fakeDoor();
-    const s = new Session(door, async function* () {}, async () => ({ success: true }), async () => ({
-      success: true,
-      modes: {
-        allowed: ['control_plane', 'ui_render'],
-        default: 'control_plane',
-        current: { mode: 'ui_render' },
-        registry: [
-          { id: 'control_plane', label: 'Admin', authority_scope: 'container', recording_plugin: 'ctl_plane_chatbot', combines_personal: true },
-          { id: 'ui_render', label: 'Render a view', authority_scope: 'identity', recording_plugin: null, combines_personal: false }
-        ]
-      }
-    }));
-    const schema = await s.readExchange();
-    expect(schema.modes?.allowed).toEqual(['control_plane', 'ui_render']);
-    expect(schema.modes?.registry?.[0].label).toBe('Admin');
-    expect(calls).toEqual([]);
-  });
 });
 
 describe('picker through the mount', () => {
-  const purpose = JSON.stringify({
-    picker: 1,
-    properties: [
-      { name: 'mode', read: 'project.get_context#/mode', allowed: 'project.get_context#/allowed_modes', set: 'project.select_context' },
-      { name: 'project', read: 'project.get_context#/project_id', set: 'project.select_context' },
-      { name: 'provider', read: 'chat_router.GetState#/state/selected_provider', set: 'chat_router.SetSelection' },
-      { name: 'model', read: 'chat_router.GetState#/state/selected_model', set: 'chat_router.SetSelection' }
-    ]
-  });
+  // `zeroclaw config list` output, as the pinned CLI prints it.
+  const providersOut = [
+    'Legend: \u{1f489} env-overridden  \u{1f512} secret',
+    '',
+    'Providers:',
+    '  providers.models.opencode.go_dashboard.model  = glm-5.3-flash        (String)',
+    '  providers.models.opencode.go_dashboard.api-key = ****                (String) \u{1f512}',
+    '  providers.models.openrouter.default.model     = <unset>              (String)'
+  ].join('\n');
+  const agentsOut = [
+    'Agents:',
+    '  agents.dashboard.model_provider               = opencode.go_dashboard (String)',
+    '\u{1f489} agents.subsidiary_25b5.model_provider     = <unset>              (String)'
+  ].join('\n');
   function mountDoor() {
     const calls: Array<[string, unknown]> = [];
     const door: Door = {
       async callMethod(plugin, method, args): Promise<Receipt> {
         calls.push([`${plugin}.${method}`, args]);
-        if (method === 'ListUiSurfaces') return { success: true, result: { ui_surfaces: [{ path: '/models', name: 'Models', schema: 'chat_router.providers', purpose }] } };
         if (method === 'get_context') return { success: true, result: { mode: 'ui_render', project_id: null, allowed_modes: ['control_plane', 'ui_render'] } };
-        if (method === 'GetState') return { success: true, result: { state: { selected_provider: 'opencode', selected_model: 'big-pickle' } } };
+        if (method === 'config.list') {
+          const filter = (args as { '--filter': string[] })['--filter'][0];
+          return { success: true, result: { stdout: filter === ZEROCLAW.providers ? providersOut : agentsOut, stderr: '', exit: 0 } };
+        }
+        if (method === 'config.set') return { success: true, result: { stdout: '', stderr: '', exit: 0 } };
         return { success: true, outcome: 'completed', result: { mode: 'control_plane' } };
       }
     };
     return { door, calls };
   }
-  it('reads modes and the current selection from the sealed Models properties, one call per method', async () => {
+  it('reads modes and the current project from the project plugin', async () => {
     const { door, calls } = mountDoor();
     const s = new Session(door, async function* () {});
-    const schema = await s.readExchange();
-    expect(schema.modes?.allowed).toEqual(['control_plane', 'ui_render']);
-    expect(schema.modes?.current).toEqual({ mode: 'ui_render', project_id: undefined });
-    expect(schema.selection).toEqual({ provider: 'opencode', model: 'big-pickle' });
-    expect(s.model).toBe('big-pickle');
-    expect(calls.map(([c]) => c)).toEqual(['chat_router.ListUiSurfaces', 'project.get_context', 'chat_router.GetState']);
+    expect(await s.readContext()).toEqual({ allowed: ['control_plane', 'ui_render'], mode: 'ui_render', project_id: undefined });
+    expect(calls.map(([c]) => c)).toEqual(['project.get_context']);
   });
-  it('sets mode and model with the declared setters', async () => {
+  it('lists ZeroClaw profiles that name a model and the subsidiary agents', async () => {
     const { door, calls } = mountDoor();
     const s = new Session(door, async function* () {});
-    await s.selectContext('project', 'p1');
-    await s.setSelection('prov', 'mod');
-    expect(calls.filter(([c]) => c !== 'chat_router.ListUiSurfaces')).toEqual([
-      ['project.select_context', { mode: 'project', project_id: 'p1' }],
-      ['chat_router.SetSelection', { provider_id: 'prov', model_id: 'mod' }]
+    expect(await s.listProfiles()).toEqual([{ reference: 'opencode.go_dashboard', model: 'glm-5.3-flash' }]);
+    expect(await s.listAgents()).toEqual([{ alias: 'subsidiary_25b5', reference: undefined }]);
+    expect(calls).toEqual([
+      ['threetched.config.list', { '--filter': ['providers.models.'] }],
+      ['threetched.config.list', { '--filter': ['agents.'] }]
     ]);
   });
-  it('lists every model of a provider by following the after cursor, sending no float limit', async () => {
-    const calls: Array<[string, unknown]> = [];
-    const page1 = [{ model_id: 'a' }, { model_id: 'b' }];
-    const page2 = [{ model_id: 'c' }];
-    const purposeWithModels = JSON.stringify({
-      picker: 1,
-      properties: [{ name: 'model', read: 'chat_router.GetState#/state/selected_model', allowed: 'model_registry.list_models#/models', set: 'chat_router.SetSelection' }]
-    });
-    const door: Door = {
-      async callMethod(plugin, method, args): Promise<Receipt> {
-        calls.push([`${plugin}.${method}`, args]);
-        if (method === 'ListUiSurfaces') return { success: true, result: { ui_surfaces: [{ path: '/models', name: 'Models', schema: 'chat_router.providers', purpose: purposeWithModels }] } };
-        const after = (args as { after?: { model_id: string } }).after;
-        return { success: true, result: after ? { models: page2, more: false } : { models: page1, more: true } };
-      }
-    };
-    const s = new Session(door, async function* () {});
-    expect(await s.listAllowedModels('openrouter')).toEqual([...page1, ...page2]);
-    expect(calls.filter(([c]) => c === 'model_registry.list_models').map(([, a]) => a)).toEqual([
-      { provider_id: 'openrouter' },
-      { provider_id: 'openrouter', after: { provider_id: 'openrouter', model_id: 'b' } }
-    ]);
+  it('binds the agent to a profile with one config set, through the mount and not /exchange/v1', async () => {
+    const { door, calls } = mountDoor();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const s = new Session(door, async function* () {});
+      await s.selectContext('accountability');
+      await s.bindAgent('subsidiary_25b5', { reference: 'opencode.go_dashboard', model: 'glm-5.3-flash' });
+      expect(s.model).toBe('glm-5.3-flash');
+      expect(calls).toEqual([
+        ['project.select_context', { mode: 'accountability' }],
+        ['threetched.config.set', { '--no-interactive': true, arguments: ['agents.subsidiary_25b5.model_provider', 'opencode.go_dashboard'] }]
+      ]);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
-  it('fails plainly when the Models surface declares no picker', async () => {
-    const door: Door = { async callMethod() { return { success: true, result: { ui_surfaces: [] } }; } };
-    await expect(new Session(door, async function* () {}).readExchange()).rejects.toThrow('declares no picker');
+  it('fails with ZeroClaw\'s own error when a command exits non-zero', async () => {
+    const door: Door = { async callMethod() { return { success: true, result: { stdout: '', stderr: 'unknown property', exit: 1 } }; } };
+    await expect(new Session(door, async function* () {}).listProfiles()).rejects.toThrow('unknown property');
   });
 });

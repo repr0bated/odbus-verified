@@ -850,6 +850,10 @@ async fn render_turn(service: UiService, arguments: Value, chunks: mpsc::Sender<
         async move { chunks.send(chunk).await.ok() }
     };
     send(json!({ "type": "start" })).await?;
+    let mut arguments = arguments;
+    if let Ok(Some(system)) = service.on_mount(|namespace| Ok(canvas_prompt(namespace))).await {
+        arguments["system"] = Value::String(system);
+    }
     // Subscribe before the call so no commit made during the turn is missed.
     let mut notices = service.core.subscribe_commits();
     let mut notices_open = true;
@@ -892,6 +896,42 @@ async fn render_turn(service: UiService, arguments: Value, chunks: mpsc::Sender<
         send(chunk).await?;
     }
     Some(())
+}
+
+/// How the model draws a view: the mounted `json_render` chat canvas
+/// components and the spec-stream format `ui_render_stream` turns into
+/// `data-spec` parts. Without it the model writes free-form JSON as prose.
+fn canvas_prompt(namespace: &dyn UiNamespace) -> Option<String> {
+    const BUDGET: usize = 48 * 1024;
+    let schema = namespace.schema("json_render").ok()?;
+    let components = schema.fields.get("chat_canvas_profile")?.default.as_ref()?["components"].as_array()?.clone();
+    let mut catalog = String::new();
+    for component in &components {
+        let Some(name) = component["name"].as_str() else { continue };
+        let description = component["description"].as_str().unwrap_or_default();
+        let props = serde_json::to_string(&component["props_schema"]).unwrap_or_default();
+        let full = format!("- {name}: {description} props schema {props}\n");
+        let short = format!("- {name}: {description}\n");
+        catalog.push_str(if catalog.len() + full.len() <= BUDGET { &full } else { &short });
+    }
+    if catalog.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "You are the chatbot of this UI. Answer in short plain prose. When the user asks to see, show, list, \
+draw or open something, or a view would help, draw it on the canvas: after your prose write a fenced block \
+that opens with ```spec on its own line and closes with ``` on its own line. Inside it write one JSON Patch \
+operation per line (no other text) that builds a json-render spec {{\"root\":\"<id>\",\"elements\":{{...}}}}:\n\
+```spec\n\
+{{\"op\":\"add\",\"path\":\"/root\",\"value\":\"main\"}}\n\
+{{\"op\":\"add\",\"path\":\"/elements/main\",\"value\":{{\"type\":\"Card\",\"props\":{{...}},\"children\":[\"title\"]}}}}\n\
+{{\"op\":\"add\",\"path\":\"/elements/title\",\"value\":{{\"type\":\"Heading\",\"props\":{{...}},\"children\":[]}}}}\n\
+```\n\
+Every element has type, props and children (ids of other elements). Use only these components, and give \
+each one props that satisfy its props schema (include every required prop; use null where allowed):\n{catalog}\n\
+Never put JSON, code or instructions for the user outside the spec fence, and never explain the JSON. \
+Do not tell the user how to build anything: draw it."
+    ))
 }
 
 /// One committed state frame as a UI chunk, in the browser feed's own shape.

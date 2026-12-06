@@ -1,43 +1,27 @@
 <script lang="ts">
   import { modeLabel, modesFor, type ChatMode } from './modes';
-  import type { ExchangeMode, Session } from '../app/session';
+  import type { Session, ZeroClawAgent, ZeroClawProfile } from '../app/session';
   import type { Receipt } from '../door/types';
-  // The registry supplies credential classes and exact selectable runtime profiles.
-  // A pick is one call to the setter the sealed Models surface declares; it returns its receipt.
-  // Nothing is retried: a failed pick shows its outcome and the user picks again.
+  // The model is native ZeroClaw: this container's chat answers on its own ZeroClaw agent, and the
+  // agent answers on the provider profile it is bound to. The picker lists ZeroClaw's profiles and
+  // binds the agent to one; mode and project come from the project plugin. A pick is one call and
+  // shows its outcome; nothing is retried.
   let { session = null, subsidiary = true }: { session?: Session | null; subsidiary?: boolean } = $props();
-  type Provider = {
-    provider_id: string;
-    native_provider_id?: string | null;
-    name?: string | null;
-    credential?: string;
-    configured: boolean;
-    enabled: boolean;
-    available_models?: number;
-    error?: string | null;
-  };
-  type NativeProfile = { reference: string; model: string; oauth: boolean; selectable: boolean };
-  type ModelItem = { model_id: string; name?: string | null; available?: boolean };
-  type Choice = { id: string; name: string; nativeProviderId?: string | null; profile?: NativeProfile; unavailable?: string };
   type Project = { project_id: string; title: string; status: string };
   const fallbackModes = $derived(modesFor(subsidiary));
   let allowedModes = $state<ChatMode[]>([]);
-  let registry = $state<ExchangeMode[]>([]);
   let projects = $state<Project[]>([]);
   let projectId = $state('');
   let current = $state('');
-  let choices = $state<Choice[]>([]);
-  let provider = $state('');
-  let model = $state('');
-  let models = $state<ModelItem[]>([]);
-  let modelsLoading = $state(false);
-  let selectedProviderFromState = $state('');
-  let selectedModelFromState = $state('');
-  let selectionRead = $state(false);
+  let profiles = $state<ZeroClawProfile[]>([]);
+  let agents = $state<ZeroClawAgent[]>([]);
+  let agent = $state('');
+  let reference = $state('');
+  let loading = $state(false);
   let note = $state('');
   let modeNote = $state('');
   let modesLoading = $state(false);
-  const choice = $derived(choices.find((entry) => entry.id === provider));
+  const profile = $derived(profiles.find((entry) => entry.reference === reference));
   function unwrap(r: Receipt): Record<string, unknown> {
     const x = (r.result ?? {}) as Record<string, unknown>;
     return (x.result as Record<string, unknown>) ?? x;
@@ -53,120 +37,49 @@
     void load(s);
     void loadModes(s);
   });
-  async function loadProviderModels(s: Session, entry: Choice, preferredModel?: string) {
-    modelsLoading = true;
-    models = [];
-    note = '';
-    try {
-      const raw = (await s.listAllowedModels(entry.id)) as ModelItem[];
-      if (session !== s || provider !== entry.id) return;
-      const seen = new Set<string>();
-      const list: ModelItem[] = [];
-      for (const item of raw) {
-        if (!item?.model_id || item.available === false || seen.has(item.model_id)) continue;
-        seen.add(item.model_id);
-        list.push(item);
-      }
-      if (entry.profile?.model && entry.profile.model !== '<unset>' && !seen.has(entry.profile.model)) {
-        list.unshift({ model_id: entry.profile.model, name: entry.profile.model, available: true });
-      }
-      models = list;
-      if (preferredModel && list.some((m) => m.model_id === preferredModel)) {
-        model = preferredModel;
-      } else if (entry.profile?.model && list.some((m) => m.model_id === entry.profile!.model)) {
-        model = entry.profile.model;
-      } else {
-        model = list[0]?.model_id ?? '';
-      }
-    } catch (e) {
-      if (session === s && provider === entry.id) {
-        // Say so: offering only the profile's default without a note looks like a one-model provider.
-        note = `Could not load this provider's models: ${(e as Error).message}`;
-        if (entry.profile?.model && entry.profile.model !== '<unset>') {
-          models = [{ model_id: entry.profile.model, name: entry.profile.model, available: true }];
-          model = entry.profile.model;
-        }
-      }
-    } finally {
-      if (session === s && provider === entry.id) modelsLoading = false;
-    }
-  }
-  // GetState names the provider family ("opencode") and the model; a profile reference is
-  // "<family>.<alias>". Wait for both the choices and the selection before picking one.
-  const family = (reference?: string | null) => reference?.split('.')[0] ?? '';
-  function syncInitialProvider(s: Session) {
-    if (provider || choices.length === 0 || !selectionRead) return;
-    const wanted = selectedProviderFromState;
-    const wantedModel = selectedModelFromState;
-    const match =
-      choices.find((c) => wantedModel && c.profile?.model === wantedModel && family(c.nativeProviderId) === wanted) ??
-      choices.find((c) => wanted && (c.id === wanted || c.nativeProviderId === wanted)) ??
-      choices.find((c) => wantedModel && c.profile?.model === wantedModel) ??
-      choices.find((c) => Boolean(c.profile));
-    if (!match) return;
-    provider = match.id;
-    void loadProviderModels(s, match, selectedModelFromState || match.profile?.model);
+  function selectAgent(s: Session, alias: string) {
+    agent = alias;
+    const bound = agents.find((entry) => entry.alias === alias)?.reference ?? '';
+    const match = profiles.find((entry) => entry.reference === bound);
+    reference = match?.reference ?? '';
+    if (match) s.model = match.model;
+    note = bound && !match ? `This agent is bound to ${bound}, which names no model.` : '';
   }
   async function load(s: Session) {
+    loading = true;
+    note = '';
     try {
-      const [providersRaw, inventory] = await Promise.all([
-        s.listAllowedProviders(), s.listNativeProfiles()
-      ]);
+      const [listed, bound] = await Promise.all([s.listProfiles(), s.listAgents()]);
       if (session !== s) return;
-      const read = (receipt: Receipt) => {
-        const error = failed(receipt);
-        if (error) throw new Error(error);
-        return unwrap(receipt);
-      };
-      const providers = providersRaw as Provider[];
-      const profiles = (read(inventory).providers as NativeProfile[] | undefined) ?? [];
-      choices = providers.flatMap((entry) => {
-        if (!entry.configured || !entry.enabled || entry.credential === 'off') return [];
-        const profile = profiles.find((item) =>
-          item.reference === entry.native_provider_id && item.selectable &&
-          item.oauth === (entry.credential === 'oauth')
-        );
-        const catalogSize = entry.available_models ?? 0;
-        const providerHttpError = entry.error?.match(/^HTTP (\d{3})$/)?.[1];
-        if (!profile && !catalogSize && !providerHttpError && entry.credential !== 'oauth') return [];
-        const unavailable = profile ? undefined
-          : entry.credential === 'oauth' ? 'No selectable OAuth profile.'
-          : providerHttpError ? `The provider returned HTTP ${providerHttpError} during model discovery.`
-          : `${catalogSize} catalogued models. No selectable threetched profile.`;
-        return [{ id: entry.provider_id, name: entry.name ?? entry.provider_id, nativeProviderId: entry.native_provider_id, profile, unavailable }];
-      });
-      if (choices.length === 0) note = 'No provider has a selectable model configured.';
-      else syncInitialProvider(s);
+      profiles = listed;
+      agents = bound;
+      if (profiles.length === 0) note = 'ZeroClaw has no provider profile with a model.';
+      else if (agents.length === 1) selectAgent(s, agents[0].alias);
+      else if (agents.length === 0) note = 'ZeroClaw has no subsidiary agent to bind.';
     } catch (e) {
-      note = `Could not read the options: ${(e as Error).message}`;
+      if (session === s) note = `Could not read ZeroClaw: ${(e as Error).message}`;
+    } finally {
+      if (session === s) loading = false;
     }
   }
   function isMode(value: string): value is ChatMode {
     return (fallbackModes as string[]).includes(value) || ['personal', 'project', 'control_plane', 'accountability', 'notebook_lm', 'ui_render'].includes(value);
   }
   function labelFor(mode: ChatMode): string {
-    return registry.find((entry) => entry.id === mode)?.label ?? modeLabel(mode, subsidiary);
+    return modeLabel(mode, subsidiary);
   }
   async function loadModes(s: Session) {
     modesLoading = true;
     modeNote = '';
     allowedModes = [];
-    registry = [];
     try {
-      const schema = await s.readExchange();
+      const context = await s.readContext();
       if (session !== s) return;
-      const listed = (schema.modes?.allowed ?? []).filter((mode): mode is ChatMode => isMode(mode));
-      // The exchange-point schema is the source of truth. Do not invent host
+      // The backend's allowed modes are the source of truth. Do not invent host
       // modes or probe resolve_context before the user picks.
-      allowedModes = listed;
-      registry = schema.modes?.registry ?? [];
-      const selected = schema.modes?.current ?? {};
-      current = String(selected.mode ?? '');
-      projectId = String(selected.project_id ?? '');
-      selectedProviderFromState = String(schema.selection?.provider ?? '');
-      selectedModelFromState = String(schema.selection?.model ?? '');
-      selectionRead = true;
-      syncInitialProvider(s);
+      allowedModes = context.allowed.filter((mode): mode is ChatMode => isMode(mode));
+      current = context.mode ?? '';
+      projectId = context.project_id ?? '';
       if (allowedModes.includes('project')) {
         const receipt = await s.listProjects();
         if (session === s && !failed(receipt)) {
@@ -175,11 +88,7 @@
       }
       if (allowedModes.length === 0) modeNote = 'No chat modes are available.';
     } catch (e) {
-      if (session === s) {
-        modeNote = `Could not read the current chat mode: ${(e as Error).message}`;
-        selectionRead = true;
-        syncInitialProvider(s);
-      }
+      if (session === s) modeNote = `Could not read the current chat mode: ${(e as Error).message}`;
     } finally {
       if (session === s) modesLoading = false;
     }
@@ -193,25 +102,18 @@
       const bad = failed(r);
       modeNote = bad ? `Mode not changed: ${bad}` : '';
       if (!bad) {
-        const selected = (r as Receipt & { modes?: { current?: { mode?: string } } }).modes?.current
-          ?? unwrap(r);
-        current = String(selected.mode ?? m);
+        current = String(unwrap(r).mode ?? m);
       }
     } catch (e) {
       modeNote = `Mode not changed: ${(e as Error).message}`;
     }
   }
-  function onProviderChange() {
-    model = '';
-    const entry = choices.find((c) => c.id === provider);
-    if (session && entry) void loadProviderModels(session, entry);
-  }
   async function pickModel() {
-    if (!session || !choice?.profile || !model) return;
+    if (!session || !agent || !profile) return;
     try {
-      const r = await session.setSelection(choice.profile.reference, model);
-      const bad = failed(r);
-      note = bad ? `Model not changed: ${bad}` : `Model set to ${model}.`;
+      await session.bindAgent(agent, profile);
+      agents = agents.map((entry) => (entry.alias === agent ? { ...entry, reference: profile.reference } : entry));
+      note = `Model set to ${profile.model}.`;
     } catch (e) {
       note = `Model not changed: ${(e as Error).message}`;
     }
@@ -241,24 +143,23 @@
   </fieldset>
   <fieldset class="group">
     <legend class="display">Ordinary chat model</legend>
-    <label>Provider
-      <select bind:value={provider} disabled={!session || choices.length === 0} onchange={onProviderChange}>
-        <option value="" disabled>Choose a provider</option>
-        {#each choices as entry (entry.id)}<option value={entry.id}>{entry.name}</option>{/each}
-      </select>
-    </label>
+    {#if agents.length > 1}
+      <label>Agent
+        <select value={agent} disabled={!session} onchange={(event) => session && selectAgent(session, event.currentTarget.value)}>
+          <option value="" disabled>Choose an agent</option>
+          {#each agents as entry (entry.alias)}<option value={entry.alias}>{entry.alias}</option>{/each}
+        </select>
+      </label>
+    {/if}
     <label>Model
-      <select bind:value={model} disabled={!choice || modelsLoading || models.length === 0}>
-        <option value="" disabled>{modelsLoading ? 'Loading models…' : 'Choose a model'}</option>
-        {#each models as item (item.model_id)}
-          <option value={item.model_id}>{item.name && item.name !== item.model_id ? `${item.name} (${item.model_id})` : item.model_id}</option>
+      <select bind:value={reference} disabled={!session || !agent || loading || profiles.length === 0}>
+        <option value="" disabled>{loading ? 'Loading models…' : 'Choose a model'}</option>
+        {#each profiles as entry (entry.reference)}
+          <option value={entry.reference}>{entry.model} ({entry.reference})</option>
         {/each}
       </select>
     </label>
-    {#if choice?.unavailable}
-      <p class="note" role="status">{choice.unavailable}</p>
-    {/if}
-    <button type="button" class="set display" disabled={!session || !choice?.profile || !model} onclick={pickModel}>Set model</button>
+    <button type="button" class="set display" disabled={!session || !agent || !profile} onclick={pickModel}>Set model</button>
   </fieldset>
   {#if !session}<p class="note">Not connected yet.</p>{:else if note}<p class="note" role="status">{note}</p>{/if}
 </div>
