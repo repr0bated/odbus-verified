@@ -87,7 +87,10 @@ ready() {
         .objects | keys[] | component
     ' "$mount_path/view.json") || return 1
     for plugin in $plugins; do
-        methods=$(timeout 5 jq -r '
+        # One large sequential read: jq's small reads over FUSE take >5 s on
+        # multi-MB schemas (chat_sdk is 4.2 MB); cat reads it in under 1 s.
+        schema=$(timeout 5 cat -- "$mount_path/plugins/$plugin/schema.json") || return 1
+        methods=$(printf '%s\n' "$schema" | timeout 5 jq -r '
             def component:
                 if . == ".value.json" then "%2Evalue.json"
                 elif . == "." then "%2E"
@@ -95,7 +98,7 @@ ready() {
                 elif . == "" then "%"
                 else @uri | gsub("~"; "%7E") end;
             .methods | keys[] | component
-        ' "$mount_path/plugins/$plugin/schema.json") || return 1
+        ') || return 1
         for method in $methods; do
             operation=$mount_path/plugins/$plugin/operations/$method
             [ -f "$operation/input.schema.json" ] &&
