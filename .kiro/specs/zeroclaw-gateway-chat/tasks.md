@@ -99,7 +99,9 @@ Rules for every task:
 
 ## Phase C — chat turn (`gateway-chat`)
 
-- [ ] 8. `chat_sdk.Turn` method and gateway client (Req 3; D2.1, D2.3, D2.5)
+- [x] 8. `chat_sdk.Turn` method and gateway client (Req 3; D2.1, D2.3, D2.5) —
+  done 2026-12-06: `chat_sdk.Turn` is a sealed bridge method and
+  `gateway_chat.rs` runs one loopback `/ws/chat` turn with no token; check clean.
   - `crates/op-plugins/src/state_plugins/chat_sdk.rs`: `Turn` in
     `bridge_methods` (input/output per D2.1, cap
     `cap.software.chat-sdk.turn@v1`).
@@ -109,6 +111,31 @@ Rules for every task:
   - `runtime_chat.rs`: `chat_sdk`/`Turn` arm → JEV(user message) →
     `gateway_chat`; `chat_agent_alias` without `chat_router` reads.
   - Verify: `cargo check -p op-plugins -p op-grpc-bridge` (one Cargo run).
+  - Result and deviations:
+    - Effect class: the sealed `SideEffect` has only `read` and `mutation`, so
+      Turn is `read` like the SDK commands (D2.1 says External). No path
+      retries or replays a read on an unknown outcome or a timeout
+      (`Runtime::call`, the pre-dispatch fallback of
+      `invoke_fuse_with_checkpoint`, mounted `invoke`, the door), so a turn is
+      never sent to ZeroClaw twice.
+    - Agent existence reads `GET /api/config/prop?path=agents.<a>.model_provider`:
+      the endpoint answers leaf properties only, so `path=agents.<a>` is
+      always 404. Until task 3 the live gateway still requires pairing, and
+      this check (subsidiary callers only) fails with HTTP 401.
+    - The mode arrives with each request (D2.2). It is checked against
+      `allowed_modes` before any effect, and the sled's personal filter reads
+      that admitted mode (`chat_mode_policy::personal_chat_turn`), so a
+      Personal turn reaches neither the sled nor its vectors (Req 3.10).
+    - `chat_stream.rs` became the typed-part buffer and cancel signal here,
+      because the client writes it. `ai_sdk` commands no longer publish a live
+      view; their model replies arrive whole.
+    - Any ZeroClaw `error` frame ends the turn with a fixed text per code. An
+      `approval_request` is denied and ends the turn as `error` with
+      "unexpected approval request for <tool>".
+    - The receipt's `text` is the streamed answer (`complete`), the answer so
+      far (`aborted`), or the user-safe reason (`error`).
+    - JEV admission of the user message (D2.3 step 3) lands with task 7. JEV
+      is off for the demo.
 
 - [ ] 9. Typed stream and door (Req 3.5–3.7, 8.3; D2.2, D2.4, D6 transform)
   - `chat_stream.rs`: typed UI parts (table in D2.4), fixed error texts,

@@ -113,6 +113,7 @@ pub(crate) mod runtime_browser_ingress;
 #[path = "runtime_chat.rs"]
 pub(crate) mod runtime_chat;
 pub(crate) mod chat_stream;
+pub(crate) mod gateway_chat;
 pub(crate) mod ui_render_stream;
 pub(crate) mod chat_components;
 #[path = "runtime_cognitive.rs"]

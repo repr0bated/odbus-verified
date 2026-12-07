@@ -553,45 +553,48 @@ fn gateway_refresh_required(before: Option<&str>, after: Option<&str>) -> bool {
     before != after
 }
 
-/// `THREETCHED_RUNTIME_ENDPOINT` is the bridge's loopback gateway origin
-/// (`http://127.0.0.1:844`). Anything else is refused: reload is not a
-/// caller-supplied URL.
-fn gateway_reload_addr(endpoint: &str) -> Result<std::net::SocketAddr> {
+/// The bridge's gateway: `THREETCHED_RUNTIME_ENDPOINT`, default
+/// `http://127.0.0.1:844`. Config reload and chat turns
+/// (`op-grpc-bridge` `gateway_chat`) both use only this address.
+pub fn gateway_addr() -> Result<std::net::SocketAddr> {
+    let endpoint = std::env::var("THREETCHED_RUNTIME_ENDPOINT")
+        .unwrap_or_else(|_| "http://127.0.0.1:844".to_owned());
+    gateway_loopback_addr(&endpoint)
+}
+
+/// A literal loopback `http` origin (`http://127.0.0.1:<port>` or
+/// `http://[::1]:<port>`). Anything else is refused: the gateway is not a
+/// caller-supplied URL and is never reached off loopback.
+fn gateway_loopback_addr(endpoint: &str) -> Result<std::net::SocketAddr> {
     let rest = endpoint
         .trim()
         .strip_prefix("http://")
-        .context("threetched gateway reload endpoint must be http")?;
+        .context("threetched gateway endpoint must be http")?;
     ensure!(
         !rest.is_empty()
             && !rest.contains('@')
             && !rest.contains('/')
             && !rest.contains('?')
             && !rest.contains('#'),
-        "threetched gateway reload endpoint must be an origin"
+        "threetched gateway endpoint must be an origin"
     );
     let (host, port_text) = if let Some(inner) = rest.strip_prefix('[') {
         let (host, port_text) = inner
             .split_once("]:")
-            .context("threetched gateway reload endpoint must include a port")?;
-        ensure!(
-            host == "::1",
-            "threetched gateway reload must target loopback"
-        );
+            .context("threetched gateway endpoint must include a port")?;
+        ensure!(host == "::1", "threetched gateway endpoint must be loopback");
         (host, port_text)
     } else {
         let (host, port_text) = rest
             .split_once(':')
-            .context("threetched gateway reload endpoint must include a port")?;
-        ensure!(
-            host == "127.0.0.1",
-            "threetched gateway reload must target loopback"
-        );
+            .context("threetched gateway endpoint must include a port")?;
+        ensure!(host == "127.0.0.1", "threetched gateway endpoint must be loopback");
         (host, port_text)
     };
     let port: u16 = port_text
         .parse()
-        .context("threetched gateway reload port is invalid")?;
-    ensure!(port != 0, "threetched gateway reload port is invalid");
+        .context("threetched gateway endpoint port is invalid")?;
+    ensure!(port != 0, "threetched gateway endpoint port is invalid");
     Ok(match host {
         "127.0.0.1" => std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port)),
         _ => std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)),
@@ -668,9 +671,7 @@ fn classify_reload_response(bytes: &[u8]) -> Result<GatewayRefresh> {
 }
 
 fn request_admin_reload() -> Result<GatewayRefresh> {
-    let endpoint = std::env::var("THREETCHED_RUNTIME_ENDPOINT")
-        .unwrap_or_else(|_| "http://127.0.0.1:844".to_owned());
-    let addr = gateway_reload_addr(&endpoint)?;
+    let addr = gateway_addr()?;
     let mut stream = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3))
         .context("threetched gateway reload did not connect")?;
     stream
@@ -1033,13 +1034,13 @@ esac
     }
 
     #[test]
-    fn gateway_reload_accepts_only_a_loopback_http_origin() {
+    fn gateway_endpoint_accepts_only_a_loopback_http_origin() {
         assert_eq!(
-            gateway_reload_addr("http://127.0.0.1:844").unwrap(),
+            gateway_loopback_addr("http://127.0.0.1:844").unwrap(),
             std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 844))
         );
         assert_eq!(
-            gateway_reload_addr("http://[::1]:844").unwrap(),
+            gateway_loopback_addr("http://[::1]:844").unwrap(),
             std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 844))
         );
         for refused in [
@@ -1051,7 +1052,7 @@ esac
             "http://127.0.0.1",
             "http://127.0.0.1:0",
         ] {
-            assert!(gateway_reload_addr(refused).is_err(), "{refused}");
+            assert!(gateway_loopback_addr(refused).is_err(), "{refused}");
         }
     }
 

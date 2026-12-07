@@ -192,6 +192,9 @@ impl ChatRuntime {
                     .map_err(|error| RuntimeError::before_effect(error.into()))?;
                 Ok(unchanged(ctx, result))
             }
+            "chat_sdk" if method == op_plugins::state_plugins::chat_sdk::TURN_METHOD => {
+                crate::gateway_chat::turn(ctx, args).await
+            }
             "ai_sdk" | "chat_sdk" => {
                 let source = ctx
                     .schema
@@ -224,10 +227,8 @@ impl ChatRuntime {
                 // replies so far. One execution, no callback into the runtime.
                 let mut request = args.clone();
                 let mut replies: Vec<Value> = Vec::new();
-                // The turn's live buffer, served to the caller's own mount
-                // while this operation runs (crate::chat_stream).
-                let streaming = plugin == "ai_sdk" && crate::chat_stream::enabled();
-                let _turn = streaming.then(|| crate::chat_stream::open(ctx.operation_id));
+                // The live view (crate::chat_stream) belongs to chat_sdk.Turn;
+                // an SDK command's model replies arrive whole.
                 let result = loop {
                     if !replies.is_empty() {
                         request[SDK_MODEL_REPLIES] = Value::Array(replies.clone());
@@ -241,22 +242,16 @@ impl ChatRuntime {
                             "{label} asked for more model replies than one call allows"
                         )));
                     }
-                    if streaming {
-                        crate::chat_stream::step(ctx.operation_id, replies.len() + 1);
-                    }
-                    replies.push(sdk_model_reply(ctx, need, streaming).await?);
+                    replies.push(sdk_model_reply(ctx, need).await?);
                 };
                 // The canvas may only use catalog components. A component the
                 // catalog lacks is the one rejection that asks the model to
                 // compose it from catalog components (crate::chat_components).
                 let mut result = result;
-                let composites = match render_catalog(ctx, plugin, args, &mut result, streaming).await? {
+                let composites = match render_catalog(ctx, plugin, args, &mut result).await? {
                     CanvasCheck::NotInCatalog => return Ok(unchanged(ctx, result)),
                     CanvasCheck::Rendered(composites) => composites,
                 };
-                if streaming {
-                    crate::chat_stream::judging(ctx.operation_id);
-                }
                 let (result, passed) = admit_answer(args, result, &jev_source, &composites).await?;
                 // Only composites in an answer JEV passed are kept, pending review.
                 if passed && !composites.is_empty() {
@@ -1182,7 +1177,6 @@ async fn render_catalog(
     plugin: &str,
     args: &Value,
     result: &mut Value,
-    streaming: bool,
 ) -> Result<CanvasCheck, RuntimeError> {
     use crate::chat_components as components;
     use op_plugins::state_plugins::json_render::chat_canvas::ChatCanvasValidator;
@@ -1219,11 +1213,8 @@ async fn render_catalog(
     let mut trial = layer.clone();
     let mut composed = Vec::new();
     if !missing.is_empty() {
-        if streaming {
-            crate::chat_stream::composing(ctx.operation_id);
-        }
         let request = components::composite_request(validator.profile(), &missing, &spec);
-        let reply = sdk_model_reply(ctx, &request, false).await?;
+        let reply = sdk_model_reply(ctx, &request).await?;
         let parsed = reply["content"]
             .as_str()
             .context("model reply has no content")
@@ -1528,6 +1519,8 @@ async fn own_agent_threetched_args(
     Ok(args)
 }
 
+/// The ZeroClaw agent for this identity and mode (spec A3). Whether a
+/// subsidiary's own agent exists is read from the gateway's live config.
 pub(super) async fn chat_agent_alias(
     ctx: &BackendContext<'_>,
     mode: op_plugins::state_plugins::project::ChatMode,
@@ -1538,10 +1531,7 @@ pub(super) async fn chat_agent_alias(
             // A subsidiary's Admin mode (guest root) is root for this container
             // only: use its native agent, never the host control_plane route.
             if let Some(alias) = subsidiary_agent_alias(ctx).await? {
-                let schema = sealed_schema(ctx, "chat_router")?;
-                let client = native_client(ctx, "dashboard").await?;
-                let config = client.read_masked_config(&config_secrets(&schema)?).await?;
-                if config.get("agents").and_then(|agents| agents.get(&alias)).is_some() {
+                if crate::gateway_chat::agent_exists(&alias).await? {
                     return Ok(alias);
                 }
                 anyhow::bail!(
@@ -1552,13 +1542,10 @@ pub(super) async fn chat_agent_alias(
         }
         ChatMode::Accountability => Ok("accountability".into()),
         _ => {
-            if let Some(alias) = subsidiary_agent_alias(ctx).await? {
-                let schema = sealed_schema(ctx, "chat_router")?;
-                let client = native_client(ctx, "dashboard").await?;
-                let config = client.read_masked_config(&config_secrets(&schema)?).await?;
-                if config.get("agents").and_then(|agents| agents.get(&alias)).is_some() {
-                    return Ok(alias);
-                }
+            if let Some(alias) = subsidiary_agent_alias(ctx).await?
+                && crate::gateway_chat::agent_exists(&alias).await?
+            {
+                return Ok(alias);
             }
             Ok("dashboard".into())
         }
@@ -1587,7 +1574,7 @@ const CHATBOT_SYSTEM_PROMPT: &str = "/etc/op-dbus/chatbot-system-prompt.md";
 /// caller's own native agent route and sent straight to that route's provider.
 /// Text only, inside the SDK command's operation: no nested operation and no
 /// gateway socket.
-async fn sdk_model_reply(ctx: &BackendContext<'_>, request: &Value, streaming: bool) -> Result<Value, RuntimeError> {
+async fn sdk_model_reply(ctx: &BackendContext<'_>, request: &Value) -> Result<Value, RuntimeError> {
     let mut input: op_agents::inference::CompleteTextInput = serde_json::from_value(request.clone())
         .map_err(|error| RuntimeError::unknown(error.into()))?;
     input.validate().map_err(RuntimeError::unknown)?;
@@ -1616,10 +1603,8 @@ async fn sdk_model_reply(ctx: &BackendContext<'_>, request: &Value, streaming: b
         method: ctx.declaration.name.clone(),
     });
     let _guard = ChatRouterRuntimeClient::selection_guard().await;
-    let operation = ctx.operation_id;
-    let sink = move |text: &str| crate::chat_stream::delta(operation, text);
     let output = client
-        .complete_text_under_guard(input, admission, &secrets, streaming.then_some(&sink as &(dyn Fn(&str) + Send + Sync)))
+        .complete_text_under_guard(input, admission, &secrets, None)
         .await
         .map_err(provider_error)?;
     serde_json::to_value(output).map_err(|error| RuntimeError::unknown(error.into()))

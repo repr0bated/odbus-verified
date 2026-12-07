@@ -94,7 +94,7 @@ thiserror = { workspace = true }
 grpc = { workspace = true, optional = true }
 bytes = { version = "1", optional = true }
 async-trait = { workspace = true }
-uuid = { workspace = true }
+uuid = { workspace = true, features = ["v5"] }
 chrono = { workspace = true }
 futures = "0.3"
 async-stream = "0.3"

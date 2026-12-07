@@ -23,9 +23,10 @@
 //! (`SledEntry`, private fields: only this module can build one) and returns
 //! it with the result; the tracker's `ReceiptCompleted` commit
 //! (`Runtime::checkpoint_record`) appends it right after `apply_committed`,
-//! applying the personal filter inline (`chat_mode_policy::excluded_from_sled`:
-//! personal-mode calls, personal namespaces and soul writes never reach the
-//! ledger or its vectors). `append_from_tracker` is the sole writer.
+//! applying the personal filter inline (`chat_mode_policy::excluded_from_sled`
+//! and `personal_chat_turn`: personal-mode calls and chat turns, personal
+//! namespaces and soul writes never reach the ledger or its vectors).
+//! `append_from_tracker` is the sole writer.
 
 use std::io::Write as _;
 use std::os::unix::fs::DirBuilderExt as _;
@@ -212,7 +213,9 @@ pub(crate) async fn append_from_tracker(runtime: &Runtime, record: &ExecutionRec
     if !admitted_by_record(record, &staged) { return; }
     let store = runtime.identity_store().clone();
     let outcome = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-        let personal = session_is_personal(&store, &staged.session)?;
+        let plugin = staged.entry["plugin_id"].as_str().unwrap_or_default();
+        let personal = crate::chat_mode_policy::personal_chat_turn(plugin, &staged.method, &staged.args)
+            || session_is_personal(&store, &staged.session)?;
         if crate::chat_mode_policy::excluded_from_sled(personal, &staged.session, &staged.method, &staged.args) {
             return Ok(());
         }

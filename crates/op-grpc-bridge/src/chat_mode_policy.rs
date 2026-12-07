@@ -18,8 +18,9 @@
 //! * The configured control-plane chatbot defaults to ControlPlane.
 //! * Every other identity keeps the documented default, Personal.
 //! * Personal content never reaches the sled ledger (and so never the
-//!   end-of-session vectors): personal-mode calls, writes into
-//!   `session/<sid>/personal[/...]` and soul writes are excluded.
+//!   end-of-session vectors): personal-mode calls, chat turns in Personal
+//!   mode, writes into `session/<sid>/personal[/...]` and soul writes are
+//!   excluded.
 
 use anyhow::{Context, Result, ensure};
 use op_plugins::state_plugins::project::{
@@ -374,6 +375,20 @@ pub(crate) fn excluded_from_sled(
         || names_personal(args.get("container_id"), &personal_root)
         || names_personal(args.get("memory_namespace"), &personal_root)
         || is_soul_write(method, args)
+}
+
+/// A `chat_sdk.Turn` in Personal mode. A turn carries its own mode, which its
+/// dispatch admits against the session's allowed modes before any effect, so
+/// a completed turn's mode is the admitted one. A mode that does not parse
+/// counts as Personal.
+pub(crate) fn personal_chat_turn(plugin: &str, method: &str, args: &Value) -> bool {
+    use op_plugins::state_plugins::chat_sdk;
+    plugin == chat_sdk::PLUGIN_NAME
+        && method == chat_sdk::TURN_METHOD
+        && args
+            .get("mode")
+            .and_then(|mode| serde_json::from_value::<ChatMode>(mode.clone()).ok())
+            .is_none_or(|mode| mode == ChatMode::Personal)
 }
 
 #[cfg(test)]
