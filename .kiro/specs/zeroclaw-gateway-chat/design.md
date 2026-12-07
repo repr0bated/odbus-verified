@@ -110,6 +110,81 @@ Task 1 checks on a scratch agent that a `model_provider` change shows in the
 next turn's `done.provider/model`. If it does not, the picker falls back to
 the restart path and the requirement is reopened with the owner.
 
+### D1.5 Provider authentication (task 1, 2026-12-06)
+Owner (2026-12-06): the picker and the gateway must account for each
+provider's authentication type. Task 1 ran the installed `threetched` 0.8.4
+as a scratch gateway (loopback :18844, scratch config, no pairing) against a
+local mock provider with dummy keys, one turn per profile family over
+`/ws/chat`. What ZeroClaw sends natively:
+
+| Family | Wire | Auth ZeroClaw sends | Other headers |
+|---|---|---|---|
+| `opencode` | `chat_completions`, `responses` | `Authorization: Bearer <api_key>` | none; `x-opencode-session` only if the profile sets `extra_headers` |
+| `opencode`, no `api_key` | either | **no `Authorization` header at all**, and no error | the provider rejects the request |
+| `anthropic` | Messages (`{uri}/v1/messages`) | `x-api-key: <api_key>` | `anthropic-version: 2023-06-01` |
+| `anthropic`, setup token (`sk-ant-oat01-…`) | Messages | `Authorization: Bearer <token>` | `anthropic-beta: claude-code-…,oauth-…`; Claude Code system-prompt prefix |
+| `custom` (OpenAI-compatible) | `chat_completions` | `Authorization: Bearer <api_key>` | none |
+
+Consequences for the live config (`/var/lib/zeroclaw/config.toml`):
+- The `opencode.go_*` and `anthropic.go_cp_route_*` profiles (dashboard,
+  accountability, control_plane, cp_route_*) carry **no `api_key`**. The
+  bridge's direct client worked because it read the key itself and added
+  `x-opencode-session` (`runtime_agent_provider.rs`). Through `/ws/chat` they
+  would send no credential. The host has no `threetched` daemon service to
+  inject the key (`deploy/runit/threetched/run` does that, but only
+  `threetched-gateway` is installed). `custom.cheaper_inference` also has no
+  key.
+- OpenCode Go refuses a request without `x-opencode-session`
+  (MissingSessionID). ZeroClaw sends it only from the profile's
+  `extra_headers`, so every `opencode` profile needs
+  `extra_headers = { "x-opencode-session" = "<opaque per profile>" }`. That
+  value is shared by every agent pointed at the profile (the bridge used one
+  per trace). Whether OpenCode's Messages endpoint (`anthropic.go_*`) also
+  needs it is a live-only check.
+- Keys and headers are written into profiles by the release through the
+  sealed `threetched` config methods from the root-owned files under
+  `/etc/op-dbus/secrets/` (Req 2.5), never by hand. A profile whose credential
+  is absent is not offered by the picker (Req 7.6).
+- OAuth classes in `/etc/op-dbus/model-providers.toml` (`openai` with
+  `credential = "oauth"`) map to ZeroClaw auth profiles (`openai-codex`), not
+  to an `api_key`; they are offered only when that auth profile exists.
+  `credential = "off"` entries are never offered.
+- The model_registry's listing auth (`none` / `bearer` / `x_api_key`) is
+  separate from inference auth and is unaffected.
+
+### D1.6 Agent memory (task 1, 2026-12-06)
+After every successful `/ws/chat` turn ZeroClaw runs memory consolidation
+(`ws.rs:1341`, `memory.auto_save`) with the gateway's **global default
+provider**, not the agent's. In the scratch run every turn made a second,
+non-streamed request to an unrelated profile, carrying the user message and
+the answer, and wrote the result to the agent's memory backend. That is a
+second per-turn store and an egress the identity did not choose (Req 3.9,
+3.10). Identity agents therefore get `[agents.<alias>.memory] backend =
+"none"` (as the live `control_plane`, `accountability` and `cp_route_*`
+agents already have); with it the scratch turn made exactly one provider
+request. The live `subsidiary_*` agent has `backend = "sqlite"` and the live
+`dashboard` agent the default; both change in the release.
+
+### D1.7 Task 1 results (scratch, 2026-12-06)
+- With the live `dashboard` risk profile (`readonly`, `workspace_only`), an
+  agent lists **50 built-in tools**, among them `shell`, `file_write`,
+  `file_edit`, `cron_add`, `http_request`, `browser`, `spawn_subagent`,
+  `delegate` and `model_switch`. Moving chat to `/ws/chat` without D1.3
+  would offer all of them to the model on the host.
+- `risk_profiles.identity_mcp_only` with the sentinel `allowed_tools` and
+  those 50 names in `excluded_tools` lists **no tools**, and the turn's
+  provider request carries no `tools`. The list is
+  `builtin-tools-zeroclaw-0.8.4.txt` beside this design; the release
+  regenerates it from the pinned binary.
+- `PUT /api/config/prop` on `agents.<a>.model_provider` takes effect on the
+  next connection with no reload or restart, for every family above (D1.4
+  holds).
+- Every family streamed three `chunk` frames before `done`; `done` carries
+  `provider`, `model`, `full_response`, token counts and `cost_usd`.
+- The scratch run used the installed (patched) binary, not an unpatched
+  build; the patch changes only `?stateless_generation=1`, which these
+  checks did not use.
+
 ## D2. Chat turn (`gateway-chat`, Req 3)
 
 ### D2.1 Method
@@ -278,6 +353,16 @@ shape from `llm_projection.rs:250`: path, name, schema, purpose) named
 `PickerSelect`; every `chat_router` call is removed. The selected `mode` goes
 in the `/api/chat` body (D2.2).
 
+The owner named 3tched.com as the UI (2026-12-06). Its chat path
+(`src/chat/door-chat-adapter.ts`, `native-routing.ts`,
+`router-committed-route.ts`, `model-catalog.ts`, `chat-response-client.ts`)
+moves the same way: options and selection through `threetched.Picker*`,
+turns through `POST /api/chat` → `chat_sdk.Turn` instead of
+`chat_response.submit_turn` / `get_turn_response`. Its control-plane admin
+button (`control-plane-model.ts`, an elevated `chat_router.config_patch` of
+another agent's `model_provider`) is removed; the owner changes that agent
+with the `threetched` CLI.
+
 ## D6. The chatbot renders its interface (`chat-ui`, Req 8)
 
 - No canvas component or pane. The page is one json-render root whose spec is
@@ -303,15 +388,27 @@ in the `/api/chat` body (D2.2).
 
 ## D7. `chat_router` removal (`chat-router-removal`, Req 9)
 
-Removed (task list carries the full inventory from `rg -l chat_router`, 117
-files at last count):
+The inventory (task 11a) is `inventory-chat-router.md` beside this design:
+every sealed method, its callers in odbus-verified and 3tched.com, and a
+destination. No sealed method has a live caller without a destination.
+Ordering constraints it found:
+- `cron_gateway.rs` / `cron_observer.rs` reach ZeroClaw only through
+  `ChatRouterRuntimeClient` and the runtime token; they need a token-less
+  gateway client before task 12.
+- 3tched.com still enters chat through `chat_response.submit_turn`, which
+  authorizes `chat_router.Chat`; it moves in the same release (D5.2).
+- The `core_persistence.rs` chat_router pin arms are deleted with the plugin;
+  the two stale private chat_router heads in the bridge ledger are dropped in
+  the release (drift report, 2026-12-06).
+
+Removed (full list in the inventory):
 - `crates/op-plugins/src/state_plugins/chat_router*.rs` and registration.
 - `crates/op-grpc-bridge/src/{chat_router_runtime,chat_router_generation,
   generation_runtime,runtime_chat_generations,runtime_agent_provider}.rs`,
   `generation_jobs_tests.rs`, the `chat_router` arms in `runtime_chat.rs`,
   `sdk_model_reply`, `native_client`, `__opdbus_need_model` handling.
 - op-web `chat_router` handlers and routes.
-- UI calls in `vendor/kiroween-ui/ui`.
+- UI calls in `vendor/kiroween-ui/ui` and 3tched.com (D5.2).
 - `tools/ai-sdk-cli` provider wiring (`createOpenAICompatible` → `:844/v1`).
 Reseal: `seal-plugins <new-catalog-dir>`, review the removal list
 (`chat_router` only, plus any plugin ids the build legitimately drops),

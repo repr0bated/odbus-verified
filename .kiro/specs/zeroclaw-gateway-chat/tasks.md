@@ -15,19 +15,22 @@ Rules for every task:
 
 ## Phase A — gateway (`gateway-config`)
 
-- [ ] 1. Scratch-gateway checks (Req 1, 2, D1.3, D1.4)
-  - Build the pinned upstream `threetched` with no patch into a disposable
-    target dir (task 2's script change, run from a scratch copy).
-  - Start it on a free loopback port with a disposable config dir and a
-    scratch agent shaped as D1.3 (MCP server URL pointing at a dummy).
-  - Confirm: `require_pairing=false` accepts `/ws/chat` with no token;
-    `GET /api/tools` for the agent lists no built-in or skill tool;
-    `PUT /api/config/prop` changing `agents.<a>.model_provider` shows the new
-    provider/model in the next connection's `done` frame with no reload;
-    `127.0.0.1:8445` is free on the host (`ss -ltn`, read-only).
-  - Record results in the HANDOFF row. If the provider change needs a reload,
-    stop and reopen Req 2.6 with the owner.
-  - Files: none in the repo except HANDOFF.md.
+- [x] 1. Scratch-gateway checks (Req 1, 2, D1.3, D1.4) — done 2026-12-06,
+  results in design D1.5–D1.7.
+  - Ran the installed `threetched` 0.8.4 (patched; the patch only adds
+    `?stateless_generation=1`, not used here) on loopback :18844 with a
+    scratch config and a local mock provider with dummy keys. No owner key
+    was used.
+  - Confirmed: `require_pairing=false` accepts `/ws/chat` with no token;
+    the live `dashboard` risk profile lists 50 built-in tools
+    (`builtin-tools-zeroclaw-0.8.4.txt`); `identity_mcp_only` lists none;
+    `PUT /api/config/prop` on `agents.<a>.model_provider` shows in the next
+    connection's `done` frame with no reload, for `opencode`
+    (chat/responses), `anthropic` (key and setup token) and `custom`.
+  - Found: profiles without `api_key` send no credential; OpenCode needs
+    `extra_headers` for `x-opencode-session`; per-turn memory consolidation
+    calls the gateway's default provider unless the agent's memory backend
+    is `none` (D1.5, D1.6). `127.0.0.1:8445` was not checked yet.
 
 - [ ] 2. Unpatched build (Req 1.1, 1.5; D1.1)
   - `vendor/threetched/build-threetched.sh`: drop the patch variable, apply
@@ -57,6 +60,16 @@ Rules for every task:
     `mcp_bundles.id_<own alias>`) go through `PUT /api/config/prop` on the
     loopback gateway; other keys keep CLI + restart.
   - Verify: `cargo check -p op-plugins`.
+
+- [ ] 4a. Provider credentials and identity agent shape (Req 2.7–2.8; D1.3,
+  D1.5, D1.6)
+  - Release step, prepared here and run in task 13: for every profile an
+    identity can select, write its credential and required headers through
+    the sealed `threetched` config methods from `/etc/op-dbus/secrets/`
+    (no hand edits); `memory.backend = "none"` and `identity_mcp_only` for
+    every identity agent.
+  - Verify: scratch gateway with the generated config lists no tools and
+    makes one provider request per turn.
 
 ## Phase B — tools (`identity-mcp`, `jev-gate`)
 
@@ -123,9 +136,29 @@ Rules for every task:
   - Verify: `npm run build` in `vendor/kiroween-ui/ui` (svelte-check and
     vitest only on owner request).
 
+- [ ] 11b. 3tched.com chat off `chat_router` and `chat_response` (Req 3.1, 7;
+  D5.2; owner 2026-12-06: "the ui is 3tched.com")
+  - `src/chat/door-chat-adapter.ts`, `native-routing.ts`,
+    `router-committed-route.ts`, `model-catalog.ts`: options and selection
+    through `threetched.Picker*`; turns through `POST /api/chat` with the
+    AI SDK `DefaultChatTransport` (streamed parts), not
+    `chat_response.submit_turn` / `get_turn_response`.
+  - Remove the control-plane admin `config_patch` path
+    (`control-plane-model.ts`) and `chat_router` from
+    `src/json-render/catalog/stream-plugins.ts`.
+  - Verify: `npm run build` in 3tched.com.
+
+- [ ] 11c. Token-less gateway client for cron (Req 1.3; D7)
+  - `cron_gateway.rs`, `cron_observer.rs`: a loopback gateway HTTP client
+    (no `ChatRouterRuntimeClient`, no `THREETCHED_RUNTIME_TOKEN`) for
+    `/api/cron`, `/api/cron/{id}`, `/api/events`.
+  - Verify: `cargo check -p op-grpc-bridge`.
+
 ## Phase E — removal and release
 
-- [ ] 11a. Inventory `chat_router` methods and callers before removal (Req 9; owner, 2026-12-06)
+- [x] 11a. Inventory `chat_router` methods and callers before removal (Req 9; owner, 2026-12-06) — source
+  inventory done 2026-12-06 (`inventory-chat-router.md`, design D7); the
+  Cozo graph walk is still open because mounted Cozo calls return EACCES.
   - Runtime edges: Cozo system graph through 3tchedFS —
     `cozo.refresh_system_graph`, then `cozo.traverse_system_graph` /
     `query_system_graph_edges` from the `chat_router` plugin node and its

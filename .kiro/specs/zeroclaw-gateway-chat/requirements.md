@@ -157,6 +157,16 @@ tools, so that nothing runs on the host on my behalf.
 6. A config write for one identity (agent, MCP entry, provider/model
    selection) SHALL NOT restart the shared gateway or drop another
    identity's in-flight turn.
+7. Each identity agent SHALL have `memory.backend = "none"`, so ZeroClaw
+   makes no per-turn memory-consolidation request to another provider and
+   keeps no second per-turn store (task 1 finding, design D1.6).
+8. Every provider profile an identity agent can be pointed at SHALL carry
+   the credential its family authenticates with (`api_key` for Bearer or
+   `x-api-key`, an auth profile for OAuth) and the headers its provider
+   requires (`x-opencode-session` for OpenCode), written by the release
+   through the sealed `threetched` config methods from the root-owned
+   secret files (owner, 2026-12-06: account for each provider's
+   authentication type; design D1.5).
 
 ### Requirement 3: Bridge as a `/ws/chat` client (`gateway-chat`)
 
@@ -285,6 +295,9 @@ pickers the schema declares, so that the UI never invents its own options.
    (A3). Personal mode SHALL keep its ledger exclusion.
 5. The UI SHALL render the pickers only from the declared surface. Every
    visible element SHALL be in the active json-render catalog.
+6. The picker SHALL offer only profiles whose credential is present for
+   their family's authentication type (D1.5); a profile without one, or a
+   provider whose `credential` is `off`, SHALL NOT be offered.
 
 ### Requirement 8: The chatbot renders its own interface (`chat-ui`)
 
