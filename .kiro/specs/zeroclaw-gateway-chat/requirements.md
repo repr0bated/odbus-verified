@@ -205,8 +205,13 @@ tokens appearing as they are generated, so that chat feels live.
    WebSocket and the turn SHALL end with an aborted receipt.
 9. The turn's receipt SHALL be the existing tracker receipt appended to the
    snowball. This spec SHALL add no other per-turn record or store.
-10. Personal-mode turns SHALL keep the existing rule: filtered inline, never
-    appended to the sled or its vectors.
+10. Personal-mode turns SHALL NOT be vectorized (owner, 2026-12-06: "as long
+    as it is not vectorized"; the host identity sled is cleared at session
+    end, after vectorization). The existing rule guarantees this: a personal
+    turn is filtered inline and never appended to the sled or its vectors,
+    decided from the admitted request mode. ZeroClaw's own memory, which
+    embeds, is off for identity agents (2.7). ZeroClaw's session store keeps
+    the conversation for context and is not vectorized.
 
 ### Requirement 4: Per-identity MCP endpoint (`identity-mcp`)
 
