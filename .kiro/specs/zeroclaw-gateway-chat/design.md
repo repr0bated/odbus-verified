@@ -160,7 +160,14 @@ Consequences for the live config (`/var/lib/zeroclaw/config.toml`):
 - Keys and headers are written into profiles by the release through the
   sealed `threetched` config methods from the root-owned files under
   `/etc/op-dbus/secrets/` (Req 2.5), never by hand. A profile whose credential
-  is absent is not offered by the picker (Req 7.6).
+  is absent is not offered by the picker (Req 7.6). The release step is
+  `deploy/provisioning/identity-gateway-config.sh --apply`, one stock
+  `threetched config patch` on stdin while nothing is listening on the
+  gateway port. It is not a ZeroClaw source patch. Do not follow it with
+  `PUT /api/config/prop`: that saves the running process's memory and drops
+  `api_key` and `extra_headers` that exist only on disk. Task 13 starts the
+  gateway once after the write. The session file name is
+  `opencode-session-<family>-<alias>` with family `opencode`.
 - OAuth classes in `/etc/op-dbus/model-providers.toml` (`openai` with
   `credential = "oauth"`) map to ZeroClaw auth profiles (`openai-codex`), not
   to an `api_key`; they are offered only when that auth profile exists.

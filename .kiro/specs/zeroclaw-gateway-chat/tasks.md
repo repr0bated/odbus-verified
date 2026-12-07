@@ -70,23 +70,33 @@ Rules for every task:
     loopback gateway; other keys keep CLI + restart.
   - Verify: `cargo check -p op-plugins`.
 
-- [ ] 4a. Provider credentials and identity agent shape (Req 2.7–2.8; D1.3,
-  D1.5, D1.6)
-  - Release step, prepared here and run in task 13: for every profile an
-    identity can select, write its credential through the sealed
-    `threetched` config methods from `/etc/op-dbus/secrets/` (no hand
-    edits); `memory.backend = "none"` and `identity_mcp_only` for every
-    identity agent.
-  - OpenCode session tag (Req 2.9, D1.5): for each existing
-    `providers.models.opencode.*` profile, write
+- [x] 4a. Provider credentials and identity agent shape (Req 2.7–2.8; D1.3,
+  D1.5, D1.6) — prepared 2026-12-07, not run. Not a ZeroClaw source patch:
+  the OpenCode factory already sends `extra_headers`.
+  - `deploy/provisioning/identity-gateway-config.sh` is the release step.
+    Task 13 runs it with `--apply` only after the gateway is stopped. It
+    feeds one JSON array to the stock `threetched config patch` and stops.
+    It does not restart the gateway and does not call
+    `PUT /api/config/prop` (that save would drop `api_key` and
+    `extra_headers` that exist only on disk). Without `--apply` it only
+    prints the aliases and secret paths.
+  - For every existing `providers.models.opencode.*` profile that has a
+    model, write its credential from `/etc/op-dbus/secrets/` and
     `extra_headers.x-opencode-session` from
     `/etc/op-dbus/secrets/opencode-session-opencode-<alias>`. Create that
     file once, if absent, as 32 lowercase hex characters, root-owned. Do
     not copy the profile and do not put the tag on an `anthropic` profile.
     `anthropic.go_cp_route_qwen38_flash` and
     `anthropic.go_cp_route_claude_fable_51` stay out of the picker.
-  - Verify: scratch gateway with the generated config lists no tools and
-    makes one provider request per turn.
+  - `memory.backend = "none"`, `risk_profile = "identity_mcp_only"`, and
+    `skill_bundles = []` for `dashboard`, `accountability`,
+    `control_plane`, and any `subsidiary_<32 hex>` already in the config.
+    The same patch creates `identity_mcp_only` (sentinel `allowed_tools`,
+    the task 1 built-in list, `auto_approve = ["*"]`). `mcp_bundles` and
+    `mcp.servers` stay for task 13.
+  - Verify, not run: scratch gateway with the generated config lists no
+    tools and makes one provider request per turn. `sh -n` on the script
+    was run; the script itself was not.
 
 ## Phase B — tools (`identity-mcp`, `jev-gate`)
 
@@ -276,6 +286,9 @@ Rules for every task:
     only, plus any id the build drops on purpose); keep a copy of the current
     catalog.
   - Prepared live changes, recorded in HANDOFF before activation: gateway
+    stopped, then `deploy/provisioning/identity-gateway-config.sh --apply`
+    (task 4a), then the gateway started once. Do not call
+    `PUT /api/config/prop` between that write and the new process. Gateway
     token file removed; `OP_IDENTITY_MCP_LISTEN` in `/etc/op-dbus/env/`;
     per-identity secrets `identity-mcp-<alias>` and agent entries (D1.3) for
     each chatting identity (host provisioner); grants for the three new caps
