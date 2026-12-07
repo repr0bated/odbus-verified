@@ -515,9 +515,119 @@ fn subsidiary_config_capabilities() -> [String; 3] {
 }
 
 /// `config.set` and `config.patch` write the file and leave the gateway's
-/// in-memory copy unchanged until `POST /admin/reload`.
+/// in-memory copy unchanged until `POST /admin/reload`. An identity-agent
+/// `config.set` does not reach this: it uses `PUT /api/config/prop`.
 fn config_write_needs_reload(method: &str) -> bool {
     matches!(method, "config.set" | "config.patch")
+}
+
+/// One identity's agent, its `id_<alias>` MCP server, or that server's bundle.
+/// `agents.<alias>.…` covers the caller's own mode agent and `subsidiary_<uuid>`.
+/// Shared keys (`gateway.*`, `providers.*`, `risk_profiles.*`) stay on the CLI.
+fn identity_agent_config_path(path: &str) -> bool {
+    let mut parts = path.split('.');
+    let root = parts.next().unwrap_or("");
+    let alias_ok = |segment: &str| {
+        !segment.is_empty()
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    };
+    let server_ok = |segment: &str| segment.starts_with("id_") && alias_ok(&segment[3..]);
+    let field_ok = |rest: &mut std::str::Split<'_, char>| {
+        let mut saw_field = false;
+        for part in rest {
+            if part.is_empty() {
+                return false;
+            }
+            saw_field = true;
+        }
+        saw_field
+    };
+    match root {
+        "agents" => alias_ok(parts.next().unwrap_or("")) && field_ok(&mut parts),
+        "mcp_bundles" => server_ok(parts.next().unwrap_or("")) && field_ok(&mut parts),
+        "mcp" => {
+            parts.next() == Some("servers")
+                && server_ok(parts.next().unwrap_or(""))
+                && field_ok(&mut parts)
+        }
+        _ => false,
+    }
+}
+
+/// `config.set` positionals are the property path and the CLI value token.
+/// A config-dir selector is allowed; any other flag stays on the CLI path.
+fn identity_config_set(value: &Value) -> Option<(String, String)> {
+    let object = value.as_object()?;
+    if object
+        .keys()
+        .any(|key| key != "arguments" && key != "--config-dir" && key != "-c")
+    {
+        return None;
+    }
+    let arguments = object.get("arguments")?.as_array()?;
+    if arguments.len() != 2 {
+        return None;
+    }
+    Some((
+        arguments.first()?.as_str()?.to_owned(),
+        arguments.get(1)?.as_str()?.to_owned(),
+    ))
+}
+
+/// The CLI token is a raw string. A JSON array or object is sent typed,
+/// because `PUT /api/config/prop` rejects a string for those fields.
+fn config_put_value(token: &str) -> Value {
+    match serde_json::from_str::<Value>(token) {
+        Ok(value @ (Value::Array(_) | Value::Object(_))) => value,
+        _ => Value::String(token.to_owned()),
+    }
+}
+
+fn put_config_prop(path: &str, value: &Value) -> Result<String> {
+    let addr = gateway_addr()?;
+    let body = serde_json::to_vec(&serde_json::json!({ "path": path, "value": value }))
+        .context("threetched gateway config write was not encoded")?;
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3))
+        .context("threetched gateway config write did not connect")?;
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .context("threetched gateway config write timeout was not set")?;
+    stream
+        .set_write_timeout(Some(std::time::Duration::from_secs(3)))
+        .context("threetched gateway config write timeout was not set")?;
+    let host = match addr {
+        std::net::SocketAddr::V4(_) => "127.0.0.1".to_owned(),
+        std::net::SocketAddr::V6(_) => "[::1]".to_owned(),
+    };
+    let request = format!(
+        "PUT /api/config/prop HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+        port = addr.port(),
+        len = body.len()
+    );
+    use std::io::Write;
+    stream
+        .write_all(request.as_bytes())
+        .context("threetched gateway config write was not sent")?;
+    stream
+        .write_all(&body)
+        .context("threetched gateway config write was not sent")?;
+    let response = read_reload_response(&mut stream)?;
+    let text = std::str::from_utf8(&response).unwrap_or("");
+    let status = text.split_whitespace().nth(1).unwrap_or("");
+    ensure!(
+        status.len() == 3
+            && status.starts_with('2')
+            && status.bytes().all(|byte| byte.is_ascii_digit()),
+        "threetched gateway config write was refused"
+    );
+    let stdout = text
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body)
+        .unwrap_or("")
+        .to_owned();
+    Ok(stdout)
 }
 
 /// Digest of the document the gateway process reads. Absent when the file is
@@ -734,6 +844,32 @@ pub async fn dispatch(
         // A cancelled RPC must not release service serialization before the
         // worker has killed and reaped its child group.
         let _operation = operation;
+        if method == "config.set"
+            && value
+                .get("arguments")
+                .and_then(Value::as_array)
+                .is_some_and(|arguments| {
+                    arguments.len() == 2
+                        && arguments
+                            .first()
+                            .and_then(Value::as_str)
+                            .is_some_and(identity_agent_config_path)
+                })
+        {
+            // Extra flags would fall through to the CLI and restart every
+            // agent. Refuse instead. A plain set uses the gateway property
+            // update, which saves and swaps the live copy.
+            let (path, token) = identity_config_set(&value).context(
+                "an identity-agent config.set does not take extra flags",
+            )?;
+            let _command = prepare_command(&method, &value, &source)?;
+            ensure!(
+                !cancelled.load(Ordering::Acquire),
+                "threetched config write was cancelled before it started"
+            );
+            let stdout = put_config_prop(&path, &config_put_value(&token))?;
+            return Ok(serde_json::json!({ "stdout": stdout, "stderr": "", "exit": 0 }));
+        }
         let config_dir = Path::new(&source.config_dir);
         let digest_before = if config_write_needs_reload(&method) {
             Some(config_toml_digest(config_dir)?)
@@ -1003,6 +1139,47 @@ esac
         assert!(gateway_refresh_required(Some("before"), Some("after")));
         assert!(gateway_refresh_required(None, Some("created")));
         assert!(gateway_refresh_required(Some("removed"), None));
+    }
+
+    #[test]
+    fn identity_agent_keys_update_through_the_gateway_property() {
+        assert!(identity_agent_config_path(
+            "agents.subsidiary_0123456789abcdef0123456789abcdef.model_provider"
+        ));
+        assert!(identity_agent_config_path(
+            "agents.dashboard.memory.backend"
+        ));
+        assert!(identity_agent_config_path(
+            "mcp_bundles.id_dashboard.servers"
+        ));
+        assert!(identity_agent_config_path("mcp.servers.id_dashboard.url"));
+        assert!(!identity_agent_config_path("agents.dashboard"));
+        assert!(!identity_agent_config_path("gateway.port"));
+        assert!(!identity_agent_config_path(
+            "providers.models.opencode.go_dashboard.model"
+        ));
+        assert!(!identity_agent_config_path(
+            "risk_profiles.identity_mcp_only.allowed_tools"
+        ));
+        assert!(!identity_agent_config_path("mcp.servers.other.url"));
+        assert!(!identity_agent_config_path("mcp_bundles.default.servers"));
+        let set = serde_json::json!({
+            "arguments": ["agents.dashboard.model_provider", "opencode.go_dashboard"]
+        });
+        assert_eq!(
+            identity_config_set(&set).unwrap().0,
+            "agents.dashboard.model_provider"
+        );
+        assert_eq!(
+            config_put_value("opencode.go_dashboard"),
+            serde_json::json!("opencode.go_dashboard")
+        );
+        assert_eq!(config_put_value("[]"), serde_json::json!([]));
+        assert!(identity_config_set(&serde_json::json!({
+            "arguments": ["agents.dashboard.model_provider", "opencode.go_dashboard"],
+            "--json": true
+        }))
+        .is_none());
     }
 
     #[test]

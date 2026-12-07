@@ -59,7 +59,11 @@ Rules for every task:
   - Verify: `cargo check -p op-grpc-bridge`; `rg THREETCHED_RUNTIME_TOKEN`
     finds nothing outside history.
 
-- [ ] 4. Config writes without restart (Req 2.5–2.6; D1.4)
+- [x] 4. Config writes without restart (Req 2.5–2.6; D1.4) — done 2026-12-07
+  in source, not checked with cargo, not live. `config.set` of
+  `agents.<alias>.*`, `mcp.servers.id_<alias>.*`, or `mcp_bundles.id_<alias>.*`
+  uses `PUT /api/config/prop` and does not reload or restart. Other keys,
+  including `config.patch`, keep the CLI and the gateway restart.
   - `crates/op-plugins/src/state_plugins/threetched.rs`: identity-agent keys
     (`agents.<own alias>.*`, `mcp.servers` entry `id_<own alias>`,
     `mcp_bundles.id_<own alias>`) go through `PUT /api/config/prop` on the
