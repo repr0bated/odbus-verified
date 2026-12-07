@@ -214,12 +214,15 @@ tokens appearing as they are generated, so that chat feels live.
 9. The turn's receipt SHALL be the existing tracker receipt appended to the
    snowball. This spec SHALL add no other per-turn record or store.
 10. Personal-mode turns SHALL NOT be vectorized (owner, 2026-12-06: "as long
-    as it is not vectorized"; the host identity sled is cleared at session
-    end, after vectorization). The existing rule guarantees this: a personal
-    turn is filtered inline and never appended to the sled or its vectors,
-    decided from the admitted request mode. ZeroClaw's own memory, which
-    embeds, is off for identity agents (2.7). ZeroClaw's session store keeps
-    the conversation for context and is not vectorized.
+    as it is not vectorized"). The host identity sled is the other modes:
+    they are appended, vectorized at session end, and that per-session
+    ledger is then cleared. A personal turn is decided from the admitted
+    request mode, filtered inline, and never appended to that sled or its
+    vectors. Its store is the identity volume's Cozo database at
+    `memory/cozo` (RocksDB-backed, no vector index), the existing
+    personal-mode rule; this spec does not build that store. ZeroClaw's own
+    memory, which embeds, is off for identity agents (2.7). ZeroClaw's
+    session store keeps the conversation for context and is not vectorized.
 
 ### Requirement 4: Per-identity MCP endpoint (`identity-mcp`)
 
