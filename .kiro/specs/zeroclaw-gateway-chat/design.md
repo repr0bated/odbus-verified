@@ -135,12 +135,28 @@ Consequences for the live config (`/var/lib/zeroclaw/config.toml`):
   `threetched-gateway` is installed). `custom.cheaper_inference` also has no
   key.
 - OpenCode Go refuses a request without `x-opencode-session`
-  (MissingSessionID). ZeroClaw sends it only from the profile's
-  `extra_headers`, so every `opencode` profile needs
-  `extra_headers = { "x-opencode-session" = "<opaque per profile>" }`. That
-  value is shared by every agent pointed at the profile (the bridge used one
-  per trace). Whether OpenCode's Messages endpoint (`anthropic.go_*`) also
-  needs it is a live-only check.
+  (MissingSessionID). The header is a sticky-routing and prompt-cache tag,
+  not a conversation id and not an identity. The direct path
+  (`runtime_agent_provider.rs`, `9fd09101`) sends 32 hex characters of
+  SHA-256 of the caller trace, or of the agent alias when it has no trace.
+- Decision (owner asked to resolve this, 2026-12-07): one opaque tag per
+  existing catalog profile, shared by every agent pointed at it. ZeroClaw
+  sends `extra_headers` only from the profile, and only from the compat and
+  responses factories (`factory.rs` `apply_compat_options`,
+  `build_responses_provider_if_requested`). A per-identity tag would mean a
+  private copy of the profile, which duplicates the credential and is
+  forbidden (Req 7.3, D5.1). Sharing the tag matches sharing the profile's
+  key and model. The conversation stays ZeroClaw's session, which is already
+  per identity and chat (D2.3). The release writes
+  `extra_headers.x-opencode-session` from
+  `/etc/op-dbus/secrets/opencode-session-<family>-<alias>` (32 lowercase hex
+  characters, created once if absent, root-owned). It does not log the tag.
+  Catalog profiles are not given a shared constant in git.
+- The `anthropic` factory never reads `extra_headers`, so a tag on
+  `anthropic.go_cp_route_qwen38_flash` or
+  `anthropic.go_cp_route_claude_fable_51` (both `https://opencode.ai/zen/go`)
+  would not be sent. Those profiles are not offered. No ZeroClaw patch.
+  Task 13 may lift that only if a live call without the header succeeds.
 - Keys and headers are written into profiles by the release through the
   sealed `threetched` config methods from the root-owned files under
   `/etc/op-dbus/secrets/` (Req 2.5), never by hand. A profile whose credential
@@ -340,7 +356,9 @@ shape from `llm_projection.rs:250`: path, name, schema, purpose) named
   profile's model), and selecting one points the caller's agent at it. No
   profile is copied or edited, so no provider secret is duplicated and no
   shared profile changes (this ends the 2026-12-02 side effect where a
-  subsidiary selection rewrote a shared profile's model). A model with no
+  subsidiary selection rewrote a shared profile's model). The OpenCode
+  session tag is already on that profile (D1.5); selecting it does not mint
+  another. A model with no
   profile is added by the owner as a new profile, not by the picker.
 - `PickerSelect`: resolves the caller's own alias for `mode`, writes
   `agents.<alias>.model_provider` with D1.4. Refuses another alias and

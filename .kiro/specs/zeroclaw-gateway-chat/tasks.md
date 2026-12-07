@@ -64,10 +64,18 @@ Rules for every task:
 - [ ] 4a. Provider credentials and identity agent shape (Req 2.7–2.8; D1.3,
   D1.5, D1.6)
   - Release step, prepared here and run in task 13: for every profile an
-    identity can select, write its credential and required headers through
-    the sealed `threetched` config methods from `/etc/op-dbus/secrets/`
-    (no hand edits); `memory.backend = "none"` and `identity_mcp_only` for
-    every identity agent.
+    identity can select, write its credential through the sealed
+    `threetched` config methods from `/etc/op-dbus/secrets/` (no hand
+    edits); `memory.backend = "none"` and `identity_mcp_only` for every
+    identity agent.
+  - OpenCode session tag (Req 2.9, D1.5): for each existing
+    `providers.models.opencode.*` profile, write
+    `extra_headers.x-opencode-session` from
+    `/etc/op-dbus/secrets/opencode-session-opencode-<alias>`. Create that
+    file once, if absent, as 32 lowercase hex characters, root-owned. Do
+    not copy the profile and do not put the tag on an `anthropic` profile.
+    `anthropic.go_cp_route_qwen38_flash` and
+    `anthropic.go_cp_route_claude_fable_51` stay out of the picker.
   - Verify: scratch gateway with the generated config lists no tools and
     makes one provider request per turn.
 
