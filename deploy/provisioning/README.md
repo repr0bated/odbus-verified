@@ -121,9 +121,9 @@ responses are marked `mock: true` and carry no live admission.
 | 3 | `30-provision-container.sh new <pubkey> <iid1> [NAME]` | New container from the sealed seed + new identity sled volume, labels, devices. |
 | 3 | `30-provision-container.sh complete <NAME>` | Existing container that already has its sled (e.g. `3xcontrolchatbot`): verify sled, set labels, add missing devices. |
 | 3b | `35-refresh-binaries.sh <NAME>` | Existing stopped container: copy current `3tched-fs` (dup-path fix), `op-grpc-bridge`, `op-tunnel-door`, `op-identity-accept` into its rootfs; old files kept as `.pre-<stamp>`; refuses if the rootfs glibc is too old. |
-| 3c | `sv/threetched-gateway` → `pair-threetched-gateway.sh` (via `sv/threetched-pair`) | **Host, before any bridge**: zero claw (`threetched`) in gateway mode on root-exclusive `127.0.0.1:844`, then pair once → `/etc/op-dbus/secrets/threetched-runtime-token`. See "Zero claw gateway + pairing". |
+| 3c | `sv/threetched-gateway` | **Host, before any bridge**: zero claw (`threetched`) in gateway mode on root-exclusive `127.0.0.1:844`. Pairing is off; do not issue a gateway token. |
 | 4 | `START=1 …` / `incus start <NAME>` | Start. In-container runit brings up mounts → bridge; host bridge adopts the sled on the first lungs bind. |
-| 5 | `40-verify.sh [NAME]` | Read-only: seeds ro state, sled→container count (must be 1), devices, in-container service status, threetched gateway health + runtime-token file presence/mode (never its contents). |
+| 5 | `40-verify.sh [NAME]` | Read-only: seeds ro state, sled→container count (must be 1), devices, in-container service status, threetched gateway health. A leftover runtime-token file is reported and removed by the release. |
 
 Select the seed with `SEED_NAME` (default `@seed`; `@antix-seed` is not in the pool). Settings
 (binary paths, pool, NextDNS version/checksum) are in `lib.sh`.
@@ -301,16 +301,12 @@ profile and device in; device defaults to the session id).
   lists `127.0.0.1` (this client) then `127.0.0.2` (the BPF stub).
   nextdns' own log lines may include the profile in its DoH URL; `/var/log/nextdns` stays in the container.
 
-### Runtime token  (blocker resolved by step 3c)
+### Gateway token
 
-The bridge reads `THREETCHED_RUNTIME_ENDPOINT` (fixed to `http://127.0.0.1:844` in the
-production runit service),
-`THREETCHED_RUNTIME_AGENT` (default `dashboard`) and the token from
-`/etc/op-dbus/secrets/threetched-runtime-token` (root-owned, 0400/0600, `[A-Za-z0-9._~-]`,
-≤ 8192; `deploy/runit/op-grpc-bridge/run:82-109`). Nothing in the repo generates it: it is
-the bearer token the zero claw gateway issues when a client pairs. `pair-threetched-gateway.sh`
-produces it (below). Never use `zeroclaw-gateway.token` for it. Until step 3c has run, the
-token is absent and chat runtime calls are refused.
+The bridge reads `THREETCHED_RUNTIME_ENDPOINT` (fixed to `http://127.0.0.1:844`) and
+`THREETCHED_RUNTIME_AGENT` (default `dashboard`). It does not read or send a gateway
+pairing token. `[gateway] require_pairing` is false. `pair-threetched-gateway.sh` does
+not issue a token. The release removes any leftover file under `/etc/op-dbus/secrets/`.
 
 ## Zero claw gateway + pairing
 
@@ -318,8 +314,8 @@ Zero claw = `/usr/local/libexec/op-dbus/threetched/threetched` (`zeroclaw 0.8.4`
 spelled `threetched`, nothing renamed). It runs **only as a gateway**: all backend model
 traffic goes through it, so no `agent`/standalone mode. Config/data dir `/var/lib/zeroclaw`
 (`/var/lib/threetched` is a symlink to it): `config.toml` `[gateway] host=127.0.0.1 port=844
-require_pairing=true allow_public_bind=false`; `paired_tokens` are stored encrypted with
-`/var/lib/zeroclaw/.secret_key`.
+require_pairing=false allow_public_bind=false`. A leftover `paired_tokens` entry in
+`/var/lib/zeroclaw` is unused once that config is what the gateway runs.
 
 **Gateway command** (`sv/threetched-gateway/run`):
 
@@ -332,30 +328,13 @@ another gateway). Readiness `check`: `GET /health` (`crates/zeroclaw-gateway/src
 The run script refuses to start if something already listens on 844 or if the kernel's
 `ip_unprivileged_port_start` no longer protects that port.
 
-**Pairing** (`pair-threetched-gateway.sh`, run by `sv/threetched-pair` or by hand as root):
+**Pairing is off.** Do not run a pair flow and do not write a gateway token.
+`sv/threetched-pair` only keeps `/run/threetched-paired` so an older image that
+waits on the flag can start. Ordering is `threetched-gateway` up (`sv check` =
+`/health`), then `op-grpc-bridge`.
 
-1. `POST http://127.0.0.1:844/admin/paircode/new` → `{"pairing_code": …}`. Localhost-only;
-   generates a fresh one-time code **without revoking** existing tokens
-   (`lib.rs:1638`, `3984-4120`; CLI equivalent `threetched gateway get-paircode --new`).
-   Plain `GET /admin/paircode` / `get-paircode` returns no code once any client is paired —
-   antix1 already has paired tokens, so `--new` is the right call.
-2. `POST /pair` with header `X-Pairing-Code: <code>` → `{"paired":true,"persisted":true,"token":…}`
-   (`lib.rs:1642`, `2242-2348`); the gateway persists the token hash encrypted in `config.toml`.
-3. Verify with `GET /api/status` + `Authorization: Bearer <token>` (`api.rs:241-248`).
-4. Write atomically: temp file `install -o root -g root -m 0600` in `/etc/op-dbus/secrets`,
-   then `mv` over `threetched-runtime-token`.
-
-Code and token live only in 0600 temp files and curl `-H @file` headers (never argv, stdout or
-logs). An existing valid, accepted token → no-op (pair once). `--force` pairs an additional client;
-revoke an old one with `threetched gateway get-paircode --rotate-device <id>`.
-
-**Ordering:** `threetched-gateway` up (`sv check` = `/health`) → `threetched-pair` (token written,
-`/run/threetched-paired`) → `op-grpc-bridge`. The bridge-side wait is in `runit/op-grpc-bridge/run`
-(image) and as a snippet for the host bridge in `sv/op-grpc-bridge.gateway-dep/README`.
-
-**Install (not done; templates only):** copy `sv/threetched-gateway` and `sv/threetched-pair` to
-`/etc/sv/`, `pair-threetched-gateway.sh` to `/usr/local/libexec/op-dbus/provisioning/`, add the
-snippet to the bridge run script, then link into the runsvdir.
+**Install (not done; templates only):** copy `sv/threetched-gateway` to `/etc/sv/`,
+then link it into the runsvdir. Do not install a pairing step.
 
 **Uncertain / check before enabling:**
 * The repo's own service runs the same explicit `threetched gateway start` command on port 844

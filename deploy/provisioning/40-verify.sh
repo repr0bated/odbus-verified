@@ -13,7 +13,11 @@ done
 echo "== threetched gateway (127.0.0.1:844)"
 curl -fsS -o /dev/null --max-time 3 http://127.0.0.1:844/health && echo "  health: up" || echo "  health: down"
 TK=/etc/op-dbus/secrets/threetched-runtime-token
-[ -f "$TK" ] && echo "  runtime token: present $(stat -Lc '%U:%G %a' "$TK")" || echo "  runtime token: absent (run pair-threetched-gateway.sh)"
+if [ -f "$TK" ]; then
+  echo "  runtime token: still present (unused; the release removes it)"
+else
+  echo "  runtime token: absent"
+fi
 N=${1:-}; [ -n "$N" ] || exit 0
 echo "== $N devices"; incus config device list "$N" | sed 's/^/  /'
 echo "== $N state: $(incus list -f csv -c s "^$N\$")"

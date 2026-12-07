@@ -15,7 +15,7 @@ directory = "shared/skills/default"
 [gateway]
 host = "127.0.0.1"
 port = 844
-require_pairing = true
+require_pairing = false
 allow_public_bind = false
 allow_remote_admin = false
 request_timeout_secs = 30
@@ -240,3 +240,67 @@ exposed_skills = ["plugin-schema"]
 
 [agents.cp_route_claude_fable_51.memory]
 backend = "none"
+
+# Identity agents use this profile so a chat turn offers no built-in tool.
+# `__opdbus_no_builtin__` matches nothing. `excluded_tools` is the task 1
+# capture of the pinned zeroclaw 0.8.4 built-ins; the release regenerates it
+# from that binary. `auto_approve` is only this profile, whose tools are the
+# identity's own MCP tools.
+[risk_profiles.identity_mcp_only]
+allowed_tools = ["__opdbus_no_builtin__"]
+excluded_tools = [
+    "shell",
+    "file_read",
+    "file_write",
+    "file_edit",
+    "glob_search",
+    "content_search",
+    "cron_add",
+    "cron_list",
+    "cron_remove",
+    "cron_update",
+    "cron_run",
+    "cron_runs",
+    "memory_store",
+    "memory_recall",
+    "memory_forget",
+    "memory_export",
+    "memory_purge",
+    "schedule",
+    "spawn_subagent",
+    "send_message_to_peer",
+    "model_routing_config",
+    "model_switch",
+    "proxy_config",
+    "git_operations",
+    "pushover",
+    "calculator",
+    "weather",
+    "canvas",
+    "TodoWrite",
+    "llm_task",
+    "browser_open",
+    "browser",
+    "http_request",
+    "web_fetch",
+    "web_search_tool",
+    "backup",
+    "screenshot",
+    "image_info",
+    "sessions_current",
+    "sessions_list",
+    "sessions_history",
+    "sessions_send",
+    "poll",
+    "reaction",
+    "git_forge",
+    "channel_room",
+    "ask_user",
+    "send_via",
+    "escalate_to_human",
+    "delegate",
+]
+auto_approve = ["*"]
+
+[mcp]
+deferred_loading = true

@@ -125,37 +125,12 @@ elif [ -f /etc/op-dbus/browser-ingress-hosts.json ]; then
     export OP_BROWSER_HOSTMAP_PATH
 fi
 
-# The native router's provider-only generation protocol requires a real paired
-# subject. Consume the operator-provisioned token from a root-only file; never
-# accept the secret itself from the broad environment file.
+# The gateway listens on loopback with pairing off. The bridge does not read
+# or send a gateway token.
 export THREETCHED_RUNTIME_ENDPOINT=http://127.0.0.1:844
 export THREETCHED_RUNTIME_AGENT="${THREETCHED_RUNTIME_AGENT:-dashboard}"
 # Door selection is not limited to OpenCode profiles.
 export THREETCHED_REQUIRE_OPENCODE=0
-startup_phase runtime-token
-THREETCHED_RUNTIME_TOKEN_FILE=${THREETCHED_RUNTIME_TOKEN_FILE:-/etc/op-dbus/secrets/threetched-runtime-token}
-unset THREETCHED_RUNTIME_TOKEN
-if [ ! -f "$THREETCHED_RUNTIME_TOKEN_FILE" ] || [ -L "$THREETCHED_RUNTIME_TOKEN_FILE" ]; then
-    echo "protected threetched runtime token file is missing or not a regular file" >&2
-    exit 78
-fi
-set -- $(stat -Lc '%u %a' "$THREETCHED_RUNTIME_TOKEN_FILE")
-[ "$1" -eq 0 ] && { [ "$2" = 400 ] || [ "$2" = 600 ]; } || {
-    echo "threetched runtime token file must be root-owned with mode 0400 or 0600" >&2
-    exit 78
-}
-THREETCHED_RUNTIME_TOKEN=$(cat "$THREETCHED_RUNTIME_TOKEN_FILE")
-case "$THREETCHED_RUNTIME_TOKEN" in
-    ''|*[!A-Za-z0-9._~-]*)
-        echo "threetched runtime token file has an invalid token" >&2
-        exit 78
-        ;;
-esac
-[ "${#THREETCHED_RUNTIME_TOKEN}" -le 8192 ] || {
-    echo "threetched runtime token exceeds its transport bound" >&2
-    exit 78
-}
-export THREETCHED_RUNTIME_TOKEN
 export OPDBUS_READY_PATH="${OPDBUS_READY_PATH:-$DEFAULT_READY_PATH}"
 rm -f -- "$OPDBUS_READY_PATH"
 

@@ -42,7 +42,12 @@ Rules for every task:
   - Verify: the script emits `target/threetched-artifacts/threetched/{threetched,manifest.json}`
     and `manifest.json` has no `patches`.
 
-- [ ] 3. Runtime config, no token (Req 1.2–1.4; D1.2)
+- [x] 3. Runtime config, no token (Req 1.2–1.4; D1.2) — done 2026-12-07:
+  `require_pairing = false`, `[mcp] deferred_loading`, and
+  `risk_profiles.identity_mcp_only` are in the runtime config. The bridge
+  no longer reads or sends a gateway pairing token. Loopback checks go
+  through `gateway_loopback_addr`. The token file stays until task 13.
+  `cargo check` was not run.
   - `deploy/config/threetched-runtime.toml`: `require_pairing = false`,
     `[mcp] deferred_loading = true`, `[risk_profiles.identity_mcp_only]`
     (sentinel `allowed_tools`, generated `excluded_tools` from task 1,

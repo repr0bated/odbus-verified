@@ -49,15 +49,10 @@ fn job(id: &str, enabled: bool) -> Value {
 }
 
 async fn native_gateway(State(state): State<NativeFixture>, request: Request) -> impl IntoResponse {
-    if request
-        .headers()
-        .get(AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        != Some("Bearer fixture-token")
-    {
+    if request.headers().contains_key(AUTHORIZATION) {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(json!({"error":"unauthorized"})),
+            Json(json!({"error":"gateway pairing token is not used"})),
         );
     }
     state.calls.fetch_add(1, Ordering::SeqCst);
@@ -152,11 +147,7 @@ async fn real_bounded_transport_maps_all_nine_canonical_methods() {
         .unwrap();
     });
     let gateway = ChatRouterCronGateway {
-        client: ChatRouterRuntimeClient::new(
-            format!("http://{address}"),
-            "operator".into(),
-            Some("fixture-token".into()),
-        ),
+        client: ChatRouterRuntimeClient::new(format!("http://{address}"), "operator".into()),
     };
     let methods = CronMethods::new(Arc::new(gateway));
 

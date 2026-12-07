@@ -771,7 +771,6 @@ mod tests {
         let _restore = Restore(
             [
                 "THREETCHED_RUNTIME_ENDPOINT",
-                "THREETCHED_RUNTIME_TOKEN",
                 "OP_GRANTS_PATH",
             ]
             .into_iter()
@@ -789,8 +788,6 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         // FIXME: Audit that the environment access only happens in single-threaded code.
         unsafe { std::env::set_var("THREETCHED_RUNTIME_ENDPOINT", endpoint) };
-        // FIXME: Audit that the environment access only happens in single-threaded code.
-        unsafe { std::env::remove_var("THREETCHED_RUNTIME_TOKEN") };
         let event_chain = Arc::new(tokio::sync::RwLock::new(op_state_store::EventChain::new(
             op_state_store::ChainConfig::default(),
         )));

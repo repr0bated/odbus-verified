@@ -223,7 +223,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = ChatRouterRuntimeClient::new(endpoint, CONTROL_PLANE_AGENT.into(), None)
+        let client = ChatRouterRuntimeClient::new(endpoint, CONTROL_PLANE_AGENT.into())
             .with_sealed_identity(Some("canonical-fixture-sid1"));
         let admission = Arc::new(Admission(AtomicUsize::new(0)));
         let result = complete_with_client(

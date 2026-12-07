@@ -565,7 +565,7 @@ pub fn gateway_addr() -> Result<std::net::SocketAddr> {
 /// A literal loopback `http` origin (`http://127.0.0.1:<port>` or
 /// `http://[::1]:<port>`). Anything else is refused: the gateway is not a
 /// caller-supplied URL and is never reached off loopback.
-fn gateway_loopback_addr(endpoint: &str) -> Result<std::net::SocketAddr> {
+pub fn gateway_loopback_addr(endpoint: &str) -> Result<std::net::SocketAddr> {
     let rest = endpoint
         .trim()
         .strip_prefix("http://")

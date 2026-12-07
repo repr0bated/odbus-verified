@@ -306,7 +306,6 @@ mod tests {
         let client = crate::chat_router_runtime::ChatRouterRuntimeClient::new(
             format!("http://{address}"),
             "fixture".into(),
-            None,
         );
         let tools = read_native_tools_with(&client).await.unwrap();
         server.await.unwrap();

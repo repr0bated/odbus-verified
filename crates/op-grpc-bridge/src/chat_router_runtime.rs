@@ -97,7 +97,6 @@ pub(crate) struct ChatRouterRuntimeClient {
     endpoint: String,
     endpoint_error: Option<String>,
     agent_alias: String,
-    token: Option<String>,
     sealed_identity: Option<String>,
     trace_id: Option<String>,
 }
@@ -226,10 +225,7 @@ impl ChatRouterRuntimeClient {
             .unwrap_or_else(|_| DEFAULT_ENDPOINT.to_string());
         let agent_alias = std::env::var("THREETCHED_RUNTIME_AGENT")
             .unwrap_or_else(|_| DEFAULT_AGENT_ALIAS.to_string());
-        let token = std::env::var("THREETCHED_RUNTIME_TOKEN")
-            .ok()
-            .filter(|value| !value.trim().is_empty());
-        let client = Self::new(endpoint, agent_alias, token);
+        let client = Self::new(endpoint, agent_alias);
         #[cfg(not(test))]
         let mut client = client;
         #[cfg(not(test))]
@@ -241,14 +237,14 @@ impl ChatRouterRuntimeClient {
     }
 
     /// Build a client for a dedicated native agent alias while retaining the
-    /// endpoint and token configured for the bridge process.
+    /// endpoint configured for the bridge process.
     pub(crate) fn for_agent_alias(agent_alias: &str) -> Self {
         let mut client = Self::from_env();
         client.agent_alias = agent_alias.to_owned();
         client
     }
 
-    pub(crate) fn new(endpoint: String, agent_alias: String, token: Option<String>) -> Self {
+    pub(crate) fn new(endpoint: String, agent_alias: String) -> Self {
         let endpoint = endpoint.trim_end_matches('/').to_string();
         let endpoint_error = validate_loopback_endpoint(&endpoint).err();
         let (http, client_error) = match reqwest::Client::builder()
@@ -271,7 +267,6 @@ impl ChatRouterRuntimeClient {
             endpoint,
             endpoint_error,
             agent_alias,
-            token,
             sealed_identity: None,
             trace_id: None,
         }
@@ -301,7 +296,7 @@ impl ChatRouterRuntimeClient {
     }
 
     /// Construct the private stateless generation transport from this same
-    /// runtime owner's endpoint and credential. The native adapter requires a
+    /// runtime owner's endpoint. No gateway pairing token is sent. The native adapter requires a
     /// versioned stateless ACK before it releases the prompt; old gateways fail
     /// closed. No separate environment-selected provider/client is introduced.
     pub(crate) fn spawn_stateless_generation(
@@ -327,18 +322,13 @@ impl ChatRouterRuntimeClient {
         expected_provider: Option<String>,
         expected_model: Option<String>,
     ) -> anyhow::Result<crate::chat_router_generation::NativeGenerationTask> {
-        // Reuse the configured client's strict endpoint validation, and require
-        // an explicit credential rather than anonymous shared-gateway access.
+        // The gateway does not use a pairing token. Loopback is the check.
         self.http()?;
-        anyhow::ensure!(
-            self.token.as_ref().is_some_and(|token| !token.is_empty()),
-            "authenticated stateless generation requires a configured runtime token"
-        );
         input.validate()?;
         crate::chat_router_generation::NativeGenerationTask::spawn(
             crate::chat_router_generation::NativeGenerationRequest {
                 endpoint: self.endpoint.clone(),
-                bearer_token: self.token.clone(),
+                bearer_token: None,
                 agent_alias: input.agent_alias,
                 native_session_id,
                 prompt: input.prompt,
@@ -490,10 +480,7 @@ impl ChatRouterRuntimeClient {
         if let Some(error) = &self.endpoint_error {
             return Err(anyhow!(error.clone()));
         }
-        let mut request = match &self.token {
-            Some(token) => request.bearer_auth(token),
-            None => request,
-        };
+        let mut request = request;
         if let Some(identity) = self.sealed_identity.as_deref() {
             let mut header = reqwest::header::HeaderValue::from_str(identity)
                 .map_err(|_| anyhow!("invalid canonical SID1 metadata"))?;
@@ -2594,29 +2581,9 @@ fn ensure_router_default_model(
 }
 
 fn validate_loopback_endpoint(endpoint: &str) -> Result<(), String> {
-    let url = reqwest::Url::parse(endpoint)
-        .map_err(|error| format!("invalid chat_router runtime endpoint: {error}"))?;
-    if url.scheme() != "http"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || !matches!(url.path(), "" | "/")
-    {
-        return Err("chat_router runtime endpoint must be an HTTP loopback origin".to_string());
-    }
-    let host = url
-        .host_str()
-        .ok_or_else(|| "chat_router runtime endpoint has no host".to_string())?;
-    let address = host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .parse::<std::net::IpAddr>()
-        .map_err(|_| "chat_router runtime endpoint host must be an IP literal".to_string())?;
-    if !address.is_loopback() {
-        return Err("chat_router runtime endpoint must use a loopback address".to_string());
-    }
-    Ok(())
+    op_plugins::state_plugins::threetched::gateway_loopback_addr(endpoint)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn validate_root_exclusive_loopback_endpoint(endpoint: &str) -> Result<(), String> {
@@ -2880,7 +2847,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = ChatRouterRuntimeClient::new(endpoint, "dashboard".into(), None);
+        let client = ChatRouterRuntimeClient::new(endpoint, "dashboard".into());
         assert!(
             client
                 .guard_ordinary_profile("custom.salad", &StaticSecretPolicy)
@@ -2936,12 +2903,8 @@ mod tests {
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             // A private test profile that current policy accepts independently
             // of ambient routing restrictions; no env variables are changed.
-            let client = ChatRouterRuntimeClient::new(
-                endpoint,
-                "control_plane".into(),
-                Some("test-token".into()),
-            )
-            .with_sealed_identity(Some("fixture-caller-sid1"));
+            let client = ChatRouterRuntimeClient::new(endpoint, "control_plane".into())
+                .with_sealed_identity(Some("fixture-caller-sid1"));
             let output = client
                 .observe_catalog_binding(&binding_target(), &StaticSecretPolicy)
                 .await;
@@ -3015,7 +2978,7 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = format!("http://{}", listener.local_addr().unwrap());
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let runtime = ChatRouterRuntimeClient::new(endpoint.clone(), "dashboard".into(), None)
+            let runtime = ChatRouterRuntimeClient::new(endpoint.clone(), "dashboard".into())
                 .with_sealed_identity(Some("canonical-fixture-sid1"));
             let response: anyhow::Result<Value> = runtime
                 .send_json(
@@ -3157,11 +3120,7 @@ mod tests {
                 }
             }
         });
-        let client = ChatRouterRuntimeClient::new(
-            format!("http://{address}"),
-            alias,
-            Some("fixture-token".into()),
-        );
+        let client = ChatRouterRuntimeClient::new(format!("http://{address}"), alias);
         let output = client
             .complete_under_guard(
                 ChatInput {
@@ -3223,7 +3182,6 @@ mod tests {
         let client = ChatRouterRuntimeClient::new(
             format!("http://{}", listener.local_addr().unwrap()),
             "test".into(),
-            None,
         );
         let error = client
             .chat_under_guard(ChatInput {
@@ -3547,7 +3505,7 @@ mod tests {
             stream.write_all(response.as_bytes()).await.unwrap();
         });
         (
-            ChatRouterRuntimeClient::new(format!("http://{address}"), "fixture".into(), None),
+            ChatRouterRuntimeClient::new(format!("http://{address}"), "fixture".into()),
             task,
         )
     }
@@ -4029,7 +3987,7 @@ mod tests {
                 axum::serve(listener, app).await.unwrap();
             });
             (
-                ChatRouterRuntimeClient::new(endpoint, "dashboard".into(), None),
+                ChatRouterRuntimeClient::new(endpoint, "dashboard".into()),
                 writes,
                 task,
             )
@@ -4222,7 +4180,7 @@ mod tests {
             let endpoint = format!("http://{}", listener.local_addr().unwrap());
             let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             (
-                ChatRouterRuntimeClient::new(endpoint, "dashboard".into(), None),
+                ChatRouterRuntimeClient::new(endpoint, "dashboard".into()),
                 writes,
                 task,
             )
@@ -4325,7 +4283,6 @@ mod tests {
                 let runtime = ChatRouterRuntimeClient::new(
                     format!("http://{}", listener.local_addr().unwrap()),
                     "fixture".into(),
-                    None,
                 );
                 let task = tokio::spawn(async move {
                     axum::serve(listener, app).await.unwrap();
