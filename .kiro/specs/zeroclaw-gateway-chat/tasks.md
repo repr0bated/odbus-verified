@@ -88,6 +88,11 @@ Rules for every task:
     sealed; exclude `chat_sdk.Turn` and `threetched` config writes.
   - `resources/list`/`read`: `opdbus://ui/catalog`,
     `opdbus://chat/system-prompt`.
+  - Serve, as `opdbus://ui/catalog`, the spec guidance the door's former
+    `canvas_prompt` built: the ```` ```spec ```` fence format and the
+    `json_render` `chat_canvas_profile` components with their props schemas
+    (removed from the door in task 9; source at
+    `06bf38df:crates/op-grpc-bridge/src/container_ui_door.rs`).
   - Verify: `cargo check -p op-grpc-bridge`.
 
 - [ ] 7. Tool call through `Runtime::call`, with JEV (Req 5, 6; D3.5, D4)
@@ -137,13 +142,40 @@ Rules for every task:
     - JEV admission of the user message (D2.3 step 3) lands with task 7. JEV
       is off for the demo.
 
-- [ ] 9. Typed stream and door (Req 3.5–3.7, 8.3; D2.2, D2.4, D6 transform)
+- [x] 9. Typed stream and door (Req 3.5–3.7, 8.3; D2.2, D2.4, D6 transform) —
+  done 2026-12-06: the door's `/api/chat` makes one `chat_sdk.Turn` call and
+  streams its typed parts as the AI SDK UI message stream; check clean.
   - `chat_stream.rs`: typed UI parts (table in D2.4), fixed error texts,
     approval auto-deny.
   - `container_ui_door.rs` `chat_turn`: call `chat_sdk.Turn` with the last
     user message, `chat_id`, `mode`; SSE writer emits the parts and runs the
     fenced-spec → `data-spec` transform.
   - Verify: `cargo check -p op-grpc-bridge`.
+  - Result and deviations:
+    - The typed parts, fixed error texts and approval auto-deny landed with
+      task 8 (`chat_stream.rs`, `gateway_chat.rs`).
+    - The door takes `id`, `mode` and the last user message's text parts from
+      the request body (HTTP 400 without them). It forwards the live view's
+      parts, with the answer text through `ui_render_stream` so spec lines
+      become `data-spec` patches, and ends the stream from the receipt:
+      `finish` with `{model, provider, input_tokens, output_tokens}`, `abort`
+      or `error`. Text the live view missed comes from the receipt. The old
+      path's `data-turn` and `data-replace` parts are gone.
+    - D2.5 assumed an existing FUSE cancel path, but there was none: the door
+      blocks in fsync, so RELEASE cannot fire, and interrupts are not handled.
+      Added `CANCEL_CALL_IOCTL` (`_IO('3', 0x42)`) on the running call
+      descriptor: `_3tched-fs` `fuse_fs.rs` (`LocalExecutor::cancel`, default
+      unsupported) and `mounted.rs` (an `invoke_streaming` cancel flag; the
+      progress poller asks once), and `runtime_fuse.rs` (to
+      `chat_stream::cancel`). The door sets the flag when the browser goes
+      away; the bridge closes the WebSocket and the receipt is `aborted`. A
+      mount without the ioctl answers an error and the turn runs to its end.
+      The release must ship the rebuilt 3tched-fs to every mount (host and
+      containers), or cancel stays inert (task 13).
+    - `canvas_prompt` cannot ride the turn, because `/ws/chat` carries only
+      the user message (Req 3.4). Its guidance moves to the identity MCP
+      endpoint's pinned `opdbus://ui/catalog` resource (task 6, D3.6); until
+      then the agent gets no spec guidance.
 
 ## Phase D — picker and UI
 
@@ -156,7 +188,9 @@ Rules for every task:
 - [ ] 11. Chatbot-rendered interface (Req 8; D5.2, D6)
   - `vendor/kiroween-ui/ui/src/lib/app/ChatPanel.svelte`: one json-render
     root from the latest answer's `data-spec` parts; default spec (input,
-    picker, text); body `{id, messages, mode}`; no message list, no side
+    picker, text); body `{id, messages, mode}`, with `id` from
+    `crypto.randomUUID()` (`chat_sdk.Turn` takes a hyphenated UUID; the AI
+    SDK's default `generateId()` is not one); no message list, no side
     pane, no regenerate/edit/branch.
   - `app/session.ts`, `shell/ModelModePicker.svelte`: `threetched.Picker*`
     only; input and picker as catalog elements.
@@ -169,7 +203,8 @@ Rules for every task:
     `router-committed-route.ts`, `model-catalog.ts`: options and selection
     through `threetched.Picker*`; turns through `POST /api/chat` with the
     AI SDK `DefaultChatTransport` (streamed parts), not
-    `chat_response.submit_turn` / `get_turn_response`.
+    `chat_response.submit_turn` / `get_turn_response`; the chat `id` is a
+    hyphenated UUID, as in task 11.
   - Remove the control-plane admin `config_patch` path
     (`control-plane-model.ts`) and `chat_router` from
     `src/json-render/catalog/stream-plugins.ts`.
@@ -228,6 +263,9 @@ Rules for every task:
     per-identity secrets `identity-mcp-<alias>` and agent entries (D1.3) for
     each chatting identity (host provisioner); grants for the three new caps
     (smallest set: each chatting identity, own agent only).
+  - Ship the rebuilt 3tched-fs to every mount (host and containers): an older
+    mount refuses the chat cancel ioctl (task 9), and a cancelled turn then
+    runs to its end.
   - `OP_PERSISTED_CATALOG_SOURCE=<new-catalog-dir> ./activate-golden.sh`
     detached with a receipt log.
   - Verify after activation: live and persisted catalogs match and have no

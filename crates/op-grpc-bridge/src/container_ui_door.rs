@@ -12,11 +12,13 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use _3tched_fs::model::{MethodDecl, PluginSchema};
 use _3tched_fs::mounted::{MountedDiagnostic, MountedNamespace};
 use anyhow::{Context, Result, ensure};
+use op_plugins::state_plugins::chat_sdk::TurnStatus;
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
@@ -78,12 +80,14 @@ pub(crate) trait UiNamespace: Send {
     fn state(&self, plugin: &str) -> Result<Value>;
     fn invoke(&self, path: &str, arguments: Value) -> Result<Value>;
     /// `invoke`, handing each progress document the running call publishes
-    /// to `progress`. A mount that publishes none behaves as `invoke`.
+    /// to `progress`, and asking the call to stop once `cancel` is set. A
+    /// mount that publishes none behaves as `invoke`.
     fn invoke_streaming(
         &self,
         path: &str,
         arguments: Value,
         _progress: &mut (dyn FnMut(&[u8]) + Send),
+        _cancel: &AtomicBool,
     ) -> Result<Value> {
         self.invoke(path, arguments)
     }
@@ -108,8 +112,9 @@ impl UiNamespace for MountedNamespace {
         path: &str,
         arguments: Value,
         progress: &mut (dyn FnMut(&[u8]) + Send),
+        cancel: &AtomicBool,
     ) -> Result<Value> {
-        MountedNamespace::invoke_streaming(self, path, arguments, true, |bytes| progress(bytes))
+        MountedNamespace::invoke_streaming(self, path, arguments, true, |bytes| progress(bytes), cancel)
     }
 }
 
@@ -462,15 +467,16 @@ fn not_served() -> Status {
 }
 
 impl UiService {
-    /// One sealed method call through this container's mount. With a progress
-    /// sender, each progress document the running call publishes is sent on.
+    /// One sealed method call through this container's mount. With a live
+    /// view, each progress document the running call publishes is sent on,
+    /// and the call is asked to stop once its cancel flag is set.
     async fn call_mounted(
         &self,
         plugin: String,
         method: String,
         arguments: Value,
         named: Vec<String>,
-        progress: Option<mpsc::UnboundedSender<Vec<u8>>>,
+        live: Option<LiveCall>,
     ) -> Result<(CallMethodResponse, Option<String>), Status> {
         self.on_mount(move |namespace| {
             let view = namespace.view().map_err(read_failed)?;
@@ -487,10 +493,15 @@ impl UiService {
                 _3tched_fs::namespace::encode_component(&plugin),
                 _3tched_fs::namespace::encode_component(&method)
             );
-            Ok(call_response(match progress {
-                Some(progress) => namespace.invoke_streaming(&path, arguments, &mut |bytes: &[u8]| {
-                    let _ = progress.send(bytes.to_vec());
-                }),
+            Ok(call_response(match live {
+                Some(LiveCall { progress, cancel }) => namespace.invoke_streaming(
+                    &path,
+                    arguments,
+                    &mut |bytes: &[u8]| {
+                        let _ = progress.send(bytes.to_vec());
+                    },
+                    &cancel,
+                ),
                 None => namespace.invoke(&path, arguments),
             }))
         })
@@ -768,12 +779,29 @@ async fn exchange_selection(
     }
 }
 
-/// The AI SDK chat on this container's door. The browser sends the SDK's own
-/// `{ model, messages }` (its `convertToModelMessages` output); the turn is one
-/// sealed `ai_sdk.generateText` call through this container's mount, answered
-/// as the AI SDK UI message stream. `start` goes out at once, the rest when the
-/// call's receipt is read. A refusal or an unconfirmed outcome is an `error`
-/// chunk and is never retried here.
+/// A running call's live view and cancel flag (`call_mounted`).
+struct LiveCall {
+    progress: mpsc::UnboundedSender<Vec<u8>>,
+    cancel: Arc<AtomicBool>,
+}
+
+/// Asks the running call to stop when the turn's stream ends before the call
+/// returned: the browser went away (spec `zeroclaw-gateway-chat` D2.5).
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+/// The AI SDK chat on this container's door (`DefaultChatTransport`). The
+/// browser sends `{ id, messages, mode }`; the turn is one sealed
+/// `chat_sdk.Turn` call through this container's mount with the chat id, the
+/// mode and the text of the last user message. ZeroClaw's session holds the
+/// conversation, so earlier messages are not sent. The answer streams as the
+/// AI SDK UI message stream; a refusal or an unconfirmed outcome is an
+/// `error` chunk and is never retried here.
 async fn chat_turn(
     service: UiService,
     headers: axum::http::HeaderMap,
@@ -788,7 +816,12 @@ async fn chat_turn(
         return (StatusCode::UNAUTHORIZED, axum::Json(json!({ "error": status.message() })))
             .into_response();
     }
-    let arguments = json!({ "model": body["model"], "messages": body["messages"] });
+    let arguments = match turn_arguments(&body) {
+        Ok(arguments) => arguments,
+        Err(error) => {
+            return (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": error }))).into_response();
+        }
+    };
     let (chunks, receiver) = mpsc::channel::<Value>(64);
     tokio::spawn(async move {
         let _ = render_turn(service, arguments, chunks).await;
@@ -808,17 +841,51 @@ async fn chat_turn(
         .into_response()
 }
 
-/// The turn's answer text from one `generateText` receipt, or the error the
-/// browser is shown.
-fn receipt_text(response: Result<(CallMethodResponse, Option<String>), Status>) -> Result<String, String> {
+/// `chat_sdk.Turn` arguments from an AI SDK chat request: the chat `id`, the
+/// selected `mode`, and the text of the last user message. The mount checks
+/// them against the sealed input schema.
+fn turn_arguments(body: &Value) -> Result<Value, &'static str> {
+    let chat_id = body["id"].as_str().ok_or("the request has no chat id")?;
+    let mode = body
+        .get("mode")
+        .filter(|mode| !mode.is_null())
+        .ok_or("the request has no chat mode")?;
+    let message = body["messages"]
+        .as_array()
+        .and_then(|messages| messages.iter().rev().find(|message| message["role"] == "user"))
+        .ok_or("the request has no user message")?;
+    let text = message["parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["type"] == "text")
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.trim().is_empty() {
+        return Err("the last user message has no text");
+    }
+    Ok(json!({ "chat_id": chat_id, "mode": mode, "message": text }))
+}
+
+/// How a turn ended, as its receipt records it.
+struct Ending {
+    status: TurnStatus,
+    text: String,
+    metadata: Value,
+}
+
+/// The turn's end from its `chat_sdk.Turn` receipt, or the error the browser
+/// is shown. Receipt numbers arrive as JSON floats.
+fn turn_ending(response: Result<(CallMethodResponse, Option<String>), Status>) -> Result<Ending, String> {
     let receipt = match response {
         Ok((receipt, _)) => receipt,
         Err(status) => return Err(status.message().to_owned()),
     };
     if !receipt.success {
         return Err(match receipt.error {
-            Some(refusal) => format!("ai_sdk.generateText was refused: {}", refusal.message),
-            // Neither success nor refusal: the model run may have completed.
+            Some(refusal) => format!("The chat turn was refused: {}", refusal.message),
+            // Neither success nor refusal: the turn may have run.
             None => {
                 "The reply could not be confirmed. Check the receipt before sending again.".to_owned()
             }
@@ -826,43 +893,52 @@ fn receipt_text(response: Result<(CallMethodResponse, Option<String>), Status>) 
     }
     let result = receipt.result.as_ref().map(proto_value_to_json).unwrap_or(Value::Null);
     let result = result.get("result").cloned().unwrap_or(result);
-    // JEV judged the answer in the same call and rejected it; the text stays in the bridge.
-    if let Some(rejected) = result["rejected"].as_str() {
-        return Err(format!("JEV rejected the answer ({rejected})."));
-    }
-    result["text"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| "ai_sdk.generateText returned no text.".to_owned())
+    let status = serde_json::from_value::<TurnStatus>(result["status"].clone())
+        .map_err(|_| "The chat turn returned no answer.".to_owned())?;
+    let count = |field: &str| result[field].as_f64().map_or(0, |count| count as u64);
+    Ok(Ending {
+        status,
+        text: result["text"].as_str().unwrap_or_default().to_owned(),
+        metadata: json!({
+            "model": result["model"],
+            "provider": result["provider"],
+            "input_tokens": count("input_tokens"),
+            "output_tokens": count("output_tokens"),
+        }),
+    })
 }
 
-/// The chat turn as one ordered UI render stream (AI SDK UI message chunks):
-/// `start`; then, as they happen, `data-turn` status, prose as `text-*`,
-/// canvas patches as `data-spec`, and this container's committed SHM plugin
-/// state as `data-state` frames (re-read from the mount, as `Subscribe` does);
-/// then the receipt. What streamed is shown before JEV's verdict; the receipt
-/// is the answer, so when it differs (JEV rejected the turn, or a later model
-/// step replaced the text) a `data-replace` carries the whole rendered turn
-/// that stands, prose and patches, and the browser shows only that.
+/// The chat turn as one ordered AI SDK UI message stream: `start`; then, as
+/// the turn's live view grows, its parts, with the answer text through the
+/// fenced-spec transform (spec lines arrive as `data-spec` patches), and this
+/// container's committed SHM plugin state as `data-state` frames (re-read
+/// from the mount, as `Subscribe` does); then the end its receipt records.
+/// When the browser goes away first, the call is asked to stop.
 async fn render_turn(service: UiService, arguments: Value, chunks: mpsc::Sender<Value>) -> Option<()> {
+    use op_plugins::state_plugins::chat_sdk;
     let send = |chunk: Value| {
         let chunks = chunks.clone();
         async move { chunks.send(chunk).await.ok() }
     };
     send(json!({ "type": "start" })).await?;
-    let mut arguments = arguments;
-    if let Ok(Some(system)) = service.on_mount(|namespace| Ok(canvas_prompt(namespace))).await {
-        arguments["system"] = Value::String(system);
-    }
     // Subscribe before the call so no commit made during the turn is missed.
     let mut notices = service.core.subscribe_commits();
     let mut notices_open = true;
     let (progress, mut updates) = mpsc::unbounded_channel::<Vec<u8>>();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _cancel = CancelOnDrop(cancel.clone());
     let mut call = {
         let service = service.clone();
+        let live = LiveCall { progress, cancel };
         tokio::spawn(async move {
             service
-                .call_mounted("ai_sdk".into(), "generateText".into(), arguments, Vec::new(), Some(progress))
+                .call_mounted(
+                    chat_sdk::PLUGIN_NAME.into(),
+                    chat_sdk::TURN_METHOD.into(),
+                    arguments,
+                    Vec::new(),
+                    Some(live),
+                )
                 .await
         })
     };
@@ -870,6 +946,8 @@ async fn render_turn(service: UiService, arguments: Value, chunks: mpsc::Sender<
     let response = loop {
         tokio::select! {
             biased;
+            // The browser went away; dropping `_cancel` asks the call to stop.
+            _ = chunks.closed() => return None,
             Some(bytes) = updates.recv() => {
                 for chunk in live.progress(&bytes) { send(chunk).await?; }
             }
@@ -892,46 +970,10 @@ async fn render_turn(service: UiService, arguments: Value, chunks: mpsc::Sender<
             send(chunk).await?;
         }
     }
-    for chunk in live.finish(receipt_text(response)) {
+    for chunk in live.finish(turn_ending(response)) {
         send(chunk).await?;
     }
     Some(())
-}
-
-/// How the model draws a view: the mounted `json_render` chat canvas
-/// components and the spec-stream format `ui_render_stream` turns into
-/// `data-spec` parts. Without it the model writes free-form JSON as prose.
-fn canvas_prompt(namespace: &dyn UiNamespace) -> Option<String> {
-    const BUDGET: usize = 48 * 1024;
-    let schema = namespace.schema("json_render").ok()?;
-    let components = schema.fields.get("chat_canvas_profile")?.default.as_ref()?["components"].as_array()?.clone();
-    let mut catalog = String::new();
-    for component in &components {
-        let Some(name) = component["name"].as_str() else { continue };
-        let description = component["description"].as_str().unwrap_or_default();
-        let props = serde_json::to_string(&component["props_schema"]).unwrap_or_default();
-        let full = format!("- {name}: {description} props schema {props}\n");
-        let short = format!("- {name}: {description}\n");
-        catalog.push_str(if catalog.len() + full.len() <= BUDGET { &full } else { &short });
-    }
-    if catalog.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "You are the chatbot of this UI. Answer in short plain prose. When the user asks to see, show, list, \
-draw or open something, or a view would help, draw it on the canvas: after your prose write a fenced block \
-that opens with ```spec on its own line and closes with ``` on its own line. Inside it write one JSON Patch \
-operation per line (no other text) that builds a json-render spec {{\"root\":\"<id>\",\"elements\":{{...}}}}:\n\
-```spec\n\
-{{\"op\":\"add\",\"path\":\"/root\",\"value\":\"main\"}}\n\
-{{\"op\":\"add\",\"path\":\"/elements/main\",\"value\":{{\"type\":\"Card\",\"props\":{{...}},\"children\":[\"title\"]}}}}\n\
-{{\"op\":\"add\",\"path\":\"/elements/title\",\"value\":{{\"type\":\"Heading\",\"props\":{{...}},\"children\":[]}}}}\n\
-```\n\
-Every element has type, props and children (ids of other elements). Use only these components, and give \
-each one props that satisfy its props schema (include every required prop; use null where allowed):\n{catalog}\n\
-Never put JSON, code or instructions for the user outside the spec fence, and never explain the JSON. \
-Do not tell the user how to build anything: draw it."
-    ))
 }
 
 /// One committed state frame as a UI chunk, in the browser feed's own shape.
@@ -954,56 +996,93 @@ fn state_chunk(frame: &StateChange) -> Value {
 /// What the browser has been shown of the running turn.
 #[derive(Default)]
 struct LiveTurn {
-    status: String,
-    step: u64,
+    /// Parts of the live view taken so far: every part before `part`, and
+    /// `tail` bytes of the delta at `part`, which may still grow.
+    part: usize,
+    tail: usize,
+    /// The answer text shown so far, before the spec transform.
     raw: String,
     compiler: crate::ui_render_stream::RenderCompiler,
     text_id: u32,
     text_open: bool,
-    prose: String,
-    patches: Vec<Value>,
-    shown: bool,
-    restarted: bool,
+    reasoning_id: u32,
+    reasoning_open: bool,
 }
 
 impl LiveTurn {
+    /// The new parts of one progress document (`chat_stream::snapshot`).
+    /// Parts are only appended, and only the last one grows.
     fn progress(&mut self, bytes: &[u8]) -> Vec<Value> {
         let mut out = Vec::new();
         // A read racing completion can return the receipt; only progress counts.
         let Ok(document) = serde_json::from_slice::<Value>(bytes) else { return out };
-        let Some(live) = document.get("stream") else { return out };
-        let status = live["status"].as_str().unwrap_or_default();
-        let step = live["step"].as_u64().unwrap_or(0);
-        if !status.is_empty() && (status != self.status || step != self.step) {
-            self.status = status.to_owned();
-            out.push(json!({ "type": "data-turn", "transient": true, "data": { "status": status, "step": step } }));
-        }
-        if step != self.step {
-            // A new model request starts a new text; what showed is settled by
-            // the receipt's `data-replace`.
-            let events = self.compiler.flush();
-            self.emit(events, &mut out);
-            self.close(&mut out);
-            if self.shown {
-                self.restarted = true;
+        let Some(parts) = document["stream"]["parts"].as_array() else { return out };
+        for (index, part) in parts.iter().enumerate().skip(self.part) {
+            let from = if index == self.part { self.tail } else { 0 };
+            let taken = self.take(part, from, &mut out);
+            if index + 1 == parts.len() {
+                (self.part, self.tail) = match taken {
+                    Some(length) => (index, length),
+                    None => (index + 1, 0),
+                };
             }
-            self.step = step;
-            self.raw.clear();
-            self.compiler = Default::default();
-        }
-        let text = live["text"].as_str().unwrap_or_default();
-        if let Some(delta) = text.strip_prefix(self.raw.as_str()).filter(|delta| !delta.is_empty()) {
-            let events = self.compiler.feed(delta);
-            self.raw = text.to_owned();
-            self.emit(events, &mut out);
         }
         out
+    }
+
+    /// One part, from byte `from` of its delta. A text or reasoning delta
+    /// returns its length, since it may still grow.
+    fn take(&mut self, part: &Value, from: usize, out: &mut Vec<Value>) -> Option<usize> {
+        match part["type"].as_str().unwrap_or_default() {
+            "text-delta" => {
+                let delta = part["delta"].as_str().unwrap_or_default();
+                self.text(delta.get(from..).unwrap_or_default(), out);
+                Some(delta.len())
+            }
+            "reasoning-delta" => {
+                let delta = part["delta"].as_str().unwrap_or_default();
+                if let Some(new) = delta.get(from..).filter(|new| !new.is_empty()) {
+                    self.settle_text(out);
+                    if !self.reasoning_open {
+                        self.reasoning_id += 1;
+                        self.reasoning_open = true;
+                        out.push(json!({ "type": "reasoning-start", "id": format!("reasoning-{}", self.reasoning_id) }));
+                    }
+                    out.push(json!({
+                        "type": "reasoning-delta",
+                        "id": format!("reasoning-{}", self.reasoning_id),
+                        "delta": new,
+                    }));
+                }
+                Some(delta.len())
+            }
+            // The receipt says how the turn ended (`finish`).
+            "finish" | "abort" | "error" => None,
+            // A tool part: the model's text before the call is complete.
+            _ => {
+                self.settle_text(out);
+                self.close_reasoning(out);
+                out.push(part.clone());
+                None
+            }
+        }
+    }
+
+    /// Answer text through the fenced-spec transform: prose as `text-*`, spec
+    /// lines as `data-spec` patches.
+    fn text(&mut self, text: &str, out: &mut Vec<Value>) {
+        if text.is_empty() {
+            return;
+        }
+        self.close_reasoning(out);
+        self.raw.push_str(text);
+        let events = self.compiler.feed(text);
+        self.emit(events, out);
     }
 
     fn emit(&mut self, events: Vec<crate::ui_render_stream::RenderEvent>, out: &mut Vec<Value>) {
         use crate::ui_render_stream::RenderEvent;
         for event in events {
-            self.shown = true;
             match event {
                 RenderEvent::Text(text) => {
                     if !self.text_open {
@@ -1012,56 +1091,60 @@ impl LiveTurn {
                         out.push(json!({ "type": "text-start", "id": format!("text-{}", self.text_id) }));
                     }
                     out.push(json!({ "type": "text-delta", "id": format!("text-{}", self.text_id), "delta": text }));
-                    self.prose.push_str(&text);
                 }
                 RenderEvent::Patch(patch) => {
-                    self.close(out);
+                    self.close_text(out);
                     out.push(json!({ "type": "data-spec", "data": { "type": "patch", "patch": patch } }));
-                    self.patches.push(patch);
                 }
             }
         }
     }
 
-    fn close(&mut self, out: &mut Vec<Value>) {
+    /// End the text so far, with any line the transform still holds.
+    fn settle_text(&mut self, out: &mut Vec<Value>) {
+        let events = self.compiler.flush();
+        self.emit(events, out);
+        self.close_text(out);
+    }
+
+    fn close_text(&mut self, out: &mut Vec<Value>) {
         if self.text_open {
             out.push(json!({ "type": "text-end", "id": format!("text-{}", self.text_id) }));
             self.text_open = false;
         }
     }
 
-    fn finish(mut self, outcome: Result<String, String>) -> Vec<Value> {
+    fn close_reasoning(&mut self, out: &mut Vec<Value>) {
+        if self.reasoning_open {
+            out.push(json!({ "type": "reasoning-end", "id": format!("reasoning-{}", self.reasoning_id) }));
+            self.reasoning_open = false;
+        }
+    }
+
+    /// The rest of the answer the live view did not show (it is a prefix of
+    /// the receipt's answer), then how the turn ended.
+    fn finish(mut self, ending: Result<Ending, String>) -> Vec<Value> {
         let mut out = Vec::new();
-        let events = self.compiler.flush();
-        self.emit(events, &mut out);
-        self.close(&mut out);
-        match outcome {
-            Err(error) => {
-                if self.shown {
-                    out.push(json!({ "type": "data-replace", "data": { "text": "", "patches": [] } }));
-                }
-                out.push(json!({ "type": "data-turn", "transient": true, "data": { "status": "failed", "step": self.step } }));
-                out.push(json!({ "type": "error", "errorText": error }));
-            }
-            Ok(text) => {
-                let rejected = text.starts_with("JEV rejected this answer (");
-                if !self.shown {
-                    let mut compiler = crate::ui_render_stream::RenderCompiler::default();
-                    let mut events = compiler.feed(&text);
-                    events.extend(compiler.flush());
-                    self.emit(events, &mut out);
-                    self.close(&mut out);
-                } else {
-                    let (prose, patches) = crate::ui_render_stream::split_all(&text);
-                    if self.restarted || prose != self.prose || patches != self.patches {
-                        out.push(json!({ "type": "data-replace", "data": { "text": prose, "patches": patches } }));
+        let last = match ending {
+            Ok(ending) => match ending.status {
+                TurnStatus::Complete | TurnStatus::Aborted => {
+                    if let Some(rest) = ending.text.strip_prefix(self.raw.as_str()) {
+                        self.text(rest, &mut out);
+                    }
+                    if ending.status == TurnStatus::Complete {
+                        json!({ "type": "finish", "messageMetadata": ending.metadata })
+                    } else {
+                        json!({ "type": "abort" })
                     }
                 }
-                let status = if rejected { "rejected" } else { "done" };
-                out.push(json!({ "type": "data-turn", "transient": true, "data": { "status": status, "step": self.step } }));
-                out.push(json!({ "type": "finish" }));
-            }
-        }
+                // A fixed, user-safe reason (`gateway_chat`).
+                TurnStatus::Error | TurnStatus::Refused => json!({ "type": "error", "errorText": ending.text }),
+            },
+            Err(error) => json!({ "type": "error", "errorText": error }),
+        };
+        self.settle_text(&mut out);
+        self.close_reasoning(&mut out);
+        out.push(last);
         out
     }
 }

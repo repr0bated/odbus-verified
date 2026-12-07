@@ -455,6 +455,15 @@ impl LocalExecutor for FuseExecutor {
     fn progress(&self, operation_id: uuid::Uuid) -> Option<Vec<u8>> {
         crate::chat_stream::snapshot(operation_id)
     }
+    /// The mount's caller stopped waiting for its running call (the chat
+    /// turn's browser went away). Only a running chat turn can stop early.
+    fn cancel(&self, operation_id: uuid::Uuid) -> Result<(), LungsError> {
+        if crate::chat_stream::cancel(operation_id) {
+            Ok(())
+        } else {
+            Err(LungsError::Unsupported("this operation cannot be cancelled".into()))
+        }
+    }
     fn authorize(&self, plugin: &str, method: &str, declaration: &MethodDecl) -> Result<(), LungsError> {
         self.handle.block_on(async {
             self.caller.authority.revalidate().await.map_err(|_| LungsError::Refused("native mounted identity changed".into()))?;

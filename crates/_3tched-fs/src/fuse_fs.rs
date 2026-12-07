@@ -132,6 +132,11 @@ struct OpenDirectory {
 /// Linux _IOW('3', 0x41, [u8;16]): a descriptor-local opaque host binding,
 /// never operation arguments, identity or a reusable authorization token.
 pub const BIND_CALL_IOCTL: u32 = (1 << 30) | (16 << 16) | ((b'3' as u32) << 8) | 0x41;
+/// Linux _IO('3', 0x42): the caller asks the operation running on this
+/// descriptor to stop. Only the opener may ask, only while the call runs, and
+/// only a hosted executor that can cancel that operation answers success;
+/// every other case is an error and the call runs on unchanged.
+pub const CANCEL_CALL_IOCTL: u32 = ((b'3' as u32) << 8) | 0x42;
 
 /// In-process method executor injected by the process hosting this mount.
 ///
@@ -171,6 +176,11 @@ pub trait LocalExecutor: Send + Sync {
     /// the serialized mount loop, so it must only copy a buffer.
     fn progress(&self, _operation_id: uuid::Uuid) -> Option<Vec<u8>> {
         None
+    }
+    /// Ask a running operation to stop, for the caller that started it on this
+    /// descriptor. Called on the serialized mount loop, so it must only signal.
+    fn cancel(&self, _operation_id: uuid::Uuid) -> Result<(), LungsError> {
+        Err(LungsError::Unsupported("this operation cannot be cancelled".into()))
     }
 }
 
@@ -1005,6 +1015,21 @@ fn run_lungs_call(
 impl Filesystem for TypedFuse {
     fn ioctl(&mut self, request: &Request<'_>, ino: u64, fh: u64, flags: u32, cmd: u32,
         in_data: &[u8], out_size: u32, reply: ReplyIoctl) {
+        if cmd == CANCEL_CALL_IOCTL {
+            if flags != 0 || out_size != 0 || !in_data.is_empty() { reply.error(EINVAL); return; }
+            let Some(state) = self.open_files.get(&fh) else { reply.error(EBADF); return; };
+            let handle = state.lock();
+            if handle.node.ino != ino { reply.error(EBADF); return; }
+            if handle.uid != request.uid() { reply.error(EACCES); return; }
+            let (true, Some(operation), Some(Lungs::Local(executor))) = (handle.running, handle.operation, &self.lungs) else {
+                reply.error(EINVAL); return;
+            };
+            match executor.cancel(operation) {
+                Ok(()) => reply.ioctl(0, &[]),
+                Err(error) => reply.error(error.errno()),
+            }
+            return;
+        }
         if cmd != BIND_CALL_IOCTL || flags != 0 || out_size != 0 || in_data.len() != 16 {
             reply.error(libc::ENOTTY); return;
         }

@@ -22,6 +22,8 @@ const MAX_RECEIPT: u64 = 16 * 1024 * 1024;
 /// Linux _IOW('3', 0x41, [u8;16]): a descriptor-local opaque host binding,
 /// never operation arguments, identity or a reusable authorization token.
 pub const BIND_CALL_IOCTL: u32 = (1 << 30) | (16 << 16) | ((b'3' as u32) << 8) | 0x41;
+/// Linux _IO('3', 0x42): ask the operation running on this descriptor to stop.
+pub const CANCEL_CALL_IOCTL: u32 = ((b'3' as u32) << 8) | 0x42;
 
 type MountProbe = Arc<dyn Fn(&Path, &File) -> Result<String> + Send + Sync>;
 
@@ -386,17 +388,20 @@ impl MountedNamespace {
     /// the operation has published so far and hand each new document to
     /// `progress` (a bridge-hosted mount serves the operation's live buffer
     /// there; any other mount answers `EAGAIN` and `progress` is never
-    /// called). The receipt is read after fsync exactly as `invoke` reads it.
+    /// called). Once `cancel` is set the running operation is asked to stop,
+    /// once; a mount that cannot cancel it refuses and the call runs on. The
+    /// receipt is read after fsync exactly as `invoke` reads it.
     pub fn invoke_streaming(
         &self,
         path: &str,
         arguments: Value,
         confirm_side_effects: bool,
         progress: impl FnMut(&[u8]) + Send,
+        cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<Value> {
         self.invoke_with(path, arguments, confirm_side_effects, |plugin, method, decl, args| {
             self.call_with(plugin, method, decl, args, |file, bytes| {
-                execute_descriptor_streaming(file, bytes, plugin, method, decl, progress)
+                execute_descriptor_streaming(file, bytes, plugin, method, decl, progress, cancel)
             })
         })
     }
@@ -543,6 +548,7 @@ fn execute_descriptor_streaming(
     method: &str,
     decl: &MethodDecl,
     mut progress: impl FnMut(&[u8]) + Send,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Value> {
     use std::os::unix::fs::FileExt;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -555,10 +561,17 @@ fn execute_descriptor_streaming(
         let poller = scope.spawn(|| {
             let mut last: Vec<u8> = Vec::new();
             let mut buffer = vec![0u8; 64 * 1024];
+            let mut cancel_sent = false;
             while !done.load(Ordering::Acquire) {
                 std::thread::sleep(PROGRESS_POLL);
                 if done.load(Ordering::Acquire) {
                     break;
+                }
+                if !cancel_sent && cancel.load(Ordering::Acquire) {
+                    // Asked once. A mount that cannot cancel this operation
+                    // refuses (ENOTTY, EINVAL, EOPNOTSUPP) and the call runs on.
+                    cancel_sent = true;
+                    let _ = unsafe { libc::ioctl(reader.as_raw_fd(), CANCEL_CALL_IOCTL as libc::c_ulong) };
                 }
                 let mut document = Vec::new();
                 let mut offset = 0u64;
