@@ -700,6 +700,68 @@ pub struct OscalSubidsInput {
     pub prefix: Option<String>,
 }
 
+/// Output for `memory_stats`: counts over the namespaces this caller may see.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MemoryStatsOutput {
+    pub total_namespaces: i64,
+    pub total_entries: i64,
+    pub entries_by_kind: Vec<MemoryKindCount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MemoryKindCount {
+    pub kind: String,
+    pub count: i64,
+}
+
+/// Semantic search over the `blob_vectors` collection of sealed plugin schemas.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SearchBlobVectorsInput {
+    #[schemars(description = "Free-text query, embedded for similarity search")]
+    pub query: String,
+    #[schemars(description = "Maximum number of results (default 10)", range(min = 1, max = 100))]
+    pub limit: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SearchBlobVectorsOutput {
+    pub count: usize,
+    pub results: Vec<BlobVectorHit>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct BlobVectorHit {
+    pub plugin_id: String,
+    pub score: f32,
+    pub text: String,
+}
+
+/// Output for `refresh_blob_vectors`: one embedding per active plugin schema.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct RefreshBlobVectorsOutput {
+    pub ok: bool,
+    pub embedded: usize,
+    pub collection: String,
+}
+
+/// Output for `doctor`: diagnostics of the bridge-owned cognitive runtime.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DoctorOutput {
+    pub timestamp: String,
+    #[schemars(description = "healthy or degraded")]
+    pub overall_status: String,
+    pub components: Vec<DoctorComponent>,
+    pub recommendations: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DoctorComponent {
+    pub name: String,
+    #[schemars(description = "ok, unavailable, exhausted or error")]
+    pub status: String,
+    pub details: serde_json::Value,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct CodeSearchInput {
     #[schemars(
@@ -1113,6 +1175,10 @@ pub struct CognitiveState {
 // rust_pro                → eagerly registered agent_rust_pro_<operation> tool (HOT)
 // schema_read             → exact manifest-pinned sealed PluginSchema (HOT)
 // oscal_subids            → cross-blob OSCAL routing-tag index (HOT)
+// memory_stats            → embedded CognitiveMemoryStore::get_stats_where, scoped to the caller
+// search_blob_vectors     → embedded op_cognitive::blob_vectors_tool::SearchBlobVectorsTool
+// refresh_blob_vectors    → embedded op_cognitive::blob_vectors_tool::RefreshBlobVectorsTool
+// doctor                  → fresh runtime_cognitive diagnostics of the native runtime
 pub(crate) fn cognitive_schema() -> PluginSchema {
     let root = serde_json::to_value(schemars::schema_for!(CognitiveState))
         .expect("schemars schema serializes to JSON");
@@ -1371,6 +1437,46 @@ pub(crate) fn cognitive_schema() -> PluginSchema {
             "mut.service.gemini.query@v1",
         ),
     );
+    schema.methods.insert(
+        "memory_stats".to_string(),
+        method_decl_from_schemars_with_output::<NoArgs, MemoryStatsOutput>(
+            "memory_stats",
+            SideEffect::Read,
+            true,
+            "cognitive.read",
+            "obs.service.cognitive.memory.stats@v1",
+        ),
+    );
+    schema.methods.insert(
+        "search_blob_vectors".to_string(),
+        method_decl_from_schemars_with_output::<SearchBlobVectorsInput, SearchBlobVectorsOutput>(
+            "search_blob_vectors",
+            SideEffect::Read,
+            true,
+            "cognitive.read",
+            "obs.service.cognitive.blob-vectors.search@v1",
+        ),
+    );
+    schema.methods.insert(
+        "refresh_blob_vectors".to_string(),
+        method_decl_from_schemars_with_output::<NoArgs, RefreshBlobVectorsOutput>(
+            "refresh_blob_vectors",
+            SideEffect::Mutation,
+            false,
+            "cognitive.blob_vectors.write",
+            "mut.service.cognitive.blob-vectors.refresh@v1",
+        ),
+    );
+    schema.methods.insert(
+        "doctor".to_string(),
+        method_decl_from_schemars_with_output::<NoArgs, DoctorOutput>(
+            "doctor",
+            SideEffect::Read,
+            true,
+            "cognitive.read",
+            "obs.service.cognitive.doctor@v1",
+        ),
+    );
     // Generic tool invocation remains a compatibility surface for provider-owned
     // tools; the sealed agent catalog below declares every built-in agent method
     // individually with its exact capability and typed contract.
@@ -1389,7 +1495,7 @@ pub(crate) fn cognitive_schema() -> PluginSchema {
         "cognitive.read".to_string(),
         op_state_store::CapabilityDecl {
             id: "cognitive.read".to_string(),
-            description: "Grants bridge-owned cognitive reads: get_health, list_tools, memory_retrieve, memory_query, memory_list_namespaces, code_search, code_context, schema_read, oscal_subids.".to_string(),
+            description: "Grants bridge-owned cognitive reads: get_health, list_tools, doctor, memory_retrieve, memory_query, memory_list_namespaces, memory_stats, code_search, code_context, search_blob_vectors, schema_read, oscal_subids.".to_string(),
         },
     );
     schema.capabilities.insert(
@@ -1439,6 +1545,13 @@ pub(crate) fn cognitive_schema() -> PluginSchema {
             id: "cognitive.memory.write".to_string(),
             description: "Grants the sealed HOT memory_store and memory_delete methods."
                 .to_string(),
+        },
+    );
+    schema.capabilities.insert(
+        "cognitive.blob_vectors.write".to_string(),
+        op_state_store::CapabilityDecl {
+            id: "cognitive.blob_vectors.write".to_string(),
+            description: "Grants the user-triggered refresh_blob_vectors rebuild of the plugin-schema vector collection.".to_string(),
         },
     );
     schema.capabilities.insert(
@@ -1599,6 +1712,23 @@ mod tests {
             let declaration = &schema.methods[method];
             assert_eq!(declaration.required_capability.as_deref(), Some(capability));
             assert_eq!(declaration.side_effect, SideEffect::Mutation);
+        }
+
+        for (method, capability, side_effect) in [
+            ("memory_stats", "cognitive.read", SideEffect::Read),
+            ("search_blob_vectors", "cognitive.read", SideEffect::Read),
+            ("doctor", "cognitive.read", SideEffect::Read),
+            (
+                "refresh_blob_vectors",
+                "cognitive.blob_vectors.write",
+                SideEffect::Mutation,
+            ),
+        ] {
+            let declaration = &schema.methods[method];
+            assert_eq!(declaration.required_capability.as_deref(), Some(capability));
+            assert_eq!(declaration.side_effect, side_effect);
+            validate_subid(&declaration.subid).unwrap();
+            assert!(schema.capabilities.contains_key(capability));
         }
 
         let schema_read = &schema.methods["schema_read"];

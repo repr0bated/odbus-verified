@@ -77,6 +77,10 @@ const COGNITIVE_METHODS: &[&str] = &[
     "oscal_subids",
     "gemini_query",
     "invoke_tool",
+    "memory_stats",
+    "search_blob_vectors",
+    "refresh_blob_vectors",
+    "doctor",
 ];
 const NOTEBOOK_METHODS: &[&str] = &[
     "notebook_list",
@@ -375,6 +379,9 @@ impl CognitiveBackend {
             }
             _ => {}
         }
+        if method == "memory_stats" {
+            return self.memory_stats(ctx).await;
+        }
         // Personal-mode memory goes to the identity's own volume store and
         // never opens the shared cognitive store.
         let memory_context = if is_memory_method(method) {
@@ -399,6 +406,10 @@ impl CognitiveBackend {
                 result,
                 BackendStateUpdate::Merge(state),
             ));
+        }
+        if method == "doctor" {
+            let result = doctor(runtime).await;
+            return Ok(private_result(ctx, result, BackendStateUpdate::Unchanged));
         }
         if method == "list_tools" {
             let grants = ctx.runtime.current_grants(ctx.caller).await?;
@@ -513,6 +524,40 @@ impl CognitiveBackend {
         // The sealed cognitive root exposes runtime health, not private memory
         // entries or code corpus contents. Their authority remains Cozo/Qdrant.
         Ok(private_result(ctx, result, BackendStateUpdate::Unchanged))
+    }
+
+    /// Counts over the namespaces this caller may see: the identity's own
+    /// store in personal mode, otherwise the shared store filtered exactly as
+    /// `memory_list_namespaces` filters it.
+    async fn memory_stats(&self, ctx: &BackendContext<'_>) -> Result<BackendOutcome, RuntimeError> {
+        let context = selected_context(ctx).await?;
+        if !context.mode.has_memory() {
+            return Err(RuntimeError::denied("memory is disabled in the selected mode"));
+        }
+        let store = if matches!(context.mode, ChatMode::Personal) {
+            self.personal_memory(&context.session_id).await?.store.clone()
+        } else {
+            self.cognitive().await?.memory_store()
+        };
+        revalidate(ctx).await?;
+        let stats = store
+            .get_stats_where(|name| visible_namespace(&context, name))
+            .await
+            .map_err(RuntimeError::backend)?;
+        let entries_by_kind: Vec<Value> = stats
+            .entries_by_kind
+            .into_iter()
+            .map(|(kind, count)| json!({"kind": kind, "count": count}))
+            .collect();
+        Ok(private_result(
+            ctx,
+            json!({
+                "total_namespaces": stats.total_namespaces,
+                "total_entries": stats.total_entries,
+                "entries_by_kind": entries_by_kind,
+            }),
+            BackendStateUpdate::Unchanged,
+        ))
     }
 
     async fn personal_memory(&self, session: &str) -> Result<Arc<PersonalMemory>, RuntimeError> {
@@ -895,6 +940,68 @@ impl CognitiveBackend {
     }
 }
 
+/// Diagnostics of the native runtime this bridge owns. Reports whether each
+/// backend is reachable and configured, never memory contents or counts.
+async fn doctor(runtime: &CognitiveServer) -> Value {
+    let mut components = Vec::new();
+    let mut recommendations: Vec<String> = Vec::new();
+    let mut healthy = true;
+
+    match runtime.memory_store().get_stats_where(|_| false).await {
+        Ok(_) => components.push(json!({"name":"memory_store","status":"ok",
+            "details":{"reachable":true}})),
+        Err(error) => {
+            healthy = false;
+            components.push(json!({"name":"memory_store","status":"error",
+                "details":{"error":error.to_string()}}));
+            recommendations.push("The durable cognitive Cozo store did not answer a query.".into());
+        }
+    }
+    let semantic = runtime.qdrant_shuttle().is_some();
+    let status = if semantic { "ok" } else { "unavailable" };
+    components.push(json!({"name":"semantic_shuttle","status":status,
+        "details":{"configured":semantic}}));
+    if !semantic {
+        healthy = false;
+        recommendations.push("Qdrant semantic shuttle is not configured; memory_semantic_query and blob vectors are unavailable.".into());
+    }
+    let rag = runtime.rag_pipeline().is_some();
+    let status = if rag { "ok" } else { "unavailable" };
+    components.push(json!({"name":"code_rag","status":status,
+        "details":{"configured":rag}}));
+    if !rag {
+        healthy = false;
+        recommendations.push("Code RAG pipeline is not configured (no Voyage key); code_search, code_context and code_index are unavailable.".into());
+    }
+    components.push(json!({"name":"context_awareness","status":"ok",
+        "details":{"active_sessions":runtime.context_engine().get_active_session_count()}}));
+    let quota = runtime.quota_manager();
+    let (remaining, limit) = quota.status().await;
+    let tier = quota.tier().await;
+    let status = if remaining == 0 { "exhausted" } else { "ok" };
+    components.push(json!({"name":"quota","status":status,
+        "details":{"tier":tier.name,"remaining":remaining,"limit":limit}}));
+    if remaining == 0 {
+        recommendations.push("Query quota is exhausted until the daily reset.".into());
+    }
+    let gemini = op_cognitive::gemini_fallback::GeminiFallback::new()
+        .is_available()
+        .await;
+    let status = if gemini { "ok" } else { "unavailable" };
+    components.push(json!({"name":"gemini_fallback","status":status,
+        "details":{"available":gemini}}));
+    if !gemini {
+        recommendations.push("Gemini fallback is unavailable; gemini_query will fail until its key is configured.".into());
+    }
+    let overall = if healthy { "healthy" } else { "degraded" };
+    json!({
+        "timestamp": chrono::Utc::now().to_rfc3339(),
+        "overall_status": overall,
+        "components": components,
+        "recommendations": recommendations,
+    })
+}
+
 fn private_result(
     ctx: &BackendContext<'_>,
     result: Value,
@@ -1059,18 +1166,20 @@ fn bind_memory(
     Ok(())
 }
 
+/// The one namespace-visibility rule shared by listing and stats.
+fn visible_namespace(context: &ResolvedChatContext, name: &str) -> bool {
+    name == "agent_pieces"
+        || name == context.memory_namespace
+        || name.starts_with(&namespace_prefix_for_session(&context.session_id))
+}
+
 fn filter_namespaces(context: &ResolvedChatContext, result: &mut Value) {
-    let prefix = namespace_prefix_for_session(&context.session_id);
     if let Some(namespaces) = result.get_mut("namespaces").and_then(Value::as_array_mut) {
         namespaces.retain(|entry| {
             entry
                 .get("name")
                 .and_then(Value::as_str)
-                .is_some_and(|name| {
-                    name == "agent_pieces"
-                        || name == context.memory_namespace
-                        || name.starts_with(&prefix)
-                })
+                .is_some_and(|name| visible_namespace(context, name))
         });
         let count = namespaces.len();
         result["count"] = count.into();
@@ -1092,6 +1201,7 @@ fn generic_target<'a>(requested: &'a str, arguments: &mut Value) -> anyhow::Resu
         "semantic_query" => "memory_semantic_query",
         "delete" => "memory_delete",
         "list_namespaces" => "memory_list_namespaces",
+        "stats" => "memory_stats",
         _ => bail!("memory operation has no sealed method authority"),
     };
     arguments
@@ -1475,5 +1585,42 @@ mod personal_memory_tests {
         let mut plane = serde_json::json!({"key": "k", "value": "v"});
         bind_memory("memory_store", &context, &mut plane).unwrap();
         assert_eq!(plane["namespace"], "session/sess/control_plane");
+    }
+
+    #[test]
+    fn memory_stats_counts_only_namespaces_listing_would_show() {
+        use super::{namespace_prefix_for_session, visible_namespace};
+        use op_plugins::state_plugins::project::{ChatMode, ResolvedChatContext};
+        let context = ResolvedChatContext {
+            mode: ChatMode::ControlPlane,
+            session_id: "sess".into(),
+            memory_namespace: "project/shared".into(),
+            ..ResolvedChatContext::default()
+        };
+        let own = format!("{}notes", namespace_prefix_for_session("sess"));
+        let other = format!("{}notes", namespace_prefix_for_session("other"));
+        assert!(visible_namespace(&context, "project/shared"));
+        assert!(visible_namespace(&context, "agent_pieces"));
+        assert!(visible_namespace(&context, &own));
+        assert!(!visible_namespace(&context, &other));
+        assert!(!visible_namespace(&context, "soul:chatbot"));
+    }
+
+    #[test]
+    fn generic_memory_stats_reaches_its_sealed_method_and_soul_stays_closed() {
+        use super::generic_target;
+        let mut args = serde_json::json!({"operation": "stats"});
+        assert_eq!(generic_target("cognitive_memory", &mut args).unwrap(), "memory_stats");
+        let mut soul = serde_json::json!({"operation": "ensure_soul"});
+        assert!(generic_target("cognitive_memory", &mut soul).is_err());
+    }
+
+    #[test]
+    fn ported_methods_are_bridge_supported_and_sealed() {
+        let schema = op_plugins::cognitive_plugin_schema();
+        for method in ["memory_stats", "search_blob_vectors", "refresh_blob_vectors", "doctor"] {
+            assert!(super::supports("cognitive", method), "{method} is not dispatched");
+            assert!(schema.methods.contains_key(method), "{method} is not sealed");
+        }
     }
 }
