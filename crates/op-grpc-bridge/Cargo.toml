@@ -137,6 +137,11 @@ path = "src/bin/op-grants-materializer.rs"
 test = false
 
 [[bin]]
+name = "op-perspective"
+path = "src/bin/op-perspective.rs"
+test = false
+
+[[bin]]
 name = "op-decoy-network"
 path = "src/bin/op-decoy-network.rs"
 test = false

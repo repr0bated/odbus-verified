@@ -38,6 +38,12 @@ pub(crate) mod responder_wake;
 pub(crate) mod container_ui;
 pub(crate) mod container_ui_door;
 pub(crate) mod perspective_door;
+
+/// The `op-perspective` command: hand this container's identity off to another
+/// host, or take it up on arrival. See `perspective_door`.
+pub fn perspective_command(args: &[String]) -> anyhow::Result<()> {
+    perspective_door::command(args)
+}
 pub(crate) mod container_ui_browser_push;
 pub(crate) mod runtime_catalog;
 #[path = "chat_router_agent_route.rs"]

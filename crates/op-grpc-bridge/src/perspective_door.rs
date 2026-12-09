@@ -20,6 +20,15 @@
 //! Each event is written and synced to the chain file before the answer is
 //! signed, so a signed answer always names an event that survives a restart.
 //!
+//! Moving the identity (`op-perspective export --to HOST`, then move the
+//! container, then `op-perspective import --host HOST` on the new host, both
+//! with the bridge stopped): export records a handoff as the chain's last
+//! event, and a chain whose last event is a handoff never speaks again until
+//! an import naming that same host is recorded after it. So the original stops
+//! the moment it is exported, a plain copy of a live container cannot be
+//! imported, and a copy that resumes anyway forks the chain, which witnesses
+//! refuse.
+//!
 //!   GET  /api/perspective                 binding and every event's canonical bytes
 //!   GET  /api/perspective/head            {principal, perspective_key, seq, hash}
 //!   GET  /api/perspective/events?after=N  up to 256 events after N, and the head
@@ -50,6 +59,15 @@ const SCHEMA: &str = "1";
 const MAX_TEXT: usize = 16 * 1024;
 /// Most events one events call returns.
 const PAGE: usize = 256;
+/// The last event of a chain that has left this host.
+const HANDOFF: &str = "export";
+/// The event that resumes a handed-off chain on its new host.
+const ARRIVAL: &str = "import";
+
+fn valid_host(label: &str) -> bool {
+    (1..=64).contains(&label.len())
+        && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
 
 /// Where the key and the chain live. Fixed in service; tests point it at a
 /// temporary directory.
@@ -80,6 +98,37 @@ pub(crate) struct Config {
     pub(crate) wg_public_key: String,
 }
 
+impl Config {
+    /// `None` when `OP_PERSPECTIVE_PRINCIPAL` is not set.
+    pub(crate) fn from_settings() -> Result<Option<Self>> {
+        let Some(principal) = crate::container_ui::setting("OP_PERSPECTIVE_PRINCIPAL")?
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            principal,
+            network: required("OP_PERSPECTIVE_NETWORK")?,
+            wg_public_key: required("OP_PERSPECTIVE_WG_PUBLIC_KEY")?,
+        }))
+    }
+}
+
+/// `op-perspective export --to HOST` or `op-perspective import --host HOST`,
+/// run inside the container with the bridge stopped.
+pub(crate) fn command(args: &[String]) -> Result<()> {
+    let config = Config::from_settings()?.context("OP_PERSPECTIVE_PRINCIPAL is not set; this container has no perspective")?;
+    let paths = Paths::service();
+    let event = match args {
+        [verb, flag, host] if verb == "export" && flag == "--to" => Perspective::export_to(&paths, config, host)?,
+        [verb, flag, host] if verb == "import" && flag == "--host" => Perspective::import_on(&paths, config, host)?,
+        _ => bail!("usage: op-perspective export --to HOST | op-perspective import --host HOST"),
+    };
+    println!("{}", serde_json::to_string_pretty(&event)?);
+    Ok(())
+}
+
 #[derive(Clone)]
 pub(crate) struct Perspective {
     inner: Arc<Inner>,
@@ -90,6 +139,8 @@ struct Inner {
     principal: String,
     network: String,
     binding: PerspectiveBinding,
+    /// This container's verified decoy-issued identity, when it holds one.
+    issued: Option<Value>,
     state: Mutex<State>,
     live: broadcast::Sender<Value>,
 }
@@ -176,23 +227,36 @@ fn genesis_payload(binding: &PerspectiveBinding) -> Value {
 
 impl Perspective {
     /// `None` when this container does not speak in the first person.
+    ///
+    /// Bring-up gate: when the container holds its decoy-issued identity
+    /// (IID1), it must verify for exactly the WireGuard key the perspective key
+    /// is bound to, or the identity does not speak. Without one, the routes
+    /// still come up and `describe` says the identity is not issued.
     pub(crate) fn load() -> Result<Option<Self>> {
-        let Some(principal) = crate::container_ui::setting("OP_PERSPECTIVE_PRINCIPAL")?
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-        else {
-            return Ok(None);
-        };
-        let config = Config {
-            principal,
-            network: required("OP_PERSPECTIVE_NETWORK")?,
-            wg_public_key: required("OP_PERSPECTIVE_WG_PUBLIC_KEY")?,
-        };
-        Self::open(&Paths::service(), config).map(Some)
+        let Some(config) = Config::from_settings()? else { return Ok(None) };
+        let issued = crate::runtime_identity_owner::own_issued_identity(&config.wg_public_key)
+            .context("this container's issued identity does not verify for its WireGuard key")?
+            .map(|claims| {
+                json!({
+                    "principal_id": claims.principal_id,
+                    "session_id": claims.session_id,
+                    "issued_at": claims.issued_at,
+                })
+            });
+        let perspective = Self::open_any(&Paths::service(), config, issued)?;
+        perspective.refuse_handed_off()?;
+        Ok(Some(perspective))
     }
 
     /// Open the chain at `paths`, or start it at genesis when there is none.
+    /// Refuses a chain that has been handed off to another host.
     pub(crate) fn open(paths: &Paths, config: Config) -> Result<Self> {
+        let perspective = Self::open_any(paths, config, None)?;
+        perspective.refuse_handed_off()?;
+        Ok(perspective)
+    }
+
+    fn open_any(paths: &Paths, config: Config, issued: Option<Value>) -> Result<Self> {
         std::fs::create_dir_all(&paths.chain_dir)
             .with_context(|| format!("cannot create {}", paths.chain_dir.display()))?;
         let chain_path = paths.chain();
@@ -227,6 +291,7 @@ impl Perspective {
                 principal: config.principal,
                 network: config.network,
                 binding,
+                issued,
                 state: Mutex::new(State { chain, file }),
                 live,
             }),
@@ -284,6 +349,70 @@ impl Perspective {
         Ok(())
     }
 
+    fn last_op(&self) -> Result<Option<(String, Value, u64)>> {
+        let state = self.inner.state.try_lock().context("perspective chain busy")?;
+        let Some(last) = state.chain.events().last() else { return Ok(None) };
+        let OperationType::Custom(name) = &last.op else { return Ok(None) };
+        let payload = match last.input_payload.as_ref() {
+            Some(payload) => serde_json::from_str(&simd_json::to_string(payload)?)?,
+            None => Value::Null,
+        };
+        Ok(Some((name.clone(), payload, last.event_id)))
+    }
+
+    fn refuse_handed_off(&self) -> Result<()> {
+        if let Some((op, payload, seq)) = self.last_op()?
+            && op == HANDOFF
+        {
+            bail!(
+                "this identity was exported to host {} at event {seq}; it speaks again only after `op-perspective import --host {}` on that host",
+                payload["to"],
+                payload["to"].as_str().unwrap_or("?")
+            );
+        }
+        Ok(())
+    }
+
+    /// Record that this identity is leaving for `to`. After this the chain
+    /// refuses to speak on any host until an import for `to` is recorded.
+    pub(crate) fn export_to(paths: &Paths, config: Config, to: &str) -> Result<Value> {
+        ensure!(valid_host(to), "the host label must be 1 to 64 letters, digits, dots or dashes");
+        let perspective = Self::open(paths, config)?;
+        perspective.handoff(HANDOFF, json!({ "to": to }))
+    }
+
+    /// Record that this identity has arrived on `host`. Only a chain whose last
+    /// event hands it off to that same host can be imported.
+    pub(crate) fn import_on(paths: &Paths, config: Config, host: &str) -> Result<Value> {
+        ensure!(valid_host(host), "the host label must be 1 to 64 letters, digits, dots or dashes");
+        let perspective = Self::open_any(paths, config, None)?;
+        match perspective.last_op()? {
+            Some((op, payload, _)) if op == HANDOFF && payload["to"] == host => {}
+            Some((op, payload, seq)) if op == HANDOFF => bail!(
+                "this identity was exported to host {} at event {seq}, not to {host:?}",
+                payload["to"]
+            ),
+            _ => bail!(
+                "this chain was never exported, so it may still be live where it came from; export it there first"
+            ),
+        }
+        perspective.handoff(ARRIVAL, json!({ "host": host }))
+    }
+
+    fn handoff(&self, op: &str, payload: Value) -> Result<Value> {
+        let inner = &self.inner;
+        let mut state = inner.state.try_lock().context("perspective chain busy")?;
+        let payload = simd_json::serde::to_owned_value(&payload)?;
+        let event = append(
+            &mut state,
+            &inner.principal,
+            &inner.network,
+            OperationType::Custom(op.to_owned()),
+            &payload,
+        )?;
+        event_json(&event)
+    }
+
     /// The binding and every event, each with the exact bytes its hash covers.
     pub(crate) async fn describe(&self) -> Result<Value> {
         let state = self.inner.state.lock().await;
@@ -292,6 +421,7 @@ impl Perspective {
             "principal": self.inner.principal,
             "network": self.inner.network,
             "binding": self.inner.binding,
+            "issued": self.inner.issued,
             "events": events,
         }))
     }
@@ -706,6 +836,42 @@ mod tests {
         let _held = Perspective::open(&paths, config(WG)).unwrap();
         let error = Perspective::open(&paths, config(WG)).err().expect("refused");
         assert!(format!("{error:#}").contains("held by another process"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn an_exported_identity_stops_until_imported_on_its_new_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        {
+            let perspective = Perspective::open(&paths, config(WG)).unwrap();
+            perspective.speak("before the move").await.unwrap();
+        }
+        let error = Perspective::import_on(&paths, config(WG), "host-b").err().expect("not exported");
+        assert!(format!("{error:#}").contains("never exported"), "{error:#}");
+
+        let handoff = Perspective::export_to(&paths, config(WG), "host-b").unwrap();
+        assert_eq!(handoff["event_id"], 3);
+        let error = Perspective::open(&paths, config(WG)).err().expect("handed off");
+        assert!(format!("{error:#}").contains("exported to host"), "{error:#}");
+        let error = Perspective::import_on(&paths, config(WG), "host-c").err().expect("wrong host");
+        assert!(format!("{error:#}").contains("not to"), "{error:#}");
+
+        let arrival = Perspective::import_on(&paths, config(WG), "host-b").unwrap();
+        assert_eq!(arrival["prev_hash"], handoff["event_hash"]);
+        let moved = Perspective::open(&paths, config(WG)).expect("speaks on the new host");
+        let spoken = moved.speak("after the move").await.unwrap();
+        assert_eq!(spoken["envelope"]["seq"], 5);
+        drop(moved);
+        let error = Perspective::import_on(&paths, config(WG), "host-b").err().expect("already live");
+        assert!(format!("{error:#}").contains("never exported"), "{error:#}");
+    }
+
+    #[test]
+    fn host_labels_are_plain() {
+        assert!(valid_host("vps-2.3tched"));
+        assert!(!valid_host(""));
+        assert!(!valid_host("a b"));
+        assert!(!valid_host(&"a".repeat(65)));
     }
 
     #[tokio::test]

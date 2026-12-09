@@ -242,6 +242,25 @@ fn issued_identity_claims(session_id: &str, public_key: &str, expires_at: i64)
     verify_issued_claims(&issued, &trust, session_id, public_key, expires_at).map(Some)
 }
 
+/// This container's own decoy-issued identity for `public_key`, checked as
+/// startup adoption checks it: the IID1 verifies against the decoy trust store
+/// for exactly this key's session, and an installed `sealed_id` must be the
+/// same identity. `None` when no IID1 is installed.
+pub(crate) fn own_issued_identity(public_key: &str)
+    -> anyhow::Result<Option<op_identity::sealed_id::SealedId>> {
+    canonical_key(public_key)?;
+    let session = op_identity::session::derive_session_id(public_key);
+    let Some(claims) = issued_identity_claims(&session, public_key, 0)? else { return Ok(None) };
+    let inline = claims.to_inline_ref().map_err(|error| anyhow::anyhow!("seal identity: {error}"))?;
+    let installed_path = std::env::var("OP_ISSUED_SEALED_ID_PATH").unwrap_or_else(|_| "/agent/user/sealed_id".into());
+    match std::fs::read_to_string(&installed_path) {
+        Ok(installed) => ensure!(installed.trim() == inline, "installed sealed_id differs from the decoy-issued identity"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).with_context(|| format!("reading {installed_path}")),
+    }
+    Ok(Some(claims))
+}
+
 /// Startup adoption of this container's own decoy-issued identity.
 ///
 /// The sled is not durable; `sealed_id` is its persistence. When the sled has
