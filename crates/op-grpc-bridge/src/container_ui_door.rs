@@ -218,7 +218,7 @@ fn discloses_state(schema: &PluginSchema) -> bool {
 /// Header names that carry a caller identity. `one_app` sends every request
 /// carrying one to the door's identity stack; the mount service below still
 /// refuses them as a second line.
-fn identity_header(name: &str) -> bool {
+pub(crate) fn identity_header(name: &str) -> bool {
     name == op_identity::sealed_id::HTTP_HEADER_NAME
         || name == "authorization"
         || name == "x-ghostbridge-genesis"
@@ -1382,7 +1382,9 @@ impl UiDoor {
             "OP_UI_LISTEN requires CHAT_UI_DIR"
         );
         let service = UiService::new(core, crate::container_ui::mount_path()?);
-        let app = one_app(crate::container_ui::assets(router(service))?);
+        let app = one_app(crate::perspective_door::mount(crate::container_ui::assets(router(
+            service,
+        ))?)?);
         // The 8090 door hands everything but /compliance* to this same app.
         let _ = ONE_APP.set(app.clone());
         let tls = identity.server_config()?;
