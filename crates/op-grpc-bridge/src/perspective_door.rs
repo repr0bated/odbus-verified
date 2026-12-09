@@ -1,35 +1,84 @@
-//! Step 2 signing spike: the container speaks in the first person through its
-//! own UI door. Each answer is recorded as a chain event, then signed with the
-//! container's Ed25519 perspective key (bound to its WireGuard key), so a page
-//! can verify the line and its chain link without trusting the server.
+//! The container speaks in the first person through its own UI door. Each
+//! answer is recorded as an event on the container's persistent perspective
+//! chain, then signed with the container's Ed25519 perspective key (bound to
+//! its WireGuard key), so a page can verify the line and its chain link
+//! without trusting the server.
 //!
-//! Off unless the container holds a perspective key at
-//! `/etc/op-dbus/secrets/perspective_key` (64 hex characters). Settings, read
-//! like every UI door setting (environment, then `/etc/op-dbus/env/<NAME>`):
+//! On when `OP_PERSPECTIVE_PRINCIPAL` is set. Settings, read like every UI door
+//! setting (environment, then `/etc/op-dbus/env/<NAME>`):
 //! `OP_PERSPECTIVE_PRINCIPAL`, `OP_PERSPECTIVE_NETWORK` and
 //! `OP_PERSPECTIVE_WG_PUBLIC_KEY` (this container's WireGuard public key).
 //!
-//! The chain here lives in memory and restarts at genesis with the process.
-//! Recording speech on the container's persistent chain is step 5.
+//! Genesis: the first start with no chain creates the perspective key inside
+//! the container (`/etc/op-dbus/secrets/perspective_key`, mode 0600, never
+//! served) unless one is already there, and records the binding as event 1 of
+//! `/var/lib/op-dbus/perspective/chain.jsonl`. Every later start replays and
+//! verifies that chain and refuses to serve when the chain is broken, its key
+//! is gone, or the key, principal, network or WireGuard key differ from what
+//! event 1 bound. A refusal fails the door, so a damaged identity never speaks.
 //!
-//!   GET  /api/perspective        binding and every event's canonical bytes
-//!   POST /api/perspective/speak  {"text": "..."} -> {envelope, event}
+//! Each event is written and synced to the chain file before the answer is
+//! signed, so a signed answer always names an event that survives a restart.
+//!
+//!   GET  /api/perspective                 binding and every event's canonical bytes
+//!   GET  /api/perspective/head            {principal, perspective_key, seq, hash}
+//!   GET  /api/perspective/events?after=N  up to 256 events after N, and the head
+//!   GET  /api/perspective/stream?after=N  the same events, then new ones live (SSE)
+//!   POST /api/perspective/speak           {"text": "..."} -> {envelope, event}
 
+use std::convert::Infallible;
+use std::io::{BufRead, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
 use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use op_identity::perspective::{PerspectiveBinding, PerspectiveKey, text_hash};
 use op_state_store::event_chain::{ChainConfig, ChainEvent, Decision, EventChain, OperationType};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, broadcast};
 
 const KEY_PATH: &str = "/etc/op-dbus/secrets/perspective_key";
+const CHAIN_DIR: &str = "/var/lib/op-dbus/perspective";
+const CHAIN_FILE: &str = "chain.jsonl";
 const PLUGIN: &str = "perspective";
 const SCHEMA: &str = "1";
-/// Longest answer the spike signs, in bytes.
+/// Longest answer the container signs, in bytes.
 const MAX_TEXT: usize = 16 * 1024;
+/// Most events one events call returns.
+const PAGE: usize = 256;
+
+/// Where the key and the chain live. Fixed in service; tests point it at a
+/// temporary directory.
+#[derive(Clone, Debug)]
+pub(crate) struct Paths {
+    pub(crate) key: PathBuf,
+    pub(crate) chain_dir: PathBuf,
+}
+
+impl Paths {
+    fn service() -> Self {
+        Self {
+            key: PathBuf::from(KEY_PATH),
+            chain_dir: PathBuf::from(CHAIN_DIR),
+        }
+    }
+
+    pub(crate) fn chain(&self) -> PathBuf {
+        self.chain_dir.join(CHAIN_FILE)
+    }
+}
+
+/// Who this container says it is, from its settings.
+#[derive(Clone, Debug)]
+pub(crate) struct Config {
+    pub(crate) principal: String,
+    pub(crate) network: String,
+    pub(crate) wg_public_key: String,
+}
 
 #[derive(Clone)]
 pub(crate) struct Perspective {
@@ -41,14 +90,22 @@ struct Inner {
     principal: String,
     network: String,
     binding: PerspectiveBinding,
-    chain: Mutex<EventChain>,
+    state: Mutex<State>,
+    live: broadcast::Sender<Value>,
+}
+
+struct State {
+    chain: EventChain,
+    /// Open for append and held under an exclusive lock for the life of the
+    /// process, so a second process cannot write the same chain.
+    file: nix::fcntl::Flock<std::fs::File>,
 }
 
 fn required(name: &str) -> Result<String> {
     crate::container_ui::setting(name)?
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
-        .with_context(|| format!("{name} is required when a perspective key is present"))
+        .with_context(|| format!("{name} is required when OP_PERSPECTIVE_PRINCIPAL is set"))
 }
 
 fn parse_secret(text: &str) -> Result<[u8; 32]> {
@@ -64,63 +121,173 @@ fn parse_secret(text: &str) -> Result<[u8; 32]> {
     Ok(secret)
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn read_key(path: &Path) -> Result<Option<PerspectiveKey>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(PerspectiveKey::from_secret_bytes(&parse_secret(&text)?))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).context("perspective key unreadable"),
+    }
+}
+
+fn sync_dir(dir: &Path) -> Result<()> {
+    std::fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .with_context(|| format!("cannot sync {}", dir.display()))
+}
+
+/// Create the key inside the container. Written to a private temporary file,
+/// synced, then linked into place, so the key file is either whole or absent
+/// and an existing key is never replaced.
+fn create_key(path: &Path) -> Result<PerspectiveKey> {
+    let dir = path.parent().context("perspective key path has no directory")?;
+    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let key = PerspectiveKey::generate();
+    let staging = dir.join(format!(".perspective_key.{}", std::process::id()));
+    let _ = std::fs::remove_file(&staging);
+    {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&staging)
+            .context("cannot stage the perspective key")?;
+        file.write_all(hex(&key.secret_bytes()).as_bytes())?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+    }
+    let linked = std::fs::hard_link(&staging, path);
+    let _ = std::fs::remove_file(&staging);
+    linked.context("a perspective key appeared while this one was being created")?;
+    sync_dir(dir)?;
+    Ok(key)
+}
+
+fn genesis_payload(binding: &PerspectiveBinding) -> Value {
+    json!({
+        "perspective_key": binding.perspective_key,
+        "wg_public_key": binding.wg_public_key,
+        "sig": binding.sig,
+    })
+}
+
 impl Perspective {
-    /// `None` when this container holds no perspective key.
+    /// `None` when this container does not speak in the first person.
     pub(crate) fn load() -> Result<Option<Self>> {
-        let text = match std::fs::read_to_string(KEY_PATH) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error).context("perspective key unreadable"),
+        let Some(principal) = crate::container_ui::setting("OP_PERSPECTIVE_PRINCIPAL")?
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+        else {
+            return Ok(None);
         };
-        let key = PerspectiveKey::from_secret_bytes(&parse_secret(&text)?);
-        let principal = required("OP_PERSPECTIVE_PRINCIPAL")?;
-        let network = required("OP_PERSPECTIVE_NETWORK")?;
-        let wg_public_key = required("OP_PERSPECTIVE_WG_PUBLIC_KEY")?;
-        Self::new(key, principal, network, &wg_public_key).map(Some)
+        let config = Config {
+            principal,
+            network: required("OP_PERSPECTIVE_NETWORK")?,
+            wg_public_key: required("OP_PERSPECTIVE_WG_PUBLIC_KEY")?,
+        };
+        Self::open(&Paths::service(), config).map(Some)
     }
 
-    pub(crate) fn new(
-        key: PerspectiveKey,
-        principal: String,
-        network: String,
-        wg_public_key: &str,
-    ) -> Result<Self> {
-        let binding = key.bind(&principal, wg_public_key)?;
-        let mut chain = EventChain::new(ChainConfig::default());
-        let (bound_key, bound_wg, bound_sig) = (
-            binding.perspective_key.clone(),
-            binding.wg_public_key.clone(),
-            binding.sig.clone(),
-        );
-        chain.record(
-            principal.clone(),
-            PLUGIN.to_owned(),
-            SCHEMA.to_owned(),
-            OperationType::Custom("bind".to_owned()),
-            network.clone(),
-            vec![],
-            Decision::Allow,
-            &simd_json::json!({
-                "perspective_key": bound_key,
-                "wg_public_key": bound_wg,
-                "sig": bound_sig,
-            }),
-        );
-        Ok(Self {
+    /// Open the chain at `paths`, or start it at genesis when there is none.
+    pub(crate) fn open(paths: &Paths, config: Config) -> Result<Self> {
+        std::fs::create_dir_all(&paths.chain_dir)
+            .with_context(|| format!("cannot create {}", paths.chain_dir.display()))?;
+        let chain_path = paths.chain();
+        let existed = chain_path.exists();
+        let raw = std::fs::OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create(true)
+            .mode(0o640)
+            .open(&chain_path)
+            .with_context(|| format!("cannot open {}", chain_path.display()))?;
+        let file = nix::fcntl::Flock::lock(raw, nix::fcntl::FlockArg::LockExclusiveNonblock)
+            .map_err(|(_, errno)| anyhow::anyhow!("the perspective chain is held by another process: {errno}"))?;
+        if !existed {
+            sync_dir(&paths.chain_dir)?;
+        }
+        let chain = replay(&file)?;
+
+        let key = match (read_key(&paths.key)?, chain.events().is_empty()) {
+            (Some(key), _) => key,
+            (None, true) => create_key(&paths.key)?,
+            (None, false) => bail!(
+                "the perspective chain has {} events but its key is gone; refusing to start a new identity over it",
+                chain.events().len()
+            ),
+        };
+        let binding = key.bind(&config.principal, &config.wg_public_key)?;
+        let (live, _) = broadcast::channel(64);
+        let perspective = Self {
             inner: Arc::new(Inner {
                 key,
-                principal,
-                network,
+                principal: config.principal,
+                network: config.network,
                 binding,
-                chain: Mutex::new(chain),
+                state: Mutex::new(State { chain, file }),
+                live,
             }),
-        })
+        };
+        perspective.genesis_or_check()?;
+        Ok(perspective)
+    }
+
+    /// Record the binding at genesis, or check that event 1 bound this key,
+    /// this principal, this network and this WireGuard key.
+    fn genesis_or_check(&self) -> Result<()> {
+        let inner = &self.inner;
+        let mut state = inner.state.try_lock().context("perspective chain busy at start")?;
+        let expected = genesis_payload(&inner.binding);
+        let Some(first) = state.chain.events().first().cloned() else {
+            let payload = simd_json::serde::to_owned_value(&expected)?;
+            append(
+                &mut state,
+                &inner.principal,
+                &inner.network,
+                OperationType::Custom("bind".to_owned()),
+                &payload,
+            )?;
+            return Ok(());
+        };
+        ensure!(
+            matches!(&first.op, OperationType::Custom(name) if name == "bind"),
+            "event 1 of the perspective chain is not a binding"
+        );
+        ensure!(
+            first.actor_id == inner.principal,
+            "the perspective chain was bound for principal {:?}, not {:?}",
+            first.actor_id,
+            inner.principal
+        );
+        ensure!(
+            first.target == inner.network,
+            "the perspective chain was bound for network {:?}, not {:?}",
+            first.target,
+            inner.network
+        );
+        let recorded: Value = match first.input_payload.as_ref() {
+            Some(payload) => serde_json::from_str(&simd_json::to_string(payload)?)?,
+            None => bail!("event 1 has no payload"),
+        };
+        ensure!(
+            recorded["perspective_key"] == expected["perspective_key"],
+            "the perspective chain was bound to another perspective key"
+        );
+        ensure!(
+            recorded["wg_public_key"] == expected["wg_public_key"],
+            "the perspective chain was bound to another WireGuard key"
+        );
+        ensure!(recorded == expected, "event 1 does not hold this container's binding");
+        Ok(())
     }
 
     /// The binding and every event, each with the exact bytes its hash covers.
     pub(crate) async fn describe(&self) -> Result<Value> {
-        let chain = self.inner.chain.lock().await;
-        let events = chain.events().iter().map(event_json).collect::<Result<Vec<_>>>()?;
+        let state = self.inner.state.lock().await;
+        let events = state.chain.events().iter().map(event_json).collect::<Result<Vec<_>>>()?;
         Ok(json!({
             "principal": self.inner.principal,
             "network": self.inner.network,
@@ -129,28 +296,52 @@ impl Perspective {
         }))
     }
 
-    /// Record the answer on the chain, then sign it as that event.
+    fn head_of(&self, chain: &EventChain) -> Value {
+        let last = chain.events().last();
+        json!({
+            "principal": self.inner.principal,
+            "perspective_key": self.inner.binding.perspective_key,
+            "seq": last.map_or(0, |e| e.event_id),
+            "hash": last.map_or_else(|| chain.last_hash().to_owned(), |e| e.event_hash.clone()),
+        })
+    }
+
+    pub(crate) async fn head(&self) -> Value {
+        let state = self.inner.state.lock().await;
+        self.head_of(&state.chain)
+    }
+
+    /// Up to [`PAGE`] events after `after`, and the head at the time of the read.
+    pub(crate) async fn events_after(&self, after: u64) -> Result<Value> {
+        let state = self.inner.state.lock().await;
+        let events = state
+            .chain
+            .events()
+            .iter()
+            .filter(|e| e.event_id > after)
+            .take(PAGE)
+            .map(event_json)
+            .collect::<Result<Vec<_>>>()?;
+        Ok(json!({ "head": self.head_of(&state.chain), "events": events }))
+    }
+
+    /// Record the answer on the chain and sync it, then sign it as that event.
     pub(crate) async fn speak(&self, text: &str) -> Result<Value> {
         ensure!(text.len() <= MAX_TEXT, "the answer is longer than {MAX_TEXT} bytes");
         let inner = &self.inner;
-        let mut chain = inner.chain.lock().await;
-        let (public_key, hashed) = (inner.key.public_b64url(), text_hash(text));
-        let event = chain
-            .record(
-                inner.principal.clone(),
-                PLUGIN.to_owned(),
-                SCHEMA.to_owned(),
-                OperationType::Custom("speak".to_owned()),
-                inner.network.clone(),
-                vec![],
-                Decision::Allow,
-                &simd_json::json!({
-                    "network": inner.network.as_str(),
-                    "perspective_key": public_key,
-                    "text_hash": hashed,
-                }),
-            )
-            .clone();
+        let mut state = inner.state.lock().await;
+        let payload = simd_json::json!({
+            "network": inner.network.as_str(),
+            "perspective_key": inner.binding.perspective_key.as_str(),
+            "text_hash": text_hash(text),
+        });
+        let event = append(
+            &mut state,
+            &inner.principal,
+            &inner.network,
+            OperationType::Custom("speak".to_owned()),
+            &payload,
+        )?;
         let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
         let envelope = inner.key.speak(
             &inner.principal,
@@ -160,8 +351,75 @@ impl Perspective {
             text,
             &at,
         )?;
-        Ok(json!({ "envelope": envelope, "event": event_json(&event)? }))
+        let event = event_json(&event)?;
+        let _ = inner.live.send(event.clone());
+        Ok(json!({ "envelope": envelope, "event": event }))
     }
+
+    fn subscribe(&self) -> broadcast::Receiver<Value> {
+        self.inner.live.subscribe()
+    }
+}
+
+/// Read every line of the chain file, replay it and verify every hash and link.
+fn replay(file: &std::fs::File) -> Result<EventChain> {
+    let mut chain = EventChain::new(ChainConfig::default());
+    let reader = std::io::BufReader::new(file.try_clone()?);
+    for (index, line) in reader.lines().enumerate() {
+        let line = line.context("perspective chain unreadable")?;
+        ensure!(
+            !line.trim().is_empty(),
+            "perspective chain line {} is empty; the file was cut or edited",
+            index + 1
+        );
+        let event: ChainEvent = serde_json::from_str(&line)
+            .with_context(|| format!("perspective chain line {} is not an event", index + 1))?;
+        ensure!(
+            event.event_id == index as u64 + 1,
+            "perspective chain line {} holds event {}",
+            index + 1,
+            event.event_id
+        );
+        ensure!(
+            event.canonical_bytes().is_some(),
+            "perspective chain event {} is not a current Keccak event",
+            event.event_id
+        );
+        chain.replay_event(event).map_err(anyhow::Error::msg)?;
+    }
+    let verdict = chain.verify_chain();
+    ensure!(verdict.valid, "the perspective chain does not verify: {verdict:?}");
+    Ok(chain)
+}
+
+/// Build the next event, write it to the chain file and sync, and only then
+/// add it to the chain in memory.
+fn append(
+    state: &mut State,
+    principal: &str,
+    network: &str,
+    op: OperationType,
+    payload: &simd_json::OwnedValue,
+) -> Result<ChainEvent> {
+    let event = ChainEvent::new(
+        state.chain.next_event_id(),
+        state.chain.last_hash().to_owned(),
+        principal.to_owned(),
+        PLUGIN.to_owned(),
+        SCHEMA.to_owned(),
+        op,
+        network.to_owned(),
+        vec![],
+        Decision::Allow,
+        payload,
+    );
+    let mut line = serde_json::to_string(&event)?;
+    line.push('\n');
+    let file: &mut std::fs::File = &mut state.file;
+    file.write_all(line.as_bytes()).context("cannot write the perspective chain")?;
+    file.sync_data().context("cannot sync the perspective chain")?;
+    state.chain.replay_event(event.clone()).map_err(anyhow::Error::msg)?;
+    Ok(event)
 }
 
 fn event_json(event: &ChainEvent) -> Result<Value> {
@@ -180,12 +438,22 @@ fn failure(code: StatusCode, message: impl std::fmt::Display) -> Response {
     (code, axum::Json(json!({ "error": message.to_string() }))).into_response()
 }
 
-pub(crate) async fn http_describe(
-    perspective: Perspective,
-    headers: axum::http::HeaderMap,
-) -> Response {
-    if headers.keys().any(|name| crate::container_ui_door::identity_header(name.as_str())) {
-        return failure(StatusCode::UNAUTHORIZED, "the container is the identity; identity metadata is refused");
+fn refuse_identity(headers: &axum::http::HeaderMap) -> Option<Response> {
+    headers
+        .keys()
+        .any(|name| crate::container_ui_door::identity_header(name.as_str()))
+        .then(|| failure(StatusCode::UNAUTHORIZED, "the container is the identity; identity metadata is refused"))
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct After {
+    #[serde(default)]
+    after: u64,
+}
+
+async fn http_describe(perspective: Perspective, headers: axum::http::HeaderMap) -> Response {
+    if let Some(refused) = refuse_identity(&headers) {
+        return refused;
     }
     match perspective.describe().await {
         Ok(value) => axum::Json(value).into_response(),
@@ -193,13 +461,69 @@ pub(crate) async fn http_describe(
     }
 }
 
-pub(crate) async fn http_speak(
+async fn http_head(perspective: Perspective, headers: axum::http::HeaderMap) -> Response {
+    if let Some(refused) = refuse_identity(&headers) {
+        return refused;
+    }
+    axum::Json(perspective.head().await).into_response()
+}
+
+async fn http_events(perspective: Perspective, headers: axum::http::HeaderMap, after: After) -> Response {
+    if let Some(refused) = refuse_identity(&headers) {
+        return refused;
+    }
+    match perspective.events_after(after.after).await {
+        Ok(value) => axum::Json(value).into_response(),
+        Err(error) => failure(StatusCode::SERVICE_UNAVAILABLE, error),
+    }
+}
+
+/// The events after `after`, then each new one as it is recorded. A client
+/// that falls behind gets a `lagged` event and reconnects with its last seq.
+async fn http_stream(perspective: Perspective, headers: axum::http::HeaderMap, after: After) -> Response {
+    if let Some(refused) = refuse_identity(&headers) {
+        return refused;
+    }
+    let mut live = perspective.subscribe();
+    let backlog = match perspective.events_after(after.after).await {
+        Ok(value) => value["events"].as_array().cloned().unwrap_or_default(),
+        Err(error) => return failure(StatusCode::SERVICE_UNAVAILABLE, error),
+    };
+    let mut last = backlog
+        .last()
+        .and_then(|e| e["event_id"].as_u64())
+        .unwrap_or(after.after);
+    let stream = async_stream::stream! {
+        for event in backlog {
+            yield Ok::<Event, Infallible>(Event::default().event("chain").data(event.to_string()));
+        }
+        loop {
+            match live.recv().await {
+                Ok(event) => {
+                    let id = event["event_id"].as_u64().unwrap_or(0);
+                    if id > last {
+                        last = id;
+                        yield Ok(Event::default().event("chain").data(event.to_string()));
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    yield Ok(Event::default().event("lagged").data(json!({ "after": last }).to_string()));
+                    break;
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    };
+    Sse::new(stream).keep_alive(KeepAlive::default()).into_response()
+}
+
+async fn http_speak(
     perspective: Perspective,
     headers: axum::http::HeaderMap,
     axum::Json(body): axum::Json<Value>,
 ) -> Response {
-    if headers.keys().any(|name| crate::container_ui_door::identity_header(name.as_str())) {
-        return failure(StatusCode::UNAUTHORIZED, "the container is the identity; identity metadata is refused");
+    if let Some(refused) = refuse_identity(&headers) {
+        return refused;
     }
     let Some(text) = body.get("text").and_then(Value::as_str) else {
         return failure(StatusCode::BAD_REQUEST, "text is required");
@@ -210,44 +534,67 @@ pub(crate) async fn http_speak(
     }
 }
 
-/// Mount the two routes when this container holds a perspective key.
+/// Mount the routes when this container speaks in the first person.
 pub(crate) fn mount(app: axum::Router) -> Result<axum::Router> {
     let Some(perspective) = Perspective::load()? else { return Ok(app) };
-    tracing::info!(
-        principal = %perspective.inner.principal,
-        key = %perspective.inner.key.public_b64url(),
-        "perspective routes on the UI door (in-memory chain, step 2 spike)"
-    );
+    {
+        let state = perspective.inner.state.try_lock().context("perspective chain busy at start")?;
+        tracing::info!(
+            principal = %perspective.inner.principal,
+            key = %perspective.inner.binding.perspective_key,
+            events = state.chain.events().len(),
+            "perspective routes on the UI door"
+        );
+    }
     Ok(with_routes(app, perspective))
 }
 
 pub(crate) fn with_routes(app: axum::Router, perspective: Perspective) -> axum::Router {
-    let speaker = perspective.clone();
-    app.route(
-        "/api/perspective",
-        axum::routing::get(move |headers| http_describe(perspective.clone(), headers)),
-    )
-    .route(
-        "/api/perspective/speak",
-        axum::routing::post(move |headers, body| http_speak(speaker.clone(), headers, body)),
-    )
+    use axum::extract::Query;
+    use axum::routing::{get, post};
+    let (p1, p2, p3, p4, p5) = (
+        perspective.clone(),
+        perspective.clone(),
+        perspective.clone(),
+        perspective.clone(),
+        perspective,
+    );
+    app.route("/api/perspective", get(move |h| http_describe(p1.clone(), h)))
+        .route("/api/perspective/head", get(move |h| http_head(p2.clone(), h)))
+        .route(
+            "/api/perspective/events",
+            get(move |h, Query(a): Query<After>| http_events(p3.clone(), h, a)),
+        )
+        .route(
+            "/api/perspective/stream",
+            get(move |h, Query(a): Query<After>| http_stream(p4.clone(), h, a)),
+        )
+        .route("/api/perspective/speak", post(move |h, b| http_speak(p5.clone(), h, b)))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
     use tower::ServiceExt;
 
     const WG: &str = "q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq80=";
+    const OTHER_WG: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
-    fn spike() -> Perspective {
-        Perspective::new(
-            PerspectiveKey::from_secret_bytes(&[0x3e; 32]),
-            "lab".to_owned(),
-            "https://lab.example/lab_desk".to_owned(),
-            WG,
-        )
-        .expect("spike")
+    fn config(wg: &str) -> Config {
+        Config {
+            principal: "lab".to_owned(),
+            network: "https://lab.example/lab_desk".to_owned(),
+            wg_public_key: wg.to_owned(),
+        }
+    }
+
+    fn paths(dir: &Path) -> Paths {
+        Paths {
+            key: dir.join("secrets/perspective_key"),
+            chain_dir: dir.join("perspective"),
+        }
     }
 
     async fn call(app: &axum::Router, request: axum::http::Request<axum::body::Body>) -> (StatusCode, Value) {
@@ -255,6 +602,10 @@ mod tests {
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.expect("body");
         (status, serde_json::from_slice(&bytes).expect("json"))
+    }
+
+    fn get(path: &str) -> axum::http::Request<axum::body::Body> {
+        axum::http::Request::get(path).body(axum::body::Body::empty()).unwrap()
     }
 
     fn speak_request(text: &str, extra: Option<(&str, &str)>) -> axum::http::Request<axum::body::Body> {
@@ -269,35 +620,98 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_spoken_line_is_recorded_then_signed_as_that_event() {
-        let app = with_routes(axum::Router::new(), spike());
-        let (status, spoken) = call(&app, speak_request("I am the Northgate Calibration Lab.", None)).await;
-        assert_eq!(status, StatusCode::OK);
-        let envelope: op_identity::perspective::PerspectiveEnvelope =
-            serde_json::from_value(spoken["envelope"].clone()).expect("envelope");
-        envelope.verify_text("I am the Northgate Calibration Lab.").expect("verifies");
-        assert_eq!(envelope.seq, spoken["event"]["event_id"].as_u64().unwrap());
-        assert_eq!(envelope.prev, spoken["event"]["prev_hash"].as_str().unwrap());
-        let canonical = spoken["event"]["canonical"].as_str().unwrap();
-        assert_eq!(text_hash(canonical), spoken["event"]["event_hash"].as_str().unwrap());
-        assert!(canonical.contains(&envelope.text_hash));
-
-        let (status, described) = call(
-            &app,
-            axum::http::Request::get("/api/perspective").body(axum::body::Body::empty()).unwrap(),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
+    async fn genesis_creates_the_key_inside_and_binds_it_as_event_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let perspective = Perspective::open(&paths, config(WG)).expect("genesis");
+        let mode = std::fs::metadata(&paths.key).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "the key is private");
+        let described = perspective.describe().await.unwrap();
         let events = described["events"].as_array().unwrap();
-        assert_eq!(events.len(), 2, "bind then speak");
-        assert_eq!(events[1]["prev_hash"], events[0]["event_hash"]);
+        assert_eq!(events.len(), 1);
+        assert!(events[0]["canonical"].as_str().unwrap().contains("\"bind\""));
         let binding: PerspectiveBinding = serde_json::from_value(described["binding"].clone()).unwrap();
-        envelope.verify_bound(&binding).expect("bound");
+        binding.verify().expect("binding verifies");
+    }
+
+    #[tokio::test]
+    async fn a_spoken_line_survives_a_restart_and_the_chain_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let first = {
+            let app = with_routes(axum::Router::new(), Perspective::open(&paths, config(WG)).unwrap());
+            let (status, spoken) = call(&app, speak_request("I am the Northgate Calibration Lab.", None)).await;
+            assert_eq!(status, StatusCode::OK);
+            spoken
+        };
+        let envelope: op_identity::perspective::PerspectiveEnvelope =
+            serde_json::from_value(first["envelope"].clone()).unwrap();
+        envelope.verify_text("I am the Northgate Calibration Lab.").expect("verifies");
+        assert_eq!(envelope.seq, 2);
+
+        let app = with_routes(axum::Router::new(), Perspective::open(&paths, config(WG)).expect("reopens"));
+        let (_, described) = call(&app, get("/api/perspective")).await;
+        let events = described["events"].as_array().unwrap();
+        assert_eq!(events.len(), 2, "bind and the line, after a restart");
+        assert_eq!(events[1], first["event"]);
+        let canonical = events[1]["canonical"].as_str().unwrap();
+        assert_eq!(text_hash(canonical), events[1]["event_hash"].as_str().unwrap());
+        let binding: PerspectiveBinding = serde_json::from_value(described["binding"].clone()).unwrap();
+        envelope.verify_bound(&binding).expect("same key after restart");
+
+        let (_, second) = call(&app, speak_request("We can calibrate on Tuesday.", None)).await;
+        assert_eq!(second["envelope"]["seq"], 3);
+        assert_eq!(second["event"]["prev_hash"], events[1]["event_hash"]);
+
+        let (_, head) = call(&app, get("/api/perspective/head")).await;
+        assert_eq!(head["seq"], 3);
+        assert_eq!(head["hash"], second["event"]["event_hash"]);
+        let (_, page) = call(&app, get("/api/perspective/events?after=2")).await;
+        assert_eq!(page["events"].as_array().unwrap().len(), 1);
+        assert_eq!(page["events"][0], second["event"]);
+    }
+
+    #[tokio::test]
+    async fn a_changed_byte_on_disk_stops_the_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        {
+            let perspective = Perspective::open(&paths, config(WG)).unwrap();
+            perspective.speak("quote: 120 dollars").await.unwrap();
+        }
+        let text = std::fs::read_to_string(paths.chain()).unwrap();
+        let changed = text.replacen("\"lab\"", "\"lap\"", 2);
+        assert_ne!(changed, text);
+        std::fs::write(paths.chain(), changed).unwrap();
+        let error = Perspective::open(&paths, config(WG)).err().expect("refused");
+        assert!(format!("{error:#}").contains("does not verify"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn a_lost_key_or_another_wireguard_key_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        drop(Perspective::open(&paths, config(WG)).unwrap());
+        let error = Perspective::open(&paths, config(OTHER_WG)).err().expect("refused");
+        assert!(format!("{error:#}").contains("another WireGuard key"), "{error:#}");
+        std::fs::remove_file(&paths.key).unwrap();
+        let error = Perspective::open(&paths, config(WG)).err().expect("refused");
+        assert!(format!("{error:#}").contains("key is gone"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn a_second_process_cannot_write_the_same_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let _held = Perspective::open(&paths, config(WG)).unwrap();
+        let error = Perspective::open(&paths, config(WG)).err().expect("refused");
+        assert!(format!("{error:#}").contains("held by another process"), "{error:#}");
     }
 
     #[tokio::test]
     async fn identity_metadata_is_refused() {
-        let app = with_routes(axum::Router::new(), spike());
+        let dir = tempfile::tempdir().unwrap();
+        let app = with_routes(axum::Router::new(), Perspective::open(&paths(dir.path()), config(WG)).unwrap());
         let (status, _) = call(&app, speak_request("hello", Some(("authorization", "Bearer x")))).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
