@@ -689,7 +689,10 @@ pub(crate) fn with_routes(app: axum::Router, perspective: Perspective) -> axum::
         perspective.clone(),
         perspective,
     );
-    app.route("/api/perspective", get(move |h| http_describe(p1.clone(), h)))
+    // The reads are public: any page may verify this identity, so they answer any origin,
+    // without credentials. Speaking stays same-origin.
+    let reads = axum::Router::new()
+        .route("/api/perspective", get(move |h| http_describe(p1.clone(), h)))
         .route("/api/perspective/head", get(move |h| http_head(p2.clone(), h)))
         .route(
             "/api/perspective/events",
@@ -699,6 +702,12 @@ pub(crate) fn with_routes(app: axum::Router, perspective: Perspective) -> axum::
             "/api/perspective/stream",
             get(move |h, Query(a): Query<After>| http_stream(p4.clone(), h, a)),
         )
+        .layer(
+            tower_http::cors::CorsLayer::new()
+                .allow_origin(tower_http::cors::Any)
+                .allow_methods([axum::http::Method::GET]),
+        );
+    app.merge(reads)
         .route("/api/perspective/speak", post(move |h, b| http_speak(p5.clone(), h, b)))
 }
 
@@ -864,6 +873,27 @@ mod tests {
         drop(moved);
         let error = Perspective::import_on(&paths, config(WG), "host-b").err().expect("already live");
         assert!(format!("{error:#}").contains("never exported"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn the_reads_answer_any_origin_and_speaking_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = with_routes(axum::Router::new(), Perspective::open(&paths(dir.path()), config(WG)).unwrap());
+        let read = axum::http::Request::get("/api/perspective/head")
+            .header("origin", "https://other.example")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(read).await.unwrap();
+        assert_eq!(res.status(), 200);
+        assert_eq!(res.headers()["access-control-allow-origin"], "*");
+        assert!(res.headers().get("access-control-allow-credentials").is_none());
+        let speak = axum::http::Request::post("/api/perspective/speak")
+            .header("origin", "https://other.example")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(r#"{"text":"hi"}"#))
+            .unwrap();
+        let res = app.oneshot(speak).await.unwrap();
+        assert!(res.headers().get("access-control-allow-origin").is_none());
     }
 
     #[test]
