@@ -266,7 +266,31 @@ impl ChainEvent {
         self.compute_hash_as(true)
     }
 
+    /// The exact bytes this event's Keccak-256 `event_hash` is taken over, as a
+    /// UTF-8 string. A verifier outside Rust (the browser) hashes these bytes
+    /// as given and reads `event_id` and `prev_hash` back out of them, so it
+    /// never has to reproduce the canonical JSON form itself.
+    ///
+    /// Only for events on the current (Keccak, direct-payload) path; returns
+    /// `None` for legacy records, which have no stable canonical form to share.
+    pub fn canonical_bytes(&self) -> Option<String> {
+        self.input_payload.as_ref()?;
+        if self.event_hash.len() != 64 {
+            return None;
+        }
+        simd_json::to_string(&self.canonical_value()).ok()
+    }
+
     fn compute_hash_as(&self, legacy: bool) -> String {
+        let canonical = self.canonical_value();
+        if legacy {
+            compute_hash_legacy(&canonical)
+        } else {
+            compute_hash(&canonical)
+        }
+    }
+
+    fn canonical_value(&self) -> Value {
         let canonical = if let Some(input_payload) = self.input_payload.as_ref() {
             simd_json::serde::to_owned_value(&CanonicalEventPayload {
                 event_id: self.event_id,
@@ -312,12 +336,7 @@ impl ChainEvent {
             })
             .unwrap_or_default()
         };
-        let canonical = canonicalize_json(&canonical);
-        if legacy {
-            compute_hash_legacy(&canonical)
-        } else {
-            compute_hash(&canonical)
-        }
+        canonicalize_json(&canonical)
     }
 
     /// Set the result effective hash after successful operation
@@ -1581,5 +1600,35 @@ mod tests {
 
         assert!(snapshot.verify());
         assert_eq!(snapshot.at_event_id, 1);
+    }
+}
+
+#[cfg(test)]
+mod canonical_bytes_tests {
+    use super::*;
+    use simd_json::json;
+
+    #[test]
+    fn canonical_bytes_hash_to_the_event_hash_and_carry_the_link() {
+        let mut chain = EventChain::new(ChainConfig::default());
+        for i in 0..3 {
+            chain.record(
+                "lab".to_string(),
+                "perspective".to_string(),
+                "1".to_string(),
+                OperationType::Custom("speak".to_string()),
+                "lab_desk".to_string(),
+                vec![],
+                Decision::Allow,
+                &json!({"n": i, "text_hash": "ab"}),
+            );
+        }
+        for event in chain.events() {
+            let bytes = event.canonical_bytes().expect("current-path event");
+            assert_eq!(keccak256_hex(bytes.as_bytes()), event.event_hash);
+            let parsed: serde_json::Value = serde_json::from_str(&bytes).unwrap();
+            assert_eq!(parsed["event_id"].as_u64(), Some(event.event_id));
+            assert_eq!(parsed["prev_hash"].as_str(), Some(event.prev_hash.as_str()));
+        }
     }
 }
