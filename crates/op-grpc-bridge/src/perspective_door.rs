@@ -57,6 +57,10 @@ const PLUGIN: &str = "perspective";
 const SCHEMA: &str = "1";
 /// Longest answer the container signs, in bytes.
 const MAX_TEXT: usize = 16 * 1024;
+/// At most this many lines are spoken over HTTP in any minute, and in any hour, so an
+/// open page cannot fill the chain. Each refused call gets 429 and when to try again.
+const SPEAK_PER_MINUTE: usize = 30;
+const SPEAK_PER_HOUR: usize = 600;
 /// Most events one events call returns.
 const PAGE: usize = 256;
 /// The last event of a chain that has left this host.
@@ -143,6 +147,39 @@ struct Inner {
     issued: Option<Value>,
     state: Mutex<State>,
     live: broadcast::Sender<Value>,
+    limit: std::sync::Mutex<SpeakLimit>,
+}
+
+/// Times of recent HTTP speak calls, for the per-minute and per-hour limits.
+pub(crate) struct SpeakLimit {
+    per_minute: usize,
+    per_hour: usize,
+    times: std::collections::VecDeque<std::time::Instant>,
+}
+
+impl SpeakLimit {
+    pub(crate) fn new(per_minute: usize, per_hour: usize) -> Self {
+        Self { per_minute, per_hour, times: std::collections::VecDeque::new() }
+    }
+
+    /// Take one call at `now`, or say how long until one fits.
+    pub(crate) fn admit(&mut self, now: std::time::Instant) -> std::result::Result<(), std::time::Duration> {
+        let minute = std::time::Duration::from_secs(60);
+        let hour = std::time::Duration::from_secs(3600);
+        while self.times.front().is_some_and(|t| now.duration_since(*t) >= hour) {
+            self.times.pop_front();
+        }
+        let in_minute = self.times.iter().filter(|t| now.duration_since(**t) < minute).count();
+        if in_minute >= self.per_minute {
+            let oldest = self.times[self.times.len() - in_minute];
+            return Err(minute - now.duration_since(oldest));
+        }
+        if self.times.len() >= self.per_hour {
+            return Err(hour - now.duration_since(self.times[0]));
+        }
+        self.times.push_back(now);
+        Ok(())
+    }
 }
 
 struct State {
@@ -294,6 +331,7 @@ impl Perspective {
                 issued,
                 state: Mutex::new(State { chain, file }),
                 live,
+                limit: std::sync::Mutex::new(SpeakLimit::new(SPEAK_PER_MINUTE, SPEAK_PER_HOUR)),
             }),
         };
         perspective.genesis_or_check()?;
@@ -658,6 +696,23 @@ async fn http_speak(
     let Some(text) = body.get("text").and_then(Value::as_str) else {
         return failure(StatusCode::BAD_REQUEST, "text is required");
     };
+    let admitted = perspective
+        .inner
+        .limit
+        .lock()
+        .map_err(|_| std::time::Duration::from_secs(60))
+        .and_then(|mut limit| limit.admit(std::time::Instant::now()));
+    if let Err(wait) = admitted {
+        let seconds = wait.as_secs().max(1);
+        let mut response = failure(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("this identity has spoken as often as it may for now; try again in {seconds} s"),
+        );
+        if let Ok(value) = axum::http::HeaderValue::from_str(&seconds.to_string()) {
+            response.headers_mut().insert(axum::http::header::RETRY_AFTER, value);
+        }
+        return response;
+    }
     match perspective.speak(text).await {
         Ok(value) => axum::Json(value).into_response(),
         Err(error) => failure(StatusCode::BAD_REQUEST, error),
@@ -771,6 +826,38 @@ mod tests {
         assert!(events[0]["canonical"].as_str().unwrap().contains("\"bind\""));
         let binding: PerspectiveBinding = serde_json::from_value(described["binding"].clone()).unwrap();
         binding.verify().expect("binding verifies");
+    }
+
+    #[test]
+    fn the_speak_limit_holds_per_minute_and_per_hour() {
+        let start = std::time::Instant::now();
+        let mut limit = SpeakLimit::new(3, 5);
+        for _ in 0..3 {
+            limit.admit(start).expect("under the minute limit");
+        }
+        let wait = limit.admit(start).expect_err("fourth in the minute");
+        assert_eq!(wait, std::time::Duration::from_secs(60));
+        let later = start + std::time::Duration::from_secs(61);
+        limit.admit(later).expect("a new minute");
+        limit.admit(later).expect("still under the hour");
+        let wait = limit.admit(later).expect_err("sixth in the hour");
+        assert_eq!(wait, std::time::Duration::from_secs(3600 - 61));
+        limit.admit(start + std::time::Duration::from_secs(3601)).expect("the first ones aged out");
+    }
+
+    #[tokio::test]
+    async fn speaking_too_often_is_refused_with_when_to_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = with_routes(axum::Router::new(), Perspective::open(&paths(dir.path()), config(WG)).unwrap());
+        for n in 0..SPEAK_PER_MINUTE {
+            let (status, _) = call(&app, speak_request(&format!("line {n}"), None)).await;
+            assert_eq!(status, StatusCode::OK, "line {n}");
+        }
+        let response = app.clone().oneshot(speak_request("one too many", None)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(response.headers().get(axum::http::header::RETRY_AFTER).is_some());
+        let (_, described) = call(&app, get("/api/perspective")).await;
+        assert_eq!(described["events"].as_array().unwrap().len(), SPEAK_PER_MINUTE + 1, "the refused line was not recorded");
     }
 
     #[tokio::test]
