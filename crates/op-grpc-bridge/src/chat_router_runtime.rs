@@ -1,4 +1,3 @@
-//! Prior name: tched_router_runtime.
 //! Loopback adapter for the real chat_router daemon.
 //!
 //! The upstream binary owns provider/model discovery, selection, persistence and
@@ -6,24 +5,23 @@
 //! does not implement another model provider.
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 use std::time::Duration;
 use tokio::sync::Mutex;
 
 use anyhow::{Context, anyhow};
 use futures::StreamExt;
-use op_plugins::state_plugins::common::llm_projection::{ModelRoute, Provider};
 use op_plugins::state_plugins::chat_router::{
-    ChatInput, ChatOutput, ConfigInitInput, ConfigMigrateInput, ConfigPatchInput,
+    ChatInput, ChatOutput, ChatRouterState, ConfigInitInput, ConfigMigrateInput, ConfigPatchInput,
     ConfigPatchOperation, ConfigSetInput, MAX_CHAT_REQUEST_BYTES, MAX_CHAT_RESPONSE_BYTES,
-    ChatRouterState,
 };
+use op_plugins::state_plugins::common::llm_projection::{ModelRoute, Provider};
 use reqwest::RequestBuilder;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:8084";
+const DEFAULT_ENDPOINT: &str = "http://127.0.0.1:844";
 const DEFAULT_AGENT_ALIAS: &str = "dashboard";
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(15);
 const CHAT_TIMEOUT: Duration = Duration::from_secs(600);
@@ -38,6 +36,14 @@ const MAX_GATEWAY_QUERY_KEY_BYTES: usize = 64;
 const MAX_GATEWAY_QUERY_VALUE_BYTES: usize = 4096;
 const MAX_GATEWAY_REQUEST_BYTES: usize = MAX_CHAT_REQUEST_BYTES;
 static RUNTIME_SWITCH_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static SYSTEM_ONE_HTTP: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
+    reqwest::Client::builder().timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none()).https_only(true).build()
+        .map_err(|_| "judgment HTTPS client unavailable".to_owned())
+});
+#[path = "runtime_agent_provider.rs"]
+mod direct_provider;
+pub(crate) use direct_provider::InferenceOutcomeUnknown;
 
 #[derive(Debug, thiserror::Error)]
 #[error("chat_router {operation} returned HTTP {status}")]
@@ -91,7 +97,6 @@ pub(crate) struct ChatRouterRuntimeClient {
     endpoint: String,
     endpoint_error: Option<String>,
     agent_alias: String,
-    token: Option<String>,
     sealed_identity: Option<String>,
     trace_id: Option<String>,
 }
@@ -216,25 +221,30 @@ impl ChatRouterRuntimeClient {
     }
 
     pub(crate) fn from_env() -> Self {
-        let endpoint = std::env::var("TCHED_ROUTER_RUNTIME_ENDPOINT")
+        let endpoint = std::env::var("THREETCHED_RUNTIME_ENDPOINT")
             .unwrap_or_else(|_| DEFAULT_ENDPOINT.to_string());
-        let agent_alias = std::env::var("TCHED_ROUTER_RUNTIME_AGENT")
+        let agent_alias = std::env::var("THREETCHED_RUNTIME_AGENT")
             .unwrap_or_else(|_| DEFAULT_AGENT_ALIAS.to_string());
-        let token = std::env::var("TCHED_ROUTER_RUNTIME_TOKEN")
-            .ok()
-            .filter(|value| !value.trim().is_empty());
-        Self::new(endpoint, agent_alias, token)
+        let client = Self::new(endpoint, agent_alias);
+        #[cfg(not(test))]
+        let mut client = client;
+        #[cfg(not(test))]
+        if client.endpoint_error.is_none() {
+            client.endpoint_error =
+                validate_root_exclusive_loopback_endpoint(&client.endpoint).err();
+        }
+        client
     }
 
     /// Build a client for a dedicated native agent alias while retaining the
-    /// endpoint and token configured for the bridge process.
+    /// endpoint configured for the bridge process.
     pub(crate) fn for_agent_alias(agent_alias: &str) -> Self {
         let mut client = Self::from_env();
         client.agent_alias = agent_alias.to_owned();
         client
     }
 
-    pub(crate) fn new(endpoint: String, agent_alias: String, token: Option<String>) -> Self {
+    pub(crate) fn new(endpoint: String, agent_alias: String) -> Self {
         let endpoint = endpoint.trim_end_matches('/').to_string();
         let endpoint_error = validate_loopback_endpoint(&endpoint).err();
         let (http, client_error) = match reqwest::Client::builder()
@@ -257,7 +267,6 @@ impl ChatRouterRuntimeClient {
             endpoint,
             endpoint_error,
             agent_alias,
-            token,
             sealed_identity: None,
             trace_id: None,
         }
@@ -287,16 +296,14 @@ impl ChatRouterRuntimeClient {
     }
 
     /// Construct the private stateless generation transport from this same
-    /// runtime owner's endpoint and credential. The native adapter requires a
+    /// runtime owner's endpoint. No gateway pairing token is sent. The native adapter requires a
     /// versioned stateless ACK before it releases the prompt; old gateways fail
     /// closed. No separate environment-selected provider/client is introduced.
     pub(crate) fn spawn_stateless_generation(
         &self,
         input: op_plugins::state_plugins::chat_router::generation::StartGenerationInput,
         native_session_id: String,
-        before_prompt: std::sync::Arc<
-            dyn crate::chat_router_generation::NativeGenerationAdmission,
-        >,
+        before_prompt: std::sync::Arc<dyn crate::chat_router_generation::NativeGenerationAdmission>,
     ) -> anyhow::Result<crate::chat_router_generation::NativeGenerationTask> {
         self.spawn_stateless_generation_with_expectations(
             input,
@@ -311,24 +318,17 @@ impl ChatRouterRuntimeClient {
         &self,
         input: op_plugins::state_plugins::chat_router::generation::StartGenerationInput,
         native_session_id: String,
-        before_prompt: std::sync::Arc<
-            dyn crate::chat_router_generation::NativeGenerationAdmission,
-        >,
+        before_prompt: std::sync::Arc<dyn crate::chat_router_generation::NativeGenerationAdmission>,
         expected_provider: Option<String>,
         expected_model: Option<String>,
     ) -> anyhow::Result<crate::chat_router_generation::NativeGenerationTask> {
-        // Reuse the configured client's strict endpoint validation, and require
-        // an explicit credential rather than anonymous shared-gateway access.
+        // The gateway does not use a pairing token. Loopback is the check.
         self.http()?;
-        anyhow::ensure!(
-            self.token.as_ref().is_some_and(|token| !token.is_empty()),
-            "authenticated stateless generation requires a configured runtime token"
-        );
         input.validate()?;
         crate::chat_router_generation::NativeGenerationTask::spawn(
             crate::chat_router_generation::NativeGenerationRequest {
                 endpoint: self.endpoint.clone(),
-                bearer_token: self.token.clone(),
+                bearer_token: None,
                 agent_alias: input.agent_alias,
                 native_session_id,
                 prompt: input.prompt,
@@ -347,16 +347,19 @@ impl ChatRouterRuntimeClient {
     pub(crate) async fn complete_under_guard(
         &self,
         input: ChatInput,
-        before_prompt: std::sync::Arc<
-            dyn crate::chat_router_generation::NativeGenerationAdmission,
-        >,
+        before_prompt: std::sync::Arc<dyn crate::chat_router_generation::NativeGenerationAdmission>,
     ) -> anyhow::Result<ChatOutput> {
         let client = self
             .clone()
             .with_sealed_identity(before_prompt.sealed_identity());
-        let prompt = conversation_prompt(&input)?;
-        let observed = client.current_provider().await?;
+        let prompt = conversation_prompt(&input).inspect_err(|_| {
+            tracing::warn!(stage = "prompt", "native generation preflight failed");
+        })?;
+        let observed = client.current_provider().await.inspect_err(|_| {
+            tracing::warn!(stage = "selection", "native generation preflight failed");
+        })?;
         if !matches_provider_selector(&input.provider, &observed) {
+            tracing::warn!(stage = "provider_match", "native generation preflight failed");
             return Err(anyhow!(
                 "requested provider '{}' differs from native selection '{}'",
                 input.provider,
@@ -366,6 +369,7 @@ impl ChatRouterRuntimeClient {
         if !input.model.trim().is_empty()
             && !input.model.eq_ignore_ascii_case(&observed.selected_model)
         {
+            tracing::warn!(stage = "model_match", "native generation preflight failed");
             return Err(anyhow!(
                 "requested model '{}' differs from native selection '{}'",
                 input.model,
@@ -377,23 +381,26 @@ impl ChatRouterRuntimeClient {
         // public Chat contract may carry only the provider family.
         let expected_provider = Some(observed.reference.clone());
         let expected_model = Some(observed.selected_model.clone());
-        let task_input =
-            op_plugins::state_plugins::chat_router::generation::StartGenerationInput {
-                agent_alias: self.agent_alias.clone(),
-                prompt,
-            };
-        let mut task = client.spawn_stateless_generation_with_expectations(
-            task_input,
-            uuid::Uuid::new_v4().to_string(),
-            before_prompt,
-            expected_provider,
-            expected_model,
-        )?;
+        let task_input = op_plugins::state_plugins::chat_router::generation::StartGenerationInput {
+            agent_alias: self.agent_alias.clone(),
+            prompt,
+        };
+        let mut task = client
+            .spawn_stateless_generation_with_expectations(
+                task_input,
+                uuid::Uuid::new_v4().to_string(),
+                before_prompt,
+                expected_provider,
+                expected_model,
+            )
+            .inspect_err(|_| {
+                tracing::warn!(stage = "spawn", "native generation preflight failed");
+            })?;
         while task.recv_event().await.is_some() {}
-        let terminal = task
-            .wait()
-            .await
-            .map_err(|error| anyhow!(error.to_string()))?;
+        let terminal = task.wait().await.map_err(|error| {
+            tracing::warn!(reason = %error, "native stateless generation did not complete");
+            anyhow::Error::new(error)
+        })?;
         let done = match terminal {
             crate::chat_router_generation::NativeGenerationTerminal::Done(done) => done,
             crate::chat_router_generation::NativeGenerationTerminal::Cancelled => {
@@ -420,14 +427,60 @@ impl ChatRouterRuntimeClient {
         })
     }
 
+    /// Exact System One inference on the existing native-selected route.
+    /// No chat prompt conversion, model override, tool loop or retry exists.
+    pub(crate) async fn judge_under_guard(
+        &self,
+        input: op_agents::judgment::SystemOneInput,
+        admission: std::sync::Arc<dyn crate::chat_router_generation::NativeProviderAdmission>,
+        secrets: &dyn ConfigSecretPolicy,
+    ) -> anyhow::Result<op_agents::judgment::SystemOneOutput> {
+        input.validate()?;
+        admission.check().await?;
+        let route = self.direct_route(secrets).await?;
+        admission.check_profile(&route.approval_profile()).await?;
+        anyhow::ensure!(!route.selection.selected_model.trim().is_empty(), "configured JEV route has no model");
+        const ENDPOINT: &str = "https://api.typesafe.ai/v1/systemone";
+        anyhow::ensure!(crate::chat_router_catalog_binding::endpoint_matches(ENDPOINT,&route.uri)?,
+            "approved native judgment route is not the TypeSafe System One HTTP namespace");
+        let (auth,key) = direct_provider::bound_credentials(&route,ENDPOINT).await?;
+        anyhow::ensure!(auth == op_plugins::state_plugins::model_registry::ProviderAuth::Bearer,
+            "System One requires an approved bearer profile");
+        let key = key.context("TypeSafe key file is not configured")?;
+        #[derive(Serialize)]
+        struct SystemOneRequest<'a> {
+            model: &'a str,
+            state: &'a Value,
+            questions: &'a BTreeMap<String, op_agents::judgment::Question>,
+        }
+        let payload = SystemOneRequest { model:&route.selection.selected_model, state:&input.state, questions:&input.questions };
+        let client = SYSTEM_ONE_HTTP.as_ref().map_err(|_| anyhow!("judgment HTTPS client unavailable"))?;
+        admission.check().await?;
+        let response = client.post(ENDPOINT)
+            .bearer_auth(key).json(&payload).send().await
+            .map_err(|_| InferenceOutcomeUnknown)?;
+        if !response.status().is_success(){return Err(direct_provider::rejected_status(response.status()));}
+        let mut bytes = Vec::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| InferenceOutcomeUnknown)?;
+            anyhow::ensure!(bytes.len().checked_add(chunk.len()).is_some_and(|n| n <= 256 * 1024),
+                InferenceOutcomeUnknown);
+            bytes.extend_from_slice(&chunk);
+        }
+        let output: op_agents::judgment::SystemOneOutput = serde_json::from_slice(&bytes)
+            .map_err(|_| InferenceOutcomeUnknown)?;
+        output.validate_for(&input).map_err(|_| InferenceOutcomeUnknown)?;
+        admission.check().await.map_err(|_| InferenceOutcomeUnknown)?;
+        anyhow::ensure!(self.direct_route(secrets).await.map_err(|_| InferenceOutcomeUnknown)? == route, InferenceOutcomeUnknown);
+        Ok(output)
+    }
+
     fn request(&self, request: RequestBuilder) -> anyhow::Result<RequestBuilder> {
         if let Some(error) = &self.endpoint_error {
             return Err(anyhow!(error.clone()));
         }
-        let mut request = match &self.token {
-            Some(token) => request.bearer_auth(token),
-            None => request,
-        };
+        let mut request = request;
         if let Some(identity) = self.sealed_identity.as_deref() {
             let mut header = reqwest::header::HeaderValue::from_str(identity)
                 .map_err(|_| anyhow!("invalid canonical SID1 metadata"))?;
@@ -1356,7 +1409,7 @@ impl ChatRouterRuntimeClient {
     }
 
     fn opencode_only(&self) -> bool {
-        std::env::var("TCHED_ROUTER_REQUIRE_OPENCODE").as_deref() == Ok("1")
+        std::env::var("THREETCHED_REQUIRE_OPENCODE").as_deref() == Ok("1")
             && self.agent_alias != "control_plane"
     }
 
@@ -1431,6 +1484,12 @@ impl ChatRouterRuntimeClient {
         Ok(provider)
     }
 
+    pub(crate) async fn current_exact_selection(&self) -> anyhow::Result<RuntimeSelection> {
+        self.health().await?;
+        let observed = self.current_provider().await?;
+        Ok(RuntimeSelection { provider: observed.reference, model: observed.selected_model })
+    }
+
     /// Read the authoritative current selection without consulting the SHM
     /// projection. Callers that pair this with a mutation hold
     /// [`Self::selection_guard`] across this read, the upstream write, and the
@@ -1455,9 +1514,7 @@ impl ChatRouterRuntimeClient {
         let selected = configured
             .iter()
             .find(|provider| provider.reference == selected_ref)
-            .context(
-                "chat_router selected provider is absent from the configured provider list",
-            )?;
+            .context("chat_router selected provider is absent from the configured provider list")?;
         anyhow::ensure!(
             selected.selected_model == selected_model,
             "chat_router selected provider model changed during observation"
@@ -1737,6 +1794,45 @@ impl ChatRouterRuntimeClient {
             provider: observed.family,
             model: observed.selected_model,
         })
+    }
+
+    /// Change a subsidiary agent's provider reference and model on an existing
+    /// selectable profile. Credentials are never written.
+    pub(crate) async fn set_subsidiary_selection(
+        &self,
+        reference: &str,
+        model: &str,
+        secrets: &dyn ConfigSecretPolicy,
+    ) -> anyhow::Result<RuntimeSelection> {
+        anyhow::ensure!(is_subsidiary_agent(&self.agent_alias), "subsidiary agent is not provisioned");
+        let model = model.trim();
+        anyhow::ensure!(!model.is_empty() && model != "<unset>", "model_id must be non-empty");
+        let profiles = self.native_providers_inventory(secrets).await?;
+        let profile = profiles
+            .iter()
+            .find(|profile| profile.selectable && profile.reference == reference)
+            .ok_or_else(|| anyhow!("selection must name an existing selectable profile"))?;
+        let provider_path = self.agent_provider_path()?;
+        let model_path = provider_model_path(reference)?;
+        let (current_provider, _) = self.runtime_defaults().await?;
+        if current_provider != reference || profile.model != model {
+            let patch = selection_patch(
+                &provider_path,
+                &model_path,
+                &current_provider,
+                &profile.model,
+                reference,
+                model,
+            );
+            let _: Value = self.send_config_json(
+                self.http()?.patch(format!("{}/api/config", self.endpoint)).json(&patch),
+                "update subsidiary agent selection",
+            ).await?;
+        }
+        let observed = self.current_exact_selection().await?;
+        anyhow::ensure!(observed.provider == reference && observed.model == model,
+            "subsidiary selection readback diverged");
+        Ok(observed)
     }
 
     pub(crate) async fn set_selection(
@@ -2378,6 +2474,12 @@ fn is_door_selectable_route(provider: &ConfiguredProvider) -> bool {
     is_door_selectable_reference(&provider.reference)
 }
 
+fn is_subsidiary_agent(alias: &str) -> bool {
+    alias.strip_prefix("subsidiary_").is_some_and(|id|
+        id.len() == 32 && uuid::Uuid::parse_str(id).is_ok()
+    )
+}
+
 fn agent_owned_profiles(config: &Value) -> anyhow::Result<std::collections::BTreeSet<String>> {
     let agents = config
         .get("agents")
@@ -2385,7 +2487,7 @@ fn agent_owned_profiles(config: &Value) -> anyhow::Result<std::collections::BTre
         .context("native provider inventory agent section is absent")?;
     Ok(agents
         .iter()
-        .filter(|(alias, _)| alias.as_str() != DEFAULT_AGENT_ALIAS)
+        .filter(|(alias, _)| alias.as_str() != DEFAULT_AGENT_ALIAS && !is_subsidiary_agent(alias))
         .filter_map(|(_, agent)| agent.get("model_provider").and_then(Value::as_str))
         .map(str::to_owned)
         .collect())
@@ -2479,27 +2581,35 @@ fn ensure_router_default_model(
 }
 
 fn validate_loopback_endpoint(endpoint: &str) -> Result<(), String> {
+    op_plugins::state_plugins::threetched::gateway_loopback_addr(endpoint)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn validate_root_exclusive_loopback_endpoint(endpoint: &str) -> Result<(), String> {
+    let start = std::fs::read_to_string("/proc/sys/net/ipv4/ip_unprivileged_port_start")
+        .map_err(|_| "chat_router cannot verify the privileged-port boundary".to_string())?
+        .trim()
+        .parse::<u32>()
+        .map_err(|_| "chat_router privileged-port boundary is invalid".to_string())?;
+    validate_root_exclusive_loopback_endpoint_with_start(endpoint, start)
+}
+
+fn validate_root_exclusive_loopback_endpoint_with_start(
+    endpoint: &str,
+    unprivileged_port_start: u32,
+) -> Result<(), String> {
+    validate_loopback_endpoint(endpoint)?;
     let url = reqwest::Url::parse(endpoint)
-        .map_err(|error| format!("invalid chat_router runtime endpoint: {error}"))?;
-    if url.scheme() != "http"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || !matches!(url.path(), "" | "/")
-    {
-        return Err("chat_router runtime endpoint must be an HTTP loopback origin".to_string());
-    }
-    let host = url
-        .host_str()
-        .ok_or_else(|| "chat_router runtime endpoint has no host".to_string())?;
-    let address = host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .parse::<std::net::IpAddr>()
-        .map_err(|_| "chat_router runtime endpoint host must be an IP literal".to_string())?;
-    if !address.is_loopback() {
-        return Err("chat_router runtime endpoint must use a loopback address".to_string());
+        .map_err(|_| "chat_router runtime endpoint is invalid".to_string())?;
+    let port = url
+        .port()
+        .ok_or_else(|| "chat_router runtime endpoint must name an explicit port".to_string())?;
+    if unprivileged_port_start == 0 || u32::from(port) >= unprivileged_port_start {
+        return Err(
+            "chat_router runtime endpoint is not protected from unprivileged listeners"
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -2737,7 +2847,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = ChatRouterRuntimeClient::new(endpoint, "dashboard".into(), None);
+        let client = ChatRouterRuntimeClient::new(endpoint, "dashboard".into());
         assert!(
             client
                 .guard_ordinary_profile("custom.salad", &StaticSecretPolicy)
@@ -2793,12 +2903,8 @@ mod tests {
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             // A private test profile that current policy accepts independently
             // of ambient routing restrictions; no env variables are changed.
-            let client = ChatRouterRuntimeClient::new(
-                endpoint,
-                "control_plane".into(),
-                Some("test-token".into()),
-            )
-            .with_sealed_identity(Some("fixture-caller-sid1"));
+            let client = ChatRouterRuntimeClient::new(endpoint, "control_plane".into())
+                .with_sealed_identity(Some("fixture-caller-sid1"));
             let output = client
                 .observe_catalog_binding(&binding_target(), &StaticSecretPolicy)
                 .await;
@@ -2872,7 +2978,7 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let endpoint = format!("http://{}", listener.local_addr().unwrap());
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            let runtime = ChatRouterRuntimeClient::new(endpoint.clone(), "dashboard".into(), None)
+            let runtime = ChatRouterRuntimeClient::new(endpoint.clone(), "dashboard".into())
                 .with_sealed_identity(Some("canonical-fixture-sid1"));
             let response: anyhow::Result<Value> = runtime
                 .send_json(
@@ -2906,10 +3012,7 @@ mod tests {
         ) -> std::pin::Pin<
             Box<
                 dyn std::future::Future<
-                        Output = Result<
-                            (),
-                            crate::chat_router_generation::NativeGenerationError,
-                        >,
+                        Output = Result<(), crate::chat_router_generation::NativeGenerationError>,
                     > + Send
                     + '_,
             >,
@@ -3017,11 +3120,7 @@ mod tests {
                 }
             }
         });
-        let client = ChatRouterRuntimeClient::new(
-            format!("http://{address}"),
-            alias,
-            Some("fixture-token".into()),
-        );
+        let client = ChatRouterRuntimeClient::new(format!("http://{address}"), alias);
         let output = client
             .complete_under_guard(
                 ChatInput {
@@ -3083,7 +3182,6 @@ mod tests {
         let client = ChatRouterRuntimeClient::new(
             format!("http://{}", listener.local_addr().unwrap()),
             "test".into(),
-            None,
         );
         let error = client
             .chat_under_guard(ChatInput {
@@ -3260,13 +3358,49 @@ mod tests {
 
     #[test]
     fn runtime_endpoint_accepts_only_literal_loopback_http_origins() {
-        assert!(validate_loopback_endpoint("http://127.0.0.1:8084").is_ok());
-        assert!(validate_loopback_endpoint("http://[::1]:8084").is_ok());
-        assert!(validate_loopback_endpoint("http://localhost:8084").is_err());
-        assert!(validate_loopback_endpoint("http://10.0.0.1:8084").is_err());
-        assert!(validate_loopback_endpoint("https://127.0.0.1:8084").is_err());
-        assert!(validate_loopback_endpoint("http://user@127.0.0.1:8084").is_err());
-        assert!(validate_loopback_endpoint("http://127.0.0.1:8084/config").is_err());
+        assert!(validate_loopback_endpoint("http://127.0.0.1:844").is_ok());
+        assert!(validate_loopback_endpoint("http://[::1]:844").is_ok());
+        assert!(validate_loopback_endpoint("http://localhost:844").is_err());
+        assert!(validate_loopback_endpoint("http://10.0.0.1:844").is_err());
+        assert!(validate_loopback_endpoint("https://127.0.0.1:844").is_err());
+        assert!(validate_loopback_endpoint("http://user@127.0.0.1:844").is_err());
+        assert!(validate_loopback_endpoint("http://127.0.0.1:844/config").is_err());
+    }
+
+    #[test]
+    fn runtime_endpoint_must_be_below_the_kernel_unprivileged_threshold() {
+        assert!(
+            validate_root_exclusive_loopback_endpoint_with_start(
+                "http://127.0.0.1:844",
+                1024,
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_root_exclusive_loopback_endpoint_with_start(
+                "http://127.0.0.1:1024",
+                1024,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_root_exclusive_loopback_endpoint_with_start(
+                "http://127.0.0.1:8084",
+                1024,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_root_exclusive_loopback_endpoint_with_start("http://127.0.0.1", 1024)
+                .is_err()
+        );
+        assert!(
+            validate_root_exclusive_loopback_endpoint_with_start(
+                "http://127.0.0.1:844",
+                0,
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -3371,7 +3505,7 @@ mod tests {
             stream.write_all(response.as_bytes()).await.unwrap();
         });
         (
-            ChatRouterRuntimeClient::new(format!("http://{address}"), "fixture".into(), None),
+            ChatRouterRuntimeClient::new(format!("http://{address}"), "fixture".into()),
             task,
         )
     }
@@ -3686,7 +3820,9 @@ mod tests {
 
     #[test]
     fn paired_native_config_and_selection_commit_preserves_sibling_children() {
-        use crate::state_tree_fold::{StateTreeFold, merge_plugin_object_fields};
+        // Fresh bridge no longer compiles state_tree_fold into the crate root.
+        // Keep the sibling-preservation contract with a shallow object merge of
+        // the paired fields onto the previous projection document.
         let directory = tempfile::tempdir().unwrap();
         let state_dir = directory.path().to_str().unwrap();
         op_core::projection_shm::prepare_projection_directory_in(state_dir).unwrap();
@@ -3708,19 +3844,14 @@ mod tests {
         let (_, fields) = paired.into_state_and_fields().unwrap();
         let commit =
             op_core::projection_shm::update_projection_in(state_dir, "chat_router", |previous| {
-                let previous: serde_json::Value = serde_json::from_slice(previous.unwrap())?;
-                let previous = simd_json::serde::to_owned_value(previous)?;
-                let fields = simd_json::serde::to_owned_value(fields)?;
-                let folded = merge_plugin_object_fields(
-                    Some(&previous),
-                    "chat_router",
-                    "/org/opdbus/v1/plugins/chat_router",
-                    &fields,
-                )?;
-                let StateTreeFold::Present(state) = folded else {
-                    panic!("paired field update missing")
-                };
-                Ok(Some(simd_json::to_vec(&state)?))
+                let mut previous: serde_json::Value = serde_json::from_slice(previous.unwrap())?;
+                let fields: serde_json::Value = serde_json::from_value(fields.clone())?;
+                if let (Some(dst), Some(src)) = (previous.as_object_mut(), fields.as_object()) {
+                    for (key, value) in src {
+                        dst.insert(key.clone(), value.clone());
+                    }
+                }
+                Ok(Some(serde_json::to_vec(&previous)?))
             })
             .unwrap();
         let snapshot = op_core::projection_shm::read_projection_snapshot_in(
@@ -3856,7 +3987,7 @@ mod tests {
                 axum::serve(listener, app).await.unwrap();
             });
             (
-                ChatRouterRuntimeClient::new(endpoint, "dashboard".into(), None),
+                ChatRouterRuntimeClient::new(endpoint, "dashboard".into()),
                 writes,
                 task,
             )
@@ -4049,7 +4180,7 @@ mod tests {
             let endpoint = format!("http://{}", listener.local_addr().unwrap());
             let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
             (
-                ChatRouterRuntimeClient::new(endpoint, "dashboard".into(), None),
+                ChatRouterRuntimeClient::new(endpoint, "dashboard".into()),
                 writes,
                 task,
             )
@@ -4152,7 +4283,6 @@ mod tests {
                 let runtime = ChatRouterRuntimeClient::new(
                     format!("http://{}", listener.local_addr().unwrap()),
                     "fixture".into(),
-                    None,
                 );
                 let task = tokio::spawn(async move {
                     axum::serve(listener, app).await.unwrap();

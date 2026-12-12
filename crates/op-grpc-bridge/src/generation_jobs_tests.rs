@@ -190,7 +190,6 @@ impl Fixture {
                 Arc::new(ChatRouterRuntimeClient::new(
                     endpoint,
                     "ignored-global-default".into(),
-                    Some("fixture-token".into()),
                 )),
             )
             .unwrap();

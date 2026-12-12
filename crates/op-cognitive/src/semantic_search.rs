@@ -57,15 +57,23 @@ impl SemanticSearch {
         }))
     }
 
-    /// Index a file live.
+    /// Index a source file into the live code RAG collection.
+    /// Generator reference chunks are NOT ingested here — those are built at
+    /// seal/activate time into `generator_reference_voyage_4_lite` only.
     pub async fn index_file(&self, repo: &str, file_path: &str, content: &str) -> Result<Value> {
-        // TODO: Call RagPipeline::index_file when available
+        let collection = crate::rag_pipeline::default_collection_from_env();
+        let stats = self
+            .rag
+            .ingest_source_text(repo, file_path, content, &collection)
+            .await?;
         Ok(json!({
             "repo": repo,
             "file_path": file_path,
-            "chunks_indexed": 1,
+            "collection": collection,
+            "chunks_indexed": stats.chunks_created,
             "tokens_used": content.len() / 4,
-            "status": "indexed"
+            "status": "indexed",
+            "generator_reference_ingest": false
         }))
     }
 

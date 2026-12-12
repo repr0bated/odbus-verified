@@ -44,7 +44,7 @@ split: [ETCHED-HACKATHON.md](ETCHED-HACKATHON.md).
   address, no uplink, fail-mode `secure`). As of 2026-10-30 it is also the
   stopped clone's NIC parent. The bridge itself was not given an uplink.
   See [ETCHED-HACKATHON.md](ETCHED-HACKATHON.md). Never touch `ovsbr0` — it
-  carries 3tched's own networking.
+  carries the identity layer's own networking.
 - The subsidiary holds `openflow.read` (**proven**: `get_datapath_health
   {bridge: etched0}` completed). `openflow.write` is withheld until
   `enforcement/` refuses any flow operation whose `bridge` is not `etched0`;
@@ -83,7 +83,7 @@ controlled with `sudo sv start|stop|status <name>`. Model new units on
   give it a generous `max_tokens` (800+).
 - **TypeSafe Jev** (judgments): `TYPESAFE_API_KEY` in `~/.bash_secrets` (user
   `jeremy`); see `review/jev_strategy.py` for the request format.
-- 3tched's chat router (`127.0.0.1:8084`) currently uses a Qwen model; do not
+- The identity layer's chat router (`127.0.0.1:8084`) currently uses a Qwen model; do not
   depend on it for the judged product.
 
 ## Team chat (planned)

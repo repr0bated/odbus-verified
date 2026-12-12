@@ -11,8 +11,8 @@ OUT = pathlib.Path(__file__).with_name("out")
 YES, NO = 0.7, 0.3  # skill starting thresholds; the band between is "unsettled"
 
 STATE = {
-    "event": "Meta Model API hackathon, Indie Dev Track, 10 days, solo founder using an AI coding agent. "
-             "Projects are expected to build with Meta's models (Muse Spark). A Y Combinator application is due 2026-11-02.",
+    "event": "Meta Model API hackathon, Indie Dev Track, 10 days, Jeremy Hobson's personal project using an AI coding agent. "
+             "Projects are expected to build with Meta's models (Muse Spark).",
     "thesis": "A self-contained identity that acts and can prove what it did: it builds infrastructure for a business, "
               "every action is authorised against its capabilities, leaves a tamper-evident receipt, and is anchored "
               "on a blockchain so anyone can verify who did what under what authority.",
@@ -22,7 +22,7 @@ STATE = {
                        "compliant-by-construction CMS with PII redaction", "Web3 index with Merkle root anchored on-chain",
                        "root identity without execution rights", "two human approvals for root actions",
                        "delegation to agents by attenuation", "subsidiaries as Linux users bounded by home directories",
-                       "Florida LLC declaration schema"],
+                       "fictional Florida example-tenant declaration schema (`llc-declaration.schema.json`)"],
     "golden_path": ["avatar speaks a fixed introduction script",
                     "user asks it to create a CMS for one business from one declaration and one OSCAL profile",
                     "the identity provisions one or two real things through its own filesystem operations, with a visible trace",
@@ -40,7 +40,7 @@ STATE = {
                 "Web3 index and on-chain anchoring", "wallet bound to the identity", "trace and vitals UI",
                 "deploying the execution tracker that records every tool call", "a dedicated low-privilege identity for the demo",
                 "two-approval mechanism for human root actions"],
-    "open_issues": ["no Meta API key on the host yet; Muse Spark is reachable only through the founder's IDE agent",
+    "open_issues": ["no Meta API key on the host yet; Muse Spark is reachable only through Jeremy's IDE agent",
                     "the current model did not make tool calls reliably and retrieval answers came back empty",
                     "live state reads through the identity's filesystem return I/O errors; operations work",
                     "the next release will fail activation until a service health check is fixed",
@@ -100,9 +100,9 @@ noul("sec.receipts_proven", "Is producing a receipt for each operation listed in
 noul("sec.anchoring_proven", "Is on-chain anchoring listed in `proven`?",
      "anchoring has been demonstrated", "anchoring is only planned")
 noul("sec.egress_isolated", "Does `proven` state that the identity cannot reach the backend over the network?")
-# --- business and YC
+# --- example tenant and write-up
 noul("biz.first_customer_named", "Does `business.first_customer` name a specific customer?",
-     "a named company or person", "no customer is named")
+     "a named fictional example tenant or person", "no example tenant is named")
 noul("biz.revenue_stated", "Does `business.revenue_model` describe how the business makes money?")
 noul("biz.single_product", "Do the items in `business.parts` describe one product rather than several separate businesses?")
 noul("biz.wedge_specific", "Does `business.wedge` describe a specific kind of customer with a specific need?")
@@ -123,8 +123,8 @@ RULES = [
     ("feas.fallback_ready", "low", "Record a full fallback run as soon as the golden path first works."),
     ("sec.demo_overprivileged", "high", "Do not demo with root: use a dedicated low-privilege identity or restrict the demo to pre-tested operations."),
     ("sec.anchoring_proven", "low", "Prove on-chain anchoring early; it is the verification claim."),
-    ("biz.first_customer_named", "low", "Name a first customer (even a design partner) for the pitch and YC."),
-    ("biz.revenue_stated", "low", "State a revenue model for YC."),
+    ("biz.first_customer_named", "low", "Name a first fictional example tenant for the demo write-up."),
+    ("biz.revenue_stated", "low", "If a usage model is mentioned, describe it for a fictional example tenant, not as a company or startup pitch."),
     ("biz.single_product", "low", "Present one product; position the other parts as how it works, not separate offerings."),
     ("biz.web3_may_deter_enterprise", "high", "Lead with verifiability and compliance; present the blockchain as the neutral witness, not the product."),
 ]

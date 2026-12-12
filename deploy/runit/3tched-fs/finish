@@ -1,0 +1,5 @@
+#!/bin/sh
+# Idempotent clean unmount of the declared target (plugin `stop` = `unmount`).
+/usr/local/libexec/op-dbus/bin/opblob 3tched-fs stop '{"lazy":true}' >/dev/null 2>&1 || true
+rm -f /run/opdbus/runit-ready/3tched-fs
+exit 0

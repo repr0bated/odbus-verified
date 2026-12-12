@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://3tched.com/schema/llc-declaration/v1",
   "title": "LlcDeclaration",
-  "description": "Declaration of a Florida limited liability company (Articles of Organization, Fla. Stat. 605.0201), headed by OSCAL metadata so the declaration is a typed, attributable artifact. Draft for the hackathon; becomes a sealed 3tched plugin. Not legal advice; filing is done with the Florida Division of Corporations.",
+  "description": "Declaration of a Florida limited liability company (Articles of Organization, Fla. Stat. 605.0201), headed by OSCAL metadata so the declaration is a typed, attributable artifact. Draft for the hackathon; becomes a sealed plugin. Not legal advice; filing is done with the Florida Division of Corporations.",
   "type": "object",
   "additionalProperties": false,
   "required": ["metadata", "company", "registered_agent", "authorized_representatives", "provenance"],

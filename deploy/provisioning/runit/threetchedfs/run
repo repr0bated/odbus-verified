@@ -1,0 +1,18 @@
+#!/bin/sh
+# threetched catalog view via 3tched-fs.
+# `mount --surface threetched` grafts the pinned CLI binary at
+# /usr/local/libexec/op-dbus/threetched/threetched and checks it against the
+# seal. A guest without that binary projects the sealed catalog only.
+exec 2>&1
+B=/usr/local/libexec/op-dbus/bin/3tched-fs
+CAT=/var/lib/opdbus/plugin-blobs; ST=/dev/shm/opdbus/state; MP=/run/mounts/threetchedFS
+THREETCHED_BIN=${THREETCHED_BIN:-/usr/local/libexec/op-dbus/threetched/threetched}
+SURFACE=3tched
+[ -x "$THREETCHED_BIN" ] && SURFACE=threetched
+[ -r "$CAT/.manifest.json" ] || { echo "catalog $CAT absent (catalog device missing?)"; sleep 10; exit 1; }
+[ -S /run/opdbus/lungs/lungs.sock ] || { echo "host lungs socket absent (lungs device missing?)"; sleep 10; exit 1; }
+install -d -m 0700 /run/3tchedfs-threetched; install -d -m 0755 "$MP"
+mountpoint -q "$MP" && fusermount3 -u "$MP" 2>/dev/null || true
+"$B" capture --store /run/3tchedfs-threetched --schema-only --catalog "$CAT" --state "$ST" || { sleep 5; exit 1; }
+exec "$B" mount --store /run/3tchedfs-threetched --fs-name threetched --surface "$SURFACE" --catalog "$CAT" --state "$ST" \
+  --allow-other --auto-unmount --lungs-socket /run/opdbus/lungs/lungs.sock "$MP"

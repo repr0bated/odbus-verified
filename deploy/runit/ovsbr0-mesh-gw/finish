@@ -1,0 +1,3 @@
+#!/bin/sh
+# Leave the port in place on stop; only the supervisor ends.
+exit 0

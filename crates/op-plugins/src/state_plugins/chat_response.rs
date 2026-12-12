@@ -83,7 +83,18 @@ pub enum ResponseContent {
             description = "json-render Canvas spec validated against the sealed json_render Canvas profile [PII]",
             extend("x-opdbus-private" = true)
         )]
-        canvas: Option<serde_json::Map<String, serde_json::Value>>,
+        // Stored and sealed as `canvas`: renaming it would invalidate pinned
+        // records (deny_unknown_fields). In code it is the view.
+        #[serde(rename = "canvas")]
+        view: Option<serde_json::Map<String, serde_json::Value>>,
+        /// The same answer as an AI SDK (`ai` v7) UI message stream, for the `@ai-sdk/svelte`
+        /// client. Absent from older records, so their content hash is unchanged.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(
+            description = "AI SDK v7 UIMessageChunk stream for this answer: its text must equal `message`, its only data part is `data-spec` carrying `canvas` [PII]",
+            extend("x-opdbus-private" = true)
+        )]
+        ui_message_chunks: Vec<serde_json::Value>,
     },
     /// `request_clarification`: the agent needs more from the user.
     Clarification {
@@ -225,7 +236,8 @@ pub struct ChatTurn {
         description = "Sealed json_render schema hash the canvas was validated against",
         extend("readOnly" = true)
     )]
-    pub canvas_schema_hash: Option<String>,
+    #[serde(rename = "canvas_schema_hash")]
+    pub view_schema_hash: Option<String>,
     #[schemars(
         description = "The authored turn content [PII]",
         extend("readOnly" = true),
@@ -393,7 +405,12 @@ impl StatePlugin for ChatResponsePlugin {
     fn schema(&self) -> Option<PluginSchema> {
         let mut schema = chat_response_schema();
         super::common::oscal::ensure_category_metadata_fields(&mut schema);
-        Some(schema)
+        Some(schema.subsidiary(|capability| matches!(
+            capability,
+            "chat_response.read"
+                | "chat_response.respond"
+                | "chat_response.submit"
+        )))
     }
 
     fn is_available(&self) -> bool {
@@ -444,7 +461,7 @@ impl StatePlugin for ChatResponsePlugin {
 
 /// Every method with its subid, side effect and capability. The schema, the
 /// bridge dispatch and the tests all read this one table.
-pub const METHODS: [(&str, &str, bool); 9] = [
+pub const METHODS: [(&str, &str, bool); 18] = [
     // (method, subid, is_mutation)
     (
         "start_conversation",
@@ -491,6 +508,15 @@ pub const METHODS: [(&str, &str, bool); 9] = [
         "mut.service.chat-response.turn.submit@v1",
         true,
     ),
+    ("get_pending_turn", "obs.service.chat-response.pending-turn.get@v1", false),
+    ("generate_pending_turn", "mut.service.chat-response.pending-turn.generate@v1", true),
+    ("propose_pending_tool", "mut.service.chat-response.pending-tool.propose@v1", true),
+    ("get_pending_tool", "obs.service.chat-response.pending-tool.get@v1", false),
+    ("approve_pending_tool", "mut.service.chat-response.pending-tool.approve@v1", true),
+    ("consume_pending_tool", "mut.service.chat-response.pending-tool.consume@v1", true),
+    ("claim_pending_turn", "mut.service.chat-response.pending-turn.claim@v1", true),
+    ("get_response_commit", "obs.service.chat-response.response-commit.get@v1", false),
+    ("record_pending_tool", "mut.service.chat-response.pending-tool.record@v1", true),
 ];
 
 pub const RESPONSE_COMMITTED_SUBID: &str = "evt.service.chat-response.response.committed@v1";
@@ -500,11 +526,13 @@ pub const RESPONSE_COMMITTED_SUBID: &str = "evt.service.chat-response.response.c
 /// `list_pending_turns` requires `chat_response.respond` (responders only).
 pub fn required_capability(method: &str) -> Option<&'static str> {
     match method {
-        "respond_to_user" | "request_clarification" | "cannot_perform" | "list_pending_turns" => {
+        "respond_to_user" | "request_clarification" | "cannot_perform" | "list_pending_turns"
+        | "get_pending_turn" | "generate_pending_turn" | "propose_pending_tool" | "consume_pending_tool"
+        | "claim_pending_turn" | "get_response_commit" | "record_pending_tool" => {
             Some(RESPOND_CAPABILITY)
         }
-        "submit_turn" => Some(SUBMIT_CAPABILITY),
-        "start_conversation" | "get_turn_response" | "list_conversations" | "get_conversation" => {
+        "submit_turn" | "approve_pending_tool" => Some(SUBMIT_CAPABILITY),
+        "get_pending_tool" | "start_conversation" | "get_turn_response" | "list_conversations" | "get_conversation" => {
             Some(READ_CAPABILITY)
         }
         _ => None,
@@ -595,9 +623,10 @@ pub(crate) fn chat_response_schema() -> PluginSchema {
             "get_turn_response" => {
                 declare::<GetTurnResponseInput, GetTurnResponseOutput>(name, subid, mutation)
             }
-            "submit_turn" => {
-                declare::<super::chat_response_methods::SubmitTurnInput, super::chat_response_methods::SubmitTurnOutput>(name, subid, mutation)
-            }
+            "submit_turn" => declare::<
+                super::chat_response_methods::SubmitTurnInput,
+                super::chat_response_methods::SubmitTurnOutput,
+            >(name, subid, mutation),
             "list_conversations" => {
                 declare::<ListConversationsInput, ListConversationsOutput>(name, subid, mutation)
             }
@@ -607,6 +636,34 @@ pub(crate) fn chat_response_schema() -> PluginSchema {
             "list_pending_turns" => {
                 declare::<ListPendingTurnsInput, ListPendingTurnsOutput>(name, subid, mutation)
             }
+            "get_pending_turn" => declare::<
+                super::chat_response_methods::GetPendingTurnInput,
+                super::chat_response_methods::PendingTurnRequest,
+            >(name, subid, mutation),
+            "generate_pending_turn" => declare::<
+                super::chat_response_methods::GeneratePendingTurnInput,
+                super::chat_router::ChatOutput,
+            >(name, subid, mutation),
+            "propose_pending_tool" => declare::<
+                super::chat_response_methods::ProposePendingToolInput,
+                super::chat_response_methods::PendingToolProposal,
+            >(name, subid, mutation),
+            "get_pending_tool" | "consume_pending_tool" | "claim_pending_turn" => declare::<
+                super::chat_response_methods::GetPendingTurnInput,
+                super::chat_response_methods::PendingToolOutput,
+            >(name, subid, mutation),
+            "get_response_commit" => declare::<
+                super::chat_response_methods::GetPendingTurnInput,
+                super::chat_response_methods::GetTurnResponseOutput,
+            >(name, subid, mutation),
+            "record_pending_tool" => declare::<
+                super::chat_response_methods::RecordPendingToolInput,
+                super::chat_response_methods::PendingToolOutput,
+            >(name, subid, mutation),
+            "approve_pending_tool" => declare::<
+                super::chat_response_methods::ApprovePendingToolInput,
+                super::chat_response_methods::PendingToolOutput,
+            >(name, subid, mutation),
             other => unreachable!("undeclared chat_response method {other}"),
         };
         schema.methods.insert(name.to_string(), declaration);
@@ -721,7 +778,8 @@ mod tests {
                 Some(READ_CAPABILITY)
             );
         }
-        for method in ["submit_turn"] {
+        {
+            let method = "submit_turn";
             assert_eq!(
                 schema.methods[method].required_capability.as_deref(),
                 Some(SUBMIT_CAPABILITY)
@@ -739,7 +797,7 @@ mod tests {
             crate::state_plugins::common::oscal::validate_subid(&schema.subids["__schema__"])
                 .is_ok()
         );
-        // The respond output carries canvas_schema_hash; the others do not.
+        // The respond output carries view_schema_hash; the others do not.
         let respond = serde_json::to_value(schema.methods["respond_to_user"].returns.as_ref())
             .unwrap()
             .to_string();

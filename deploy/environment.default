@@ -8,6 +8,18 @@ OP_DBUS_STATE_DIR=/var/lib/op-dbus
 # default below is what the host already uses.
 #OPDBUS_SNOWBALL_PATH=/var/lib/opdbus/snowball
 
+# Authoritative bridge ledger: the Snowball ledger on the bridge's identity
+# sled (<pool>/custom/default_identity-<session>/snowball/bridge-ledger). The
+# retired Cozo store at /var/lib/op-dbus/bridge-core is never opened and
+# OP_BRIDGE_CORE_DB_PATH is ignored. The ledger is on the chatbot container's
+# identity sled (OP_CONTROL_PLANE_CHATBOT_SESSION_ID, set by the run script);
+# nothing to configure. A directory override exists for tests only.
+#OP_BRIDGE_SNOWBALL_LEDGER_DIR=
+# Records between automatic checkpoints (finalize_session also checkpoints).
+#OP_BRIDGE_LEDGER_CHECKPOINT_EVERY=4096
+# 1 removes sealed segments older than the newest checkpoint boundary.
+#OP_BRIDGE_LEDGER_PRUNE_SEALED=0
+
 # The bridge initializes this as a Btrfs cache beside the authoritative timing
 # trail. The runit service applies the NUMA policy to the bridge process before
 # it starts. These explicit values are release-owned so the integration cannot
@@ -23,9 +35,9 @@ OPDBUS_NUMA_POLICY=localalloc
 # loopback fallback is implied when that address is unavailable.
 OP_DBUS_GRPC_ADDR=https://10.0.0.2:8090
 GRPC_BIND=10.0.0.2:8090
-TCHED_ROUTER_BIND_ADDR=10.0.0.2:8090
+THREETCHED_BIND_ADDR=10.0.0.2:8090
 # Host-local native gRPC (op-web, zbusctl)
-TCHED_ROUTER_UNIX_SOCKET=/run/opdbus/grpc.sock
+THREETCHED_UNIX_SOCKET=/run/opdbus/grpc.sock
 # Shared fabric for NIC-less containers (bind-mount /run/ghostbridge)
 GHOSTBRIDGE_SOCKET_PATH=/run/ghostbridge/container.sock
 # Root-owned append-only OIA replay journal. Every bridge ingress shares this

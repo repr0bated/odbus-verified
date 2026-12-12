@@ -1,0 +1,5 @@
+#!/bin/sh
+# Pairing is off. The flag remains so an older image that waits on it can start.
+exec 2>&1
+touch /run/threetched-paired
+exec sleep infinity

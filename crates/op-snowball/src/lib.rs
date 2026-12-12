@@ -1,13 +1,12 @@
-//! op-snowball: Streaming snowball with Btrfs subvolumes for timing, vectors,
-//! and state
+//! op-snowball: streaming snowball. Timing, vectors, and state are ordinary
+//! directories. This crate does not create a Btrfs subvolume.
 //!
 //! This crate provides:
 //! - Streaming snowball for audit trails
 //! - Plugin footprints for change tracking
-//! - Btrfs subvolumes for timing, vectors, and state
-//! - Automatic snapshots with configurable intervals
-//! - Rolling retention policies
-//! - btrfs send/receive for replication
+//! - Ordinary directories for timing, vectors, and state
+//! - Rolling retention fields loaded from an existing file
+//! - No Btrfs subvolume or snapshot of its own
 
 #![deny(rustdoc::broken_intra_doc_links)]
 

@@ -1,0 +1,28 @@
+{
+  "format": "opdbus.threetched.v2",
+  "source": {
+    "mode": "reviewed-patches",
+    "cargo_lock_sha256": "c27fc5e8692a05d74414677dcd70f080f1ec2d85284d68c1d8a440fac7c675f2"
+  },
+  "patches": {
+    "native_generation_sha256": "4aa4bca55a0315b25d4644e853d5d13df90eab64ccadf03f20409af538a8f5e1"
+  },
+  "upstream": {
+    "url": "https://github.com/zeroclaw-labs/zeroclaw.git",
+    "tag": "v0.8.4",
+    "commit": "a56c345d51dd8ab562e9351e0d4ab83f6a741db9",
+    "source_archive_sha256": "0f1a3508b30319542fca0050998fdc45f3682df71f6baa37f65065cf00692697",
+    "vendored_source_gzip_sha256": "5e0f092f4f673422812ab3c370c71286c2dfc51119c004b45996f33b58acfd78"
+  },
+  "artifact": {
+    "name": "threetched",
+    "upstream_binary": "zeroclaw",
+    "sha256": "53001c63015db2f5835813aa8f715eb664e6d0474030ab804a604d8ec46baa6c",
+    "bytes": 47234456,
+    "rust_target": "x86_64-unknown-linux-gnu"
+  },
+  "toolchain": {
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)"
+  }
+}

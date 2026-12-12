@@ -1,4 +1,5 @@
-//! Streaming snowball with Btrfs timing, vector, and state subvolumes
+//! Streaming snowball. Timing, vectors, and state are ordinary directories
+//! on the identity sled. Snowball does not create or own a Btrfs subvolume.
 //!
 //! Architecture:
 //! - timing: Immutable audit trail (append-only)
@@ -27,8 +28,8 @@ use crate::footprint::{BlockEvent, PluginFootprint};
 use crate::retention::RetentionPolicy;
 use crate::snapshot::SnapshotInterval;
 
-/// The three Btrfs subvolumes that make up one committed recovery set.
-/// Order is stable for deterministic snapshot construction.
+/// The three data directories of one chain. Order is stable. Snowball does
+/// not snapshot them into Btrfs subvolumes.
 pub const SNAPSHOT_LABELS: [&str; 3] = ["timing", "vectors", "state"];
 
 /// All three received members are reported only after every native transfer
@@ -215,11 +216,12 @@ impl StreamingSnowball {
         // symlinked root could redirect durable state outside the golden tree.
         Self::ensure_data_dir(&base_path).await?;
 
-        // Existing data is never flattened or migrated implicitly. A plain
-        // directory at any of these paths needs an explicit offline migration.
-        Self::ensure_source_subvolume(&timing_subvol).await?;
-        Self::ensure_source_subvolume(&vector_subvol).await?;
-        Self::ensure_source_subvolume(&state_subvol).await?;
+        // Existing directories, including a leftover subvolume from older
+        // builds, stay as they are. New paths are plain directories. Snowball
+        // does not create a subvolume.
+        Self::ensure_data_dir(&timing_subvol).await?;
+        Self::ensure_data_dir(&vector_subvol).await?;
+        Self::ensure_data_dir(&state_subvol).await?;
 
         // Create snapshots directory
         let snapshots_dir = base_path.join("snapshots");
@@ -270,7 +272,8 @@ impl StreamingSnowball {
         let timing_subvol = base_path.join("timing");
         let vector_subvol = base_path.join("vectors");
         verify_chain_data_directory(&timing_subvol).context("invalid received timing directory")?;
-        verify_chain_data_directory(&vector_subvol).context("invalid received vectors directory")?;
+        verify_chain_data_directory(&vector_subvol)
+            .context("invalid received vectors directory")?;
 
         let resumed_from = highest_block_number(&timing_subvol).await?;
         let retention_policy = Self::load_retention_policy(&base_path)
@@ -318,33 +321,6 @@ impl StreamingSnowball {
             path.display()
         );
         Ok(())
-    }
-
-    async fn ensure_source_subvolume(path: &Path) -> Result<()> {
-        match tokio::fs::symlink_metadata(path).await {
-            Ok(_) => verify_subvolume_root(path).with_context(|| {
-                format!(
-                    "existing Snowball data path requires a Btrfs subvolume: {}",
-                    path.display()
-                )
-            }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let output = tokio::process::Command::new("btrfs")
-                    .args(["subvolume", "create"])
-                    .arg(path)
-                    .output()
-                    .await
-                    .with_context(|| format!("create Snowball subvolume {}", path.display()))?;
-                ensure!(
-                    output.status.success(),
-                    "btrfs subvolume create {} failed: {}",
-                    path.display(),
-                    String::from_utf8_lossy(&output.stderr).trim()
-                );
-                verify_subvolume_root(path)
-            }
-            Err(error) => Err(error.into()),
-        }
     }
 
     async fn writer_transaction<T, F>(&self, transaction: F) -> Result<T>
@@ -406,17 +382,8 @@ impl StreamingSnowball {
         drop(cached_counter);
 
         debug!("Added block {} with hash {}", block_num, hash);
-
-        // Manual writers do not acquire the snapshot scheduler's lock.
-        let should_snapshot = self.snapshot_interval != SnapshotInterval::Manual && {
-            let last = self.last_snapshot_time.read().await;
-            self.snapshot_interval.should_snapshot(last.elapsed())
-        };
-
-        if should_snapshot {
-            self.create_snapshot().await?;
-        }
-
+        // Appends do not snapshot. A snapshot after this write would fail
+        // closed and report an error for a block that is already durable.
         Ok(hash)
     }
 
@@ -1621,25 +1588,8 @@ fn verify_readonly_snapshot(path: &Path) -> Result<()> {
 }
 
 fn btrfs_snapshot_readonly(source: &Path, target: &Path) -> Result<()> {
-    verify_subvolume_root(source)?;
-    // State may later be restored by key. Reject indirections there before a
-    // recovery point is published; Btrfs itself never follows source links.
-    if source.file_name().is_some_and(|name| name == "state") {
-        reject_state_symlinks(source)?;
-    }
-    let output = Command::new("btrfs")
-        .args(["subvolume", "snapshot", "-r"])
-        .arg(source)
-        .arg(target)
-        .output()
-        .with_context(|| format!("snapshot Snowball subvolume {}", source.display()))?;
-    ensure!(
-        output.status.success(),
-        "Btrfs snapshot {} failed: {}",
-        target.display(),
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
-    verify_readonly_snapshot(target)
+    let _ = (source, target);
+    bail!("Snowball does not create Btrfs subvolumes or snapshots")
 }
 
 fn reject_state_symlinks(directory: &Path) -> Result<()> {
@@ -2004,9 +1954,7 @@ async fn discard_unsent_dump(dump_dir: &Path) {
 }
 
 fn dump_validate_absolute_path(path: &Path) -> Result<()> {
-    let text = path
-        .to_str()
-        .context("dump paths must be UTF-8")?;
+    let text = path.to_str().context("dump paths must be UTF-8")?;
     ensure!(
         path.is_absolute() && path != Path::new("/"),
         "path must be absolute and must not be the filesystem root"
@@ -2056,11 +2004,7 @@ fn dump_ssh_arguments(host: &str, remote_command: String) -> Result<Vec<String>>
     .collect())
 }
 
-async fn remote_ssh_command(
-    host: &str,
-    remote_command: String,
-    timeout: Duration,
-) -> Result<()> {
+async fn remote_ssh_command(host: &str, remote_command: String, timeout: Duration) -> Result<()> {
     let arguments = dump_ssh_arguments(host, remote_command)?;
     let mut child = tokio::process::Command::new("ssh")
         .args(&arguments)
@@ -2100,7 +2044,11 @@ async fn remote_ssh_command(
     }
 }
 
-async fn remote_mkdir_chain_root(host: &str, remote_chain_root: &str, timeout: Duration) -> Result<()> {
+async fn remote_mkdir_chain_root(
+    host: &str,
+    remote_chain_root: &str,
+    timeout: Duration,
+) -> Result<()> {
     dump_validate_absolute_path(Path::new(remote_chain_root))?;
     let command = format!("exec mkdir -- {}", dump_shell_quote(remote_chain_root));
     remote_ssh_command(host, command, timeout).await
@@ -2111,12 +2059,15 @@ fn dump_remote_chain_root(remote_parent: &str, counter: u64) -> Result<String> {
     Ok(format!("{remote_parent}/{}", dump_set_name(counter)))
 }
 
+// Retained for the dump/send plan path; not yet called after the ledger model shift.
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DumpSendPlanStep {
     pub member: &'static str,
     pub on_receive: bool,
 }
 
+#[allow(dead_code)] // dump/send plan helper retained pending ledger cutover
 pub(crate) fn dump_send_plan() -> [DumpSendPlanStep; 2] {
     [
         DumpSendPlanStep {
@@ -2130,6 +2081,7 @@ pub(crate) fn dump_send_plan() -> [DumpSendPlanStep; 2] {
     ]
 }
 
+#[allow(dead_code)] // dump retention helper retained pending ledger cutover
 pub(crate) fn local_dump_keep_set(dumps_dir: &Path, keep_counter: u64) -> Result<Vec<String>> {
     let keep_name = dump_set_name(keep_counter);
     let mut remaining = Vec::new();
@@ -2363,10 +2315,7 @@ fn prune_snapshot_sets_sync(snapshot_dir: &Path, policy: &RetentionPolicy) -> Re
     }
     if deleted > 0 {
         StdFile::open(snapshot_dir)?.sync_all()?;
-        info!(
-            "Pruned {} snapshots; kept the send/receive parent",
-            deleted
-        );
+        info!("Pruned {} snapshots; kept the send/receive parent", deleted);
     }
     Ok(())
 }
@@ -3357,7 +3306,11 @@ pub(crate) mod tests {
                 .arg(chain.join(label))
                 .output()
                 .unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
         let dumps = chain.join("dumps");
         std::fs::create_dir(&dumps).unwrap();

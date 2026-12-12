@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://3tched.com/schema/opdbus.kiroween-ui-repo.v1.json",
+  "title": "Staged kiroween pop-art UI artifact manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "source", "artifact"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "const": "opdbus.kiroween-ui-repo.v1" },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "repo_url", "path", "lockfile_sha256", "worktree"],
+      "properties": {
+        "provider": { "const": "vendored" },
+        "repo_url": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "minLength": 1 },
+        "lockfile_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "provenance_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "worktree": { "const": "vendored" },
+        "palette": { "type": "string", "minLength": 1 }
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tree_sha256", "host_base", "guest_base"],
+      "properties": {
+        "tree_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "host_base": {
+          "const": "/usr/local/share/op-dbus/dashboard"
+        },
+        "guest_base": {
+          "const": "/usr/local/share/op-browser-ui"
+        }
+      }
+    }
+  }
+}

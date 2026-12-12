@@ -1,0 +1,52 @@
+/* Bundled under the SIL Open Font License 1.1 (./fonts/OFL-*.txt). No runtime font requests.
+   Relative URLs so Vite bundles the files under /assets: the container UI door serves only /, /chat
+   and /assets, and answers any other path (such as /fonts/...) with an empty gRPC response. */
+@font-face { font-family: 'Bangers'; src: url('./fonts/Bangers-Regular.ttf') format('truetype'); font-display: swap; }
+@font-face { font-family: 'Comic Neue'; src: url('./fonts/ComicNeue-Regular.ttf') format('truetype'); font-weight: 400; font-display: swap; }
+@font-face { font-family: 'Comic Neue'; src: url('./fonts/ComicNeue-Bold.ttf') format('truetype'); font-weight: 700; font-display: swap; }
+/* 1960s comic pop art, drawn for this project: Ben-Day dots, thick black outlines,
+   flat colors on white. No copied artworks, characters, logos or lettering.
+   Palette: blue, yellow and dark navy on a pale blue-white paper (owner's choice, 2026-12-04).
+   The token names are kept so components don't change: --pop-red is the main blue, --pop-blue
+   is the dark navy accent. */
+:root {
+  --ink: #141414;
+  --paper: #f7faff;
+  --pop-red: #1f5fd6;
+  --pop-yellow: #ffd60a;
+  --pop-blue: #0b1f4d;
+  --outline: 4px solid var(--ink);
+  --dot-size: 7px;
+  --font-display: 'Bangers', 'Impact', 'Arial Black', system-ui, sans-serif;
+  --font-body: 'Comic Neue', 'Trebuchet MS', system-ui, sans-serif;
+}
+.ben-day {
+  background-color: var(--paper);
+  background-image: radial-gradient(var(--dot-color, var(--pop-red)) 28%, transparent 30%);
+  background-size: var(--dot-size) var(--dot-size);
+}
+.ben-day.blue { --dot-color: var(--pop-blue); }
+.ben-day.yellow { --dot-color: var(--pop-yellow); }
+.panel {
+  box-sizing: border-box;
+  border: var(--outline);
+  background: var(--paper);
+  box-shadow: 6px 6px 0 var(--ink);
+  padding: 1rem;
+}
+.display {
+  font-family: var(--font-display);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+body {
+  margin: 0;
+  color: var(--ink);
+  background: var(--paper);
+  font-family: var(--font-body);
+}
+/* Keyboard focus stays visible on every control, in the same ink as the outlines. */
+:focus-visible { outline: 3px dashed var(--pop-red); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}

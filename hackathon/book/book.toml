@@ -1,7 +1,7 @@
 [book]
 title = "Etched in Schema"
-description = "A self-contained 3tched identity that turns business goals into deployed, verified infrastructure."
-authors = ["Jeremy Hobson (3tched)"]
+description = "A self-contained personal identity that turns business goals into deployed, verified infrastructure."
+authors = ["Jeremy Hobson"]
 language = "en"
 src = "src"
 

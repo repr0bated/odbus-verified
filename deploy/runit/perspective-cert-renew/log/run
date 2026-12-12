@@ -1,0 +1,3 @@
+#!/bin/sh
+install -d -m 0750 /var/log/runit/perspective-cert-renew
+exec svlogd -tt /var/log/runit/perspective-cert-renew

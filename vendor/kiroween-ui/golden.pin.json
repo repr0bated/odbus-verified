@@ -1,0 +1,24 @@
+{
+  "$schema": "../../deploy/config/kiroween-ui-source.schema.json",
+  "format": "opdbus.kiroween-ui-source.v1",
+  "provider": "vendored",
+  "palette": "wave",
+  "source": {
+    "repo_url": "https://github.com/repr0bated/subsidiary",
+    "path": "vendor/kiroween-ui/ui",
+    "lockfile": "vendor/kiroween-ui/ui/package-lock.json",
+    "lockfile_sha256": "5b4a44ce6c43854bb3f4d4b69fc1aa33e092eb60904051d26a68f014fbe27437",
+    "provenance_commit": "59545f66abcefddc59f33cff81566f8c5db3a756"
+  },
+  "build": {
+    "command": "npm run build",
+    "out_dir": "build",
+    "node_max_old_space_mb": 1536,
+    "default_jobs": 1
+  },
+  "artifacts": {
+    "host_dashboard": "/usr/local/share/op-dbus/dashboard",
+    "guest_browser_ui": "/usr/local/share/op-browser-ui",
+    "manifest": "/usr/share/op-dbus/ui-manifests/kiroween-ui.json"
+  }
+}

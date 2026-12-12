@@ -26,11 +26,20 @@ set -a
 [ -r /etc/op-dbus/environment ] && . /etc/op-dbus/environment
 set +a
 
-export OP_WEB_BIND_ADDR="${OP_WEB_BIND_ADDR:-10.0.0.2}"
-export PORT="${PORT:-8080}"
+# Loopback-only HTTP. RETIRED as a browser serving path (owner 2026-11-29):
+# op-web-entry on 10.0.0.2:8080 sends every browser request to the door, which
+# hands it to the container UI door Axum app (127.0.0.1:8443's). Nothing routes
+# browsers or the door here any more; op-web stays installed and running for
+# its other host functions. Do not bind 10.0.0.2 here.
+export OP_WEB_BIND_ADDR=127.0.0.1
+export PORT=8081
 export OP_WEB_STATIC_DIR=/usr/local/share/op-dbus/dashboard-release
+# Compliance SPA/API live on the door Axum stack (op-grpc-bridge tunnel :8090);
+# door_proxy remains in the binary but is no longer on any browser path.
 export OP_DBUS_GRPC_ADDR="${OP_DBUS_GRPC_ADDR:-https://10.0.0.2:8090}"
-export OP_DBUS_GRPC_CA_FILE="${OP_DBUS_GRPC_CA_FILE:-/etc/op-dbus/tls/tonic-svc0-ca.crt}"
+# The door certificate is generated inside the door-owning container and
+# exported (public part only) to its shared host directory.
+export OP_DBUS_GRPC_CA_FILE="${OP_DBUS_GRPC_CA_FILE:-/run/opdbus/ct/3tchedChatbot/door.crt}"
 # Serve the existing private HTTP endpoint. The ready bridge above proves
 # its host-owned TLS door is bound; no decoy or tunnel daemon is a dependency.
 unset OP_WEB_TLS_BIND

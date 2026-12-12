@@ -490,6 +490,7 @@ impl CozoGraphShuttle {
                     ))
                 })?;
         }
+        self.ensure_cc_relationships()?;
         self.sync_runtime_document_store()
     }
 

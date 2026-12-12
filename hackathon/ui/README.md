@@ -27,7 +27,7 @@ catalog; the element map is a content reference, not a design to copy.
 
 ## The 3tched.com UI repository (pre-existing, not hackathon code)
 
-`/srv/git/3tched.com` (github.com/repr0bated/3tched.com) is 3tched's own web
+`/srv/git/3tched.com` (github.com/repr0bated/3tched.com) is the existing web
 UI: SvelteKit + json-render, served by op-web, talking only to the door. It
 predates the hackathon. The hackathon UI does **not** share code with it; the
 only things taken from it are the references in `reference/` (the design-free

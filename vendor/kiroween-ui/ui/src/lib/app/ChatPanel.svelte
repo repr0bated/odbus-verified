@@ -1,0 +1,73 @@
+<script lang="ts">
+  // The chat: the AI SDK Chat class over this container's door (POST /api/chat, the SDK's own UI
+  // message stream). Canvas patches arrive as json-render spec parts and go to the canvas.
+  import { Chat } from '@ai-sdk/svelte';
+  import { DefaultChatTransport, convertToModelMessages } from 'ai';
+  import { buildSpecFromParts, getTextFromParts, type Spec } from '@json-render/svelte';
+  import type { Session } from './session';
+
+  let { session, onview }: { session: Session; onview: (spec: Spec | null) => void } = $props();
+  /** The model string sent before the picker has read this container's ZeroClaw binding. */
+  const AGENT_ROUTE = 'zeroclaw-agent';
+
+  // svelte-ignore state_referenced_locally
+  const chat = new Chat({
+    transport: new DefaultChatTransport({
+      api: '/api/chat',
+      credentials: 'omit',
+      prepareSendMessagesRequest: async ({ messages }) => ({
+        body: { model: session.model ?? AGENT_ROUTE, messages: await convertToModelMessages(messages) }
+      })
+    })
+  });
+  let text = $state('');
+
+  $effect(() => {
+    const last = chat.messages.at(-1);
+    if (last?.role === 'assistant') {
+      const spec = buildSpecFromParts(last.parts as never);
+      if (spec) onview(spec);
+    }
+  });
+
+  function send() {
+    const t = text.trim();
+    if (!t) return;
+    text = '';
+    void chat.sendMessage({ text: t });
+  }
+</script>
+
+<div class="chat">
+  <ol class="msgs" role="log" aria-live="polite" aria-label="Conversation">
+    {#each chat.messages as m (m.id)}
+      <li class={m.role}>
+        <p class="bubble">{getTextFromParts(m.parts as never)}</p>
+      </li>
+    {/each}
+  </ol>
+  {#if chat.status === 'submitted' || chat.status === 'streaming'}<p class="display busy" role="status">On it!</p>{/if}
+  {#if chat.error}
+    <p class="err" role="alert">{chat.error.message || 'The chat request failed.'}</p>
+  {/if}
+  <form onsubmit={(e) => { e.preventDefault(); send(); }}>
+    <textarea bind:value={text} rows="1" aria-label="Message" placeholder="Type your question…"
+      onkeydown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}></textarea>
+    <button type="submit" class="display" aria-label="Send">Pow!</button>
+  </form>
+</div>
+<style>
+  .chat { display: grid; grid-template-rows: 1fr auto auto auto; height: 100%; min-height: 0; }
+  .msgs { list-style: none; margin: 0; padding: 0.75rem; overflow: auto; display: flex; flex-direction: column; gap: 0.65rem; min-height: 0; }
+  .msgs li { display: flex; }
+  .msgs li.user { justify-content: flex-end; }
+  .bubble { margin: 0; max-width: min(85%, 68ch); padding: 0.6rem 0.75rem; border: 3px solid var(--ink); font-weight: 700; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .assistant .bubble { background: var(--paper); border-radius: 14px 14px 14px 2px; box-shadow: 3px 3px 0 var(--ink); }
+  .user .bubble { background: var(--pop-yellow); border-radius: 14px 14px 2px 14px; box-shadow: -3px 3px 0 var(--ink); }
+  .busy { margin: 0 0.75rem 0.4rem; }
+  .err { margin: 0 0.75rem 0.4rem; color: var(--pop-red); font-weight: 700; }
+  form { display: flex; gap: 0.4rem; padding: 0.5rem; background: var(--pop-yellow); border-top: 3px solid var(--ink); }
+  textarea { flex: 1; border: 3px solid var(--ink); font: inherit; font-weight: 700; padding: 0.4rem 0.6rem; resize: none; }
+  button { border: 3px solid var(--ink); background: var(--pop-red); color: var(--paper); padding: 0 0.9rem; font-size: 1.1rem; box-shadow: 3px 3px 0 var(--ink); cursor: pointer; }
+  button:active { transform: translate(3px, 3px); box-shadow: 1px 1px 0 var(--ink); }
+</style>

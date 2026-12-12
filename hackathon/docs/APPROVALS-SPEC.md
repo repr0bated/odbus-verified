@@ -131,7 +131,7 @@ execute as above.
 5. Reusing a ticket, changing arguments after approval, or executing after
    expiry is refused.
 
-## 9. Integration with existing 3tched
+## 9. Integration with the existing identity layer
 
 | Need | Existing piece |
 |---|---|

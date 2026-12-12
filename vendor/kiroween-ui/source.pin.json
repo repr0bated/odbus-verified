@@ -1,0 +1,27 @@
+{
+  "format": "opdbus.kiroween-ui-source.v1",
+  "label": "kiroween hackathon development",
+  "source": {
+    "repo_url": "https://github.com/repr0bated/subsidiary",
+    "branch": "main",
+    "commit": "59545f66abcefddc59f33cff81566f8c5db3a756",
+    "commit_date": "2026-12-05T21:26:08-05:00",
+    "vps_checkout": "/srv/git/kiroween"
+  },
+  "lineage": {
+    "pop_art_intro": {
+      "commit": "b76ddf55990e4db1a06e406a0c120d7c33ec3d26",
+      "commit_date": "2026-11-24T20:30:30-05:00",
+      "note": "comic pop-art look; sealed catalog; preview route"
+    },
+    "pop_art_rename": {
+      "commit": "2a6d1d291e30048e45b39575b6257e2e8744a2c0",
+      "commit_date": "2026-11-25T20:58:03-05:00",
+      "note": "docs/spec/comments say pop-art only"
+    }
+  },
+  "artifacts": {
+    "ui_root": "ui",
+    "style": "pop-art"
+  }
+}

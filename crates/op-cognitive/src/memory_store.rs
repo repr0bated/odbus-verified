@@ -451,6 +451,15 @@ impl CognitiveMemoryStore {
     }
 
     pub async fn get_stats(&self) -> Result<MemoryStats> {
+        self.get_stats_where(|_| true).await
+    }
+
+    /// Stats over only the namespaces `visible` admits. The bridge uses this
+    /// so a caller's counts never include other identities' namespaces.
+    pub async fn get_stats_where<F>(&self, visible: F) -> Result<MemoryStats>
+    where
+        F: Fn(&str) -> bool,
+    {
         // Cheap counts: fetch all + count in Rust. Cozo aggregates would be tighter at scale.
         let ns_rows = self
             .run(
@@ -461,7 +470,11 @@ impl CognitiveMemoryStore {
                 BTreeMap::new(),
             )
             .context("count namespaces")?;
-        let total_namespaces = ns_rows.rows.len() as i64;
+        let total_namespaces = ns_rows
+            .rows
+            .iter()
+            .filter(|row| visible(dv_as_str(&row[0]).unwrap_or("")))
+            .count() as i64;
 
         let entry_rows = self
             .run(
@@ -472,7 +485,12 @@ impl CognitiveMemoryStore {
                 BTreeMap::new(),
             )
             .context("count entries")?;
-        let total_entries = entry_rows.rows.len() as i64;
+        let entry_rows: Vec<_> = entry_rows
+            .rows
+            .into_iter()
+            .filter(|row| visible(dv_as_str(&row[0]).unwrap_or("")))
+            .collect();
+        let total_entries = entry_rows.len() as i64;
 
         // Build name → kind map, then count entries per kind.
         let mut kind_by_ns: BTreeMap<String, String> = BTreeMap::new();
@@ -482,7 +500,7 @@ impl CognitiveMemoryStore {
             kind_by_ns.insert(name, kind);
         }
         let mut tally: BTreeMap<String, i64> = BTreeMap::new();
-        for row in &entry_rows.rows {
+        for row in &entry_rows {
             let ns = dv_as_str(&row[0]).unwrap_or("").to_string();
             let kind = kind_by_ns
                 .get(&ns)

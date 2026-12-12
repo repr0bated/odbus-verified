@@ -1,14 +1,14 @@
 # Prior art and positioning
 
 How Etched in Schema relates to production identity systems, and what it adds.
-Use this for the pitch, the YC application, and design decisions.
+Use this for the write-up and design decisions.
 
 ## The pattern is proven in production
 
 The remote-identity design (establish once, then zero trust over any
 transport) matches **SPIFFE/SPIRE**, the CNCF standard for workload identity:
 
-| 3tched | SPIFFE/SPIRE equivalent |
+| This identity layer | SPIFFE/SPIRE equivalent |
 |---|---|
 | Kernel-peer check on the lungs Unix socket | SPIRE Unix workload attestor — identifies the calling process over a Unix socket using kernel peer credentials (same mechanism) |
 | WireGuard key establishes the identity once (decoy issues OIA1, session gets SID1) | Node attestation: the machine proves itself once (cloud identity document, TPM, join token) |
@@ -24,15 +24,15 @@ Other production relatives:
 - **W3C DIDs and Verifiable Credentials** — the standard for portable,
   self-controlled identity anyone can verify; the Web3-adjacent reference.
 
-## What 3tched adds (the differentiators)
+## What this identity layer adds (the differentiators)
 
 1. **The identity is the entity, not a label.** SPIFFE names a workload whose
-   state and history live elsewhere. In 3tched the identity *is* the key,
+   state and history live elsewhere. In this identity layer the identity *is* the key,
    genesis and receipt chain, with its own container, memory and storage.
 2. **Capability per typed operation.** SPIFFE answers "who is this?" and leaves
-   "what may it do?" to each service. 3tched checks the exact capability for
+   "what may it do?" to each service. This identity layer checks the exact capability for
    each schema-declared operation centrally and records a receipt.
-3. **Verifiable history.** Workload identity proves who is calling now. 3tched
+3. **Verifiable history.** Workload identity proves who is calling now. This identity layer
    adds a tamper-evident record of everything the identity has done,
    anchorable on-chain.
 4. **Compliance by construction.** OSCAL requirements compile into the grants,
@@ -45,7 +45,7 @@ Other production relatives:
   identity over any transport. The mechanism exists; it needs testing and
   refinement.
 - **Netmaker** (WireGuard mesh) would only add connectivity; it is retired from
-  3tched and not needed.
+  the identity layer and not needed.
 - **Cloudflare** (WARP/mesh) is acceptable as a pipe, never as the identity
   layer: devices authenticate to Cloudflare with Cloudflare's keys, so the
   bridge would see a Cloudflare address, not the identity's key. Identity stays

@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://3tched.com/schema/opdbus.browser-ingress-hosts.v1.json",
+  "title": "Browser ingress host-map (friendly name to identity)",
+  "description": "Named Host/SNI entries on a dedicated listen address. Unmatched names fall through to the encrypted SNI-label path. The listen address is a bind (for example 0.0.0.0:88); it is not a DNS target.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "listen", "hosts", "unmatched"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "format": { "const": "opdbus.browser-ingress-hosts.v1" },
+    "listen": {
+      "type": "string",
+      "description": "TCP bind address as host:port (e.g. 0.0.0.0:88). Never used as a DNS record value.",
+      "minLength": 3,
+      "pattern": "^.+:[0-9]+$"
+    },
+    "unmatched": {
+      "const": "encrypted_sni_label",
+      "description": "Names not listed in hosts use the existing encrypted SNI-label path."
+    },
+    "hosts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["host", "session_id"],
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "Exact DNS hostname (SNI or HTTP Host), lowercase, no trailing dot.",
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$"
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Canonical identity session UUID the listener pushes to.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "principal_id": {
+            "type": "string",
+            "description": "Identity principal UUID (record-keeping; routing uses session_id).",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "container": {
+            "type": "string",
+            "description": "Container / native name for this identity.",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,8 +1,8 @@
 # START HERE — Etched in Schema (open this in omp)
 
 You are building **Etched in Schema** for the Meta Model API hackathon,
-**Startup Track — judged on a working product**. Builder: Jeremy Hobson
-(3tched). Use Meta's models (Muse Spark) for the product's AI steps.
+Jeremy Hobson's personal project, judged on a working product.
+Use Meta's models (Muse Spark) for the product's AI steps.
 
 
 > **The method is the blob — the identity acts only through 3tchedFS.**
@@ -40,7 +40,7 @@ originals are:
 
 ## Scope — what is judged (new work only)
 
-The identity platform (3tched) existed before the hackathon; use it only
+The pre-existing identity layer existed before the hackathon; use it only
 through its interfaces. Build, in this repository:
 
 1. **Compliance routing** — request / business profile → OSCAL controls → plugin operations.
@@ -63,7 +63,7 @@ the reason → the thread shows result, receipts and any redaction.
   generation, schema rendering) is proven — reuse it.
 - The model generates **definitions and specs, never backend code**; fixed,
   tested code executes them. Judgments from the model, decisions in code.
-- Never edit 3tched's database directly, never bypass a refusal, never call
+- Never edit the identity layer's database directly, never bypass a refusal, never call
   plugins from an adapter; adapters hold no grants.
 - Mark every claim **proven** (with evidence) or **planned**.
 - **No stubs presented as built.** The pre-commit hook
@@ -83,7 +83,7 @@ the reason → the thread shows result, receipts and any redaction.
 
 ## First task
 
-Create the OSCAL foundation in `oscal/` with `trestle`: a catalog of the 3tched
+Create the OSCAL foundation in `oscal/` with `trestle`: a catalog of the identity layer's
 capabilities the golden path needs (start with the CMS controls in
 `SPARK-BRIEF.md`: PII redaction, audit, access control, retention, integrity),
 a tag taxonomy, and one profile for a small regulated business. Then propose

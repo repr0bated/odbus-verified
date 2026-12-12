@@ -1,4 +1,3 @@
-//! Prior name: tched_router_legacy_dispatch.
 //! Bridge integration for retained chat_router reads and durable role assignments.
 //! Canonical admission/verified identity remains in MutationEngine.
 
@@ -307,7 +306,6 @@ mod tests {
         let client = crate::chat_router_runtime::ChatRouterRuntimeClient::new(
             format!("http://{address}"),
             "fixture".into(),
-            None,
         );
         let tools = read_native_tools_with(&client).await.unwrap();
         server.await.unwrap();

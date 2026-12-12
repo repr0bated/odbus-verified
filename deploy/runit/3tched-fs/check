@@ -1,0 +1,5 @@
+#!/bin/sh
+# Ready when the plugin reports the declared view mounted with the declared
+# fstype and source. Operation backend availability is not required.
+/usr/local/libexec/op-dbus/bin/opblob 3tched-fs status |
+    jq -e '.mounted and .healthy' >/dev/null

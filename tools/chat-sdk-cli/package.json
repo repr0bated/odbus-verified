@@ -1,0 +1,22 @@
+{
+  "name": "chat-sdk-cli",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "surface": "node ../sdk-surface/generate.mjs chat > surface.json",
+    "build": "npm run surface && esbuild index.mjs --bundle --platform=node --format=esm --outfile=dist/index.mjs --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\""
+  },
+  "dependencies": {
+    "@ai-sdk/openai-compatible": "3.0.94",
+    "@chat-adapter/state-memory": "4.45.0",
+    "@chat-adapter/web": "4.45.0",
+    "ai": "7.0.179",
+    "chat": "4.45.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}
